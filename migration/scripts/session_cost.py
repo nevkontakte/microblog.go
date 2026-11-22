@@ -14,19 +14,40 @@ in USD. A gate's phase starts at the previous gate's time.
   phase, the subagents' responses included.
 - Active minutes: the sum of the pauses between transcript events that are at most
   15 minutes long. A longer pause is idle time, for example a wait for the owner.
-- Cost: the tokens at the RATES below. The Opus rates reproduce the client's own cost
-  tracker ("cost-state" records) exactly. The Sonnet and Haiku rates assume the same
-  ratios.
+- Cost: each response's tokens at the rates of the model that served it, as its
+  transcript records it. Subagents often run on another model than the session. The
+  rates are Anthropic's API list prices per 1M tokens: input, output, cache read, and
+  cache writes at 1.25x input (5-minute TTL) and 2x input (1-hour TTL). The Opus rates
+  reproduce the client's own cost tracker ("cost-state" records) exactly. Claude Haiku
+  5.5 costs five times as much when the prompt is over 100K tokens. Its cache-read rate
+  is not in the price list used here, so it is taken as 0.1x input. A model that isn't in
+  RATES stops the script, so that no response is priced at a guess.
+
+After the gates, the script prints each gate's cost by model.
 """
 import json, sys, glob
 from datetime import datetime, timezone
 D = sys.argv[1]
 GAP = 15 * 60  # a pause longer than this is idle time
-RATES = {  # USD per token: input, output, cache read, cache write 5m, cache write 1h
-    "opus": (4e-6, 20e-6, 0.2e-6, 5e-6, 8e-6),
-    "sonnet": (2e-6, 10e-6, 0.1e-6, 2.5e-6, 4e-6),
-    "haiku": (1e-6, 5e-6, 0.1e-6, 1.25e-6, 2e-6),
+M = 1e-6  # USD per token, from USD per 1M tokens
+RATES = {  # input, output, cache read, cache write 5m, cache write 1h
+    "claude-opus-5-5": (4 * M, 20 * M, 0.20 * M, 5 * M, 8 * M),
+    "claude-sonnet-5-5": (2 * M, 10 * M, 0.10 * M, 2.5 * M, 4 * M),
+    "claude-haiku-5-5": (0.10 * M, 0.50 * M, 0.01 * M, 0.125 * M, 0.20 * M),
 }
+HAIKU_LONG_PROMPT = 100_000  # over this many prompt tokens, Haiku 5.5 costs 5x
+SYNTHETIC = "<synthetic>"  # client-generated messages, which carry no tokens
+
+
+def rates(model, prompt_tokens):
+    if model not in RATES:
+        sys.exit(f"no rates for model {model!r}: add it to RATES")
+    r = RATES[model]
+    if model == "claude-haiku-5-5" and prompt_tokens > HAIKU_LONG_PROMPT:
+        r = tuple(5 * x for x in r)
+    return r
+
+
 GATES = [tuple(line.split("\t")[:2]) for line in open(sys.argv[2]).read().splitlines()[1:] if line]
 ts = lambda s: datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
 ends = [(name, ts(t)) for name, t in GATES]
@@ -49,7 +70,7 @@ def messages(path):
             seen[m["id"]] = (ts(d["timestamp"]), m.get("model", ""), m["usage"])
     return list(seen.values()), times
 
-tot = {n: dict(tokens=0, cost=0.0, agents=0) for n, _ in GATES}
+tot = {n: dict(tokens=0, cost=0.0, agents=0, by_model={}) for n, _ in GATES}
 times = []
 main_msgs, t = messages(D + ".jsonl"); times += t
 all_msgs = list(main_msgs)
@@ -66,10 +87,17 @@ for t0, model, u in all_msgs:
     w5, w1 = cc.get("ephemeral_5m_input_tokens", 0), cc.get("ephemeral_1h_input_tokens", 0)
     if not cc:
         w5 = u.get("cache_creation_input_tokens", 0)
-    r = next(v for k, v in RATES.items() if k in model) if any(k in model for k in RATES) else RATES["opus"]
     counts = (u.get("input_tokens", 0), u.get("output_tokens", 0), u.get("cache_read_input_tokens", 0), w5, w1)
+    if model == SYNTHETIC:
+        if sum(counts):
+            sys.exit(f"a {SYNTHETIC} message has tokens: {u}")
+        continue
+    cost = sum(a * b for a, b in zip(counts, rates(model, counts[0] + counts[2] + w5 + w1)))
     tot[n]["tokens"] += sum(counts)
-    tot[n]["cost"] += sum(a * b for a, b in zip(counts, r))
+    tot[n]["cost"] += cost
+    by = tot[n]["by_model"].setdefault(model, [0, 0.0])
+    by[0] += sum(counts)
+    by[1] += cost
 # Active time: the union of the pauses between events that are at most GAP long.
 times.sort()
 active = {n: 0.0 for n in tot}
@@ -79,3 +107,7 @@ for a, b in zip(times, times[1:]):
 for n, _ in GATES:
     v = tot[n]
     print(f"{n}\t{round(active[n]/60)}\t{v['tokens']}\t{v['agents']}\t${v['cost']:.2f}")
+print()
+for n, _ in GATES:
+    for model, (tokens, cost) in sorted(tot[n]["by_model"].items()):
+        print(f"{n}\t{model}\t{tokens}\t${cost:.2f}")
