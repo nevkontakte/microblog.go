@@ -27,3 +27,9 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0019](0019-run-the-server-and-the-workers-in-one-process.md) | Run the server and the workers in one process | Accepted |
 | [0020](0020-adopt-the-go-dependency-set.md) | Adopt the Go dependency set | Accepted |
 | [0021](0021-render-markdown-with-goldmark.md) | Render Markdown with goldmark | Accepted |
+| [0022](0022-allow-lossy-image-re-encodes-to-differ.md) | Allow lossy image re-encodes to differ | Accepted |
+| [0023](0023-store-go-error-text-instead-of-tracebacks.md) | Store Go error text instead of tracebacks | Accepted |
+| [0024](0024-tolerate-unicode-version-differences.md) | Tolerate Unicode version differences | Accepted |
+| [0025](0025-let-each-layer-check-its-own-input.md) | Let each layer check its own input | Accepted |
+| [0026](0026-render-code-of-an-unknown-language-as-plain-text.md) | Render code of an unknown language as plain text | Accepted |
+| [0027](0027-keep-go-default-content-encodings.md) | Keep Go's default content encodings | Accepted |
