@@ -33,3 +33,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0025](0025-let-each-layer-check-its-own-input.md) | Let each layer check its own input | Accepted |
 | [0026](0026-render-code-of-an-unknown-language-as-plain-text.md) | Render code of an unknown language as plain text | Accepted |
 | [0027](0027-keep-go-default-content-encodings.md) | Keep Go's default content encodings | Accepted |
+| [0028](0028-put-the-http-client-in-its-own-package.md) | Put the HTTP client in its own package | Accepted |

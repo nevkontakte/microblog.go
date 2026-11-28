@@ -1,5 +1,7 @@
 # Queued rulebook amendments
 
+Amendments 1 to 21 were applied to `migration/RULEBOOK.md` and the inventory in this change; the texts below are the record.
+
 Prompt 02 queues these for the owner. The owner applies them to `migration/RULEBOOK.md`
 between batches. Classifiers and reviewers don't.
 
