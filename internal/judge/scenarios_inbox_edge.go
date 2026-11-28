@@ -265,9 +265,11 @@ var InboxEdgeScenarios = []Scenario{
 		known["content"] = "👍"
 		unknown := f.Activity("EmojiReact", f.ID()+"/note/42")
 		unknown["content"] = "👍"
+		// The second waits for the first, so that the instance fetches f's actor
+		// once: two deliveries at once from an unknown actor would both fetch it.
 		send(t, f, t.A, known)
-		send(t, f, t.A, unknown)
 		t.waitProcessed(t.A, known["id"])
+		send(t, f, t.A, unknown)
 		t.waitProcessed(t.A, unknown["id"])
 		t.equal("reactions kept", t.one(t.A, `SELECT ap_id FROM inbox WHERE ap_type = 'EmojiReact'`)["ap_id"], known["id"])
 	}},
