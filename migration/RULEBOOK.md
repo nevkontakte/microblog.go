@@ -1,619 +1,818 @@
-# Translation Rulebook: Python (microblog.pub) → Go
+# Translation rulebook: Python (microblog.pub) to Go
 
-> **The meta-rule: if two agents could answer a question differently, the answer goes in
-> this file.** Every implementer, reviewer and fixer reads this document before they touch
-> code. It is read-only inside any loop. Amendments are queued for the owner and applied
-> between batches.
+> **The meta-rule: when two agents can answer a question in different ways, this file
+> gives the answer.**
 
-Read this whole document before you write any code. It cites the ADRs in `docs/adr/`. An
-ADR explains a decision. This file states the rule that follows from it.
+Every implementer, reviewer and fixer reads all of this file before they touch code.
+Nobody edits this file inside a loop. The owner applies amendments between batches.
 
-Status: **draft** (step 1). The gap inventory (prompt 02) and the stress test (prompt 03)
-amend it.
+This file states rules. The ADRs in `docs/adr/` give the reasons. The gap inventory,
+`migration/inventory.tsv`, gives the decision for each site.
+
+## Terms
+
+- **The original:** the Python program in `reference/microblog.pub`, at the pinned commit.
+- **The port:** the Go program in this repository.
+- **A translation:** the Go file that an agent makes from one Python file.
+- **An agent:** a Claude Code subagent. An implementer translates a file. Two reviewers
+  look for defects. A third agent decides on their findings. A fixer applies the findings
+  that this agent accepts.
+- **A unit:** one entry of `migration/manifest.tsv`. A loop is the work of the agents on
+  one unit.
+- **A batch:** one line of `migration/depmap/order.txt`.
+- **A gate:** a stop at which the owner reviews the work and decides how to continue.
+- **A site:** one place in a Python file, identified by its file and line.
+- **A row:** one line of the gap inventory. It describes one site.
+- **The owner:** the person who approves amendments, ADRs and pull requests.
+- **The judge:** the program in `internal/judge`. It compares the port with the original.
+- **A marker:** one of the comments `TODO(port):`, `PERF(port):` and `BUG(port):` (§3).
+- **The handler wrapper:** the function in `internal/web` that runs a handler and writes
+  the error that the handler returns (§2, "HTTP").
+- **The recover layer:** the outermost HTTP middleware. It recovers a panic and writes a
+  500 (§2, "HTTP").
 
 ## 0. Scope and posture
 
-- **Structure-preserving, one-to-one** ([0009](../docs/adr/0009-translate-one-to-one-before-refactoring.md)).
-  One Python file becomes one Go file, at the path that `migration/depmap/layout.tsv`
-  names. Each Python function becomes one Go function with the same name (§4), the same
-  parameters in the same order, and the same control flow. Classes keep their methods.
-  You are translating, not improving. Refactors wait for parity.
-- **No new functions.** A translation adds no function that the source doesn't have. The
-  only exception is a helper that §2 lists for a Python behavior. When the source repeats
-  a block of code, the translation repeats it too. Don't rename a function or change the
-  order of its parameters.
-- **Cheap-referee variant.** `go vet ./...` runs inside every unit's loop
-  ([0002](../docs/adr/0002-follow-the-migration-kit-process.md)). A draft that doesn't
-  vet is not done. `go build` is allowed too. `go test` stays out of the loops.
-- **The original is the spec.** When this file and the original disagree on behavior,
-  the original wins. When the original is wrong, the BUG rule (§2) applies.
-- **No tolerated differences without approval.** Some differences from the original's
-  output may be harmless, for example ones that a human user can't notice. The port may
-  keep such a difference, and the judge may normalize it, only with the owner's explicit
-  approval and an ADR for that case. Until then, the port matches the original.
-- **Fidelity before speed.** A slow translation that is faithful is fine. Mark it
-  `PERF(port):` with one line on the fast version, and move on.
+- **One to one** ([0009](../docs/adr/0009-translate-one-to-one-before-refactoring.md)).
+  - One Python file becomes one Go file, at the path that `migration/depmap/layout.tsv`
+    gives.
+  - One Python function becomes one Go function. It has the same name (§4), the same
+    parameters in the same order, and the same control flow.
+  - A class keeps its methods.
+  - Do not improve the code. Refactors wait until the port matches the original.
+- **No new functions.**
+  - A translation adds no function that the Python file does not have.
+  - Do not rename a function. Do not change the order of its parameters.
+  - When the Python file repeats a block of code, the translation repeats it too.
+  - Two kinds of code are not new functions. The first kind is a helper that §2 names for
+    a Python behavior. The second kind is the port of a library that §1 names, in the
+    package that §1 or §4 names.
+- **The original is the specification.** When this file and the original disagree on
+  behavior, the original is correct. When the original has a defect, apply the BUG rule
+  (§2, "Rules from the kit").
+- **No tolerated differences without approval.** The port can differ from the original
+  only when the owner approves the difference and an ADR records it. Without an ADR, the
+  port gives the same output as the original.
+- **Fidelity before speed.** A slow, correct translation is acceptable. Mark it
+  `PERF(port):` with one line that describes the fast version.
 - **Readable Go** ([0012](../docs/adr/0012-write-code-for-human-readers.md)). Write for a
-  human reader. Handle every error. Keep names short and clear.
-- **Out of scope:** the files that ADR 0016 excludes, the Python customization hooks
-  ([0004](../docs/adr/0004-drop-python-customization-hooks.md)), and developer-only `inv`
-  tasks.
+  human reader. Handle every error. Give local variables short, clear names.
+- **The checks in the loop**
+  ([0002](../docs/adr/0002-follow-the-migration-kit-process.md)). Agents run
+  `go vet ./...` in each loop. They can also run `go build ./...`. A translation that does
+  not pass `go vet` is not complete. Agents do not run `go test` in a loop.
+- **Out of scope:**
+  - the files that [0016](../docs/adr/0016-define-the-port-scope-and-layout.md) excludes
+  - the Python customization hooks
+    ([0004](../docs/adr/0004-drop-python-customization-hooks.md))
+  - the `inv` tasks for developers only
 
-## 1. Ecosystem: what we use and what we ban
+## 1. Libraries
 
-[0020](../docs/adr/0020-adopt-the-go-dependency-set.md) records the choices. A module that
-isn't in this table is banned. Add a row (an amendment) before you import anything else.
+[0020](../docs/adr/0020-adopt-the-go-dependency-set.md) records the choices. Do not import
+a module that this table does not name. To use another module, ask for an amendment first.
 
-| Python | Go | Rule |
-|---|---|---|
-| asyncio, `async`/`await` | plain functions, goroutines | No async runtime. See §2, "Async". |
-| FastAPI, Starlette, uvicorn, asgiref, python-multipart | `net/http` | [0018](../docs/adr/0018-serve-http-with-the-standard-library.md). `http.ServeMux` with method and path patterns. No web framework. |
-| httpx (HTTP/1.1 and HTTP/2) | `net/http` client | [0018](../docs/adr/0018-serve-http-with-the-standard-library.md). Clients are built by `internal/httpclient` ([0028](../docs/adr/0028-put-the-http-client-in-its-own-package.md)). See §2, "HTTP client". |
-| SQLAlchemy 1.4 (async ORM), aiosqlite | `database/sql` + `modernc.org/sqlite` | [0017](../docs/adr/0017-access-sqlite-through-database-sql.md). Hand-written SQL. No ORM, no query builder. See §2, "Database". |
-| alembic | `internal/database/migrations` | [0017](../docs/adr/0017-access-sqlite-through-database-sql.md). The old migrations aren't ported. |
-| Jinja2 | `html/template` | Templates may differ if the design is kept ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)). Jinja filters and globals become a `template.FuncMap`. Embedding per [0005](../docs/adr/0005-embed-templates-with-wholesale-override.md). Jinja prints `{{ x }}` with `x` None as the text `None`. The Go template prints `None` for nil too, and marks the site `BUG(port):`. A template that tests the value first stays as it is. |
-| pydantic | structs + explicit validation | See §2, "Models". |
-| pycryptodome (RSA) | `crypto/rsa`, `crypto/x509`, `crypto/sha256` | PKCS#1 v1.5 signatures, PKCS#1 PEM keys. |
-| bcrypt | `golang.org/x/crypto/bcrypt` | Reads the existing `$2b$` hashes. |
-| itsdangerous `URLSafeTimedSerializer` | hand-written in `internal/config` | Byte-identical tokens, so admin sessions survive the swap. See §2, "Signed tokens". |
-| tomli, tomli-w | `github.com/BurntSushi/toml` | Reads and writes `data/profile.toml`. |
-| mistletoe | `github.com/yuin/goldmark` | [0021](../docs/adr/0021-render-markdown-with-goldmark.md). The HTML must equal mistletoe's for the same input. |
-| Pygments | `github.com/alecthomas/chroma/v2` | Lexer lookup by alias, and highlighting in templates. See §2, "Code blocks". |
-| bleach | `github.com/microcosm-cc/bluemonday` | The policy reproduces bleach's allowed tags, attributes and protocols from `app/templates.py`. |
-| bs4 + html5lib | `golang.org/x/net/html` | Parse and walk the tree directly. No CSS-selector library. |
-| mf2py | `willnorris.com/go/microformats` | |
-| PyLD | `github.com/piprate/json-gold` | [0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md). Contexts come from the captured copies, never the web. |
-| Pillow | `image`, `image/jpeg`, `image/png`, `image/gif`, `golang.org/x/image/webp`, `golang.org/x/image/draw` | Decode and resize. |
-| Pillow (WebP encoding) | `github.com/gen2brain/webp` | The standard library has no WebP encoder. This module needs no cgo. The lossy re-encodes of uploads and of the media proxy's resized images may differ within a pixel threshold ([0022](../docs/adr/0022-allow-lossy-image-re-encodes-to-differ.md), [0031](../docs/adr/0031-apply-the-image-threshold-to-proxy-thumbnails.md)). |
-| Pillow `Image.thumbnail((n, n))` | hand-written size, then `golang.org/x/image/draw` | The size follows Pillow's `round_aspect`: for the scaled side, take the floor or the ceiling, whichever gives the smaller error in the aspect ratio, and at least 1. Never truncate. A 1000 × 667 image becomes 740 × 494. |
-| blurhash-python | `github.com/buckket/go-blurhash` | The hash must equal Python's for the same image (inventory). |
-| `unicodedata.normalize("NFKC", …)` | `golang.org/x/text/unicode/norm` | For `slugify` (`app/utils/text.py`) only. The slug federates in the Article URL. Go's Unicode tables (15.0) are newer than Python 3.11's (14.0), so a title with a character added in 15.0 can get another slug ([0024](../docs/adr/0024-tolerate-unicode-version-differences.md)). |
-| feedgen | `encoding/xml` | Hand-written RSS and Atom. The judge compares feeds as XML trees. `content:encoded` and `description` are escaped text (`&lt;p&gt;`), not CDATA, as feedgen 0.9.0 writes them. |
-| html2text | hand-written over `golang.org/x/net/html` | Only templates use it. |
-| emoji | hand-written | Only templates use it. |
-| humanize | `github.com/dustin/go-humanize` | Only templates and `stats` use it. |
-| python-dateutil | `time` | `time.Parse` with the layouts that the call sites need. |
-| cachetools (`LFUCache`, `TTLCache`) | hand-written in the package that uses it | A map with a mutex, and the same size and TTL. |
-| Pebble (process pool with timeout) | `context.WithTimeout` + goroutine | |
-| loguru | `log/slog` | Same messages and levels. See §2, "Logging". |
-| uvicorn `ProxyHeadersMiddleware` | hand-written in `internal/web/middleware` | Port uvicorn 0.18.3's `middleware/proxy_headers.py`. See §2, "HTTP". |
-| invoke | `flag` + subcommands in `cmd/microblogpub` | [0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md). Subcommand names are the `inv` task names, except the two worker tasks, which become flags of `serve`. |
-| prompt-toolkit | `bufio` + `golang.org/x/term` | |
-| tabulate | `text/tabwriter` | |
-| supervisor, Brotli, greenlet, boussole, libsass | none | One process ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)). `net/http` handles compression, with its default encodings only ([0027](../docs/adr/0027-keep-go-default-content-encodings.md); §2, "HTTP"). SCSS is gone ([0011](../docs/adr/0011-replace-scss-with-plain-css.md)). |
+| Python                               | Go                                           |
+| ------------------------------------ | -------------------------------------------- |
+| asyncio, `async`, `await`            | functions and goroutines                     |
+| FastAPI, Starlette, python-multipart | `net/http`                                   |
+| uvicorn                              | `net/http`                                   |
+| httpx                                | `net/http`, through `internal/httpclient`    |
+| SQLAlchemy 1.4, aiosqlite            | `database/sql`, `modernc.org/sqlite`         |
+| alembic                              | `internal/database/migrations`               |
+| Jinja2                               | `html/template`                              |
+| pydantic                             | structs and `Validate` methods               |
+| pycryptodome (RSA)                   | `crypto/rsa`, `crypto/x509`, `crypto/sha256` |
+| bcrypt                               | `golang.org/x/crypto/bcrypt`                 |
+| itsdangerous                         | hand-written                                 |
+| tomli, tomli-w                       | `github.com/BurntSushi/toml`                 |
+| mistletoe                            | `github.com/yuin/goldmark`                   |
+| Pygments                             | `github.com/alecthomas/chroma/v2`            |
+| bleach                               | `github.com/microcosm-cc/bluemonday`         |
+| bs4, html5lib                        | `golang.org/x/net/html`                      |
+| mf2py                                | `willnorris.com/go/microformats`             |
+| PyLD                                 | `github.com/piprate/json-gold`               |
+| Pillow (decode, resize)              | `image`, `golang.org/x/image`                |
+| Pillow (WebP encode)                 | `github.com/gen2brain/webp`                  |
+| blurhash-python                      | `github.com/buckket/go-blurhash`             |
+| `unicodedata.normalize`              | `golang.org/x/text/unicode/norm`             |
+| feedgen                              | `encoding/xml`                               |
+| html2text, emoji                     | hand-written                                 |
+| humanize                             | `github.com/dustin/go-humanize`              |
+| python-dateutil                      | `time`                                       |
+| cachetools                           | hand-written                                 |
+| Pebble                               | `context.WithTimeout` and a goroutine        |
+| loguru                               | `log/slog`                                   |
+| invoke                               | `flag` and subcommands in `cmd/microblogpub` |
+| prompt-toolkit                       | `bufio`, `golang.org/x/term`                 |
+| tabulate                             | `text/tabwriter`                             |
+| supervisor, greenlet                 | none                                         |
+| Brotli                               | none                                         |
+| boussole, libsass                    | none                                         |
 
-Banned everywhere: cgo, `unsafe`, `reflect` outside `encoding/*`, global `init()` functions
-that read files or the network, and any web framework, ORM or dependency-injection
-library.
+Section 2 gives the rules for asyncio ("Async"), FastAPI and httpx ("HTTP"), SQLAlchemy
+("Database"), pydantic ("Models"), itsdangerous ("Signed tokens"), Pygments ("Code
+blocks") and loguru ("Logging"). The other rules for these libraries:
 
-## 2. Constructs with no equivalent: one canonical mapping each
+- **FastAPI, Starlette, uvicorn**
+  ([0018](../docs/adr/0018-serve-http-with-the-standard-library.md)). Use `http.ServeMux`
+  with method and path patterns. Use no web framework. The behaviors of these libraries
+  that the port keeps are in §2, "HTTP". uvicorn's `ProxyHeadersMiddleware` becomes
+  hand-written middleware in `internal/web/middleware`.
+- **httpx** ([0028](../docs/adr/0028-put-the-http-client-in-its-own-package.md)).
+  `internal/httpclient` makes every client (§2, "HTTP").
+- **SQLAlchemy** ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). Write
+  the SQL by hand. Use no ORM and no query builder.
+- **alembic.** The port does not translate the old migrations.
+- **Jinja2** ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md),
+  [0005](../docs/adr/0005-embed-templates-with-wholesale-override.md)).
+  - A template can differ from the original if the page keeps its design.
+  - Jinja filters and globals become a `template.FuncMap`.
+  - Jinja writes `{{ x }}` as the text `None` when `x` is `None`. The Go template also
+    writes `None` for nil. Mark that site `BUG(port):`. A template that tests the value
+    first stays as it is.
+- **pycryptodome.** Use PKCS#1 v1.5 signatures and PKCS#1 PEM keys.
+- **bcrypt.** The port reads the existing `$2b$` hashes.
+- **tomli.** The port reads and writes `data/profile.toml`.
+- **mistletoe** ([0021](../docs/adr/0021-render-markdown-with-goldmark.md)). For the same
+  input, the HTML is the same as mistletoe's.
+- **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
+  allows.
+- **bs4.** Walk the parsed tree directly. Use no CSS-selector library.
+- **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md)). The JSON-LD
+  contexts come from the captured copies, never from the network.
+- **Pillow, lossy encodes.** A lossy re-encode of an upload or of a resized image of the
+  media proxy can differ within a pixel threshold
+  ([0022](../docs/adr/0022-allow-lossy-image-re-encodes-to-differ.md),
+  [0031](../docs/adr/0031-apply-the-image-threshold-to-proxy-thumbnails.md)).
+- **Pillow, `Image.thumbnail((n, n))`.** Calculate the size by hand, as Pillow's
+  `round_aspect` does. For the scaled side, take the floor or the ceiling, whichever gives
+  the smaller error in the aspect ratio. The result is at least 1. Do not truncate.
+  Example: 1000 × 667 becomes 740 × 494.
+- **blurhash.** For the same image, the hash is the same as Python's.
+- **unicodedata.** The port uses NFKC only in `slugify` (`app/utils/text.py`). Go has
+  Unicode 15.0 and Python 3.11 has Unicode 14.0. So a character that 15.0 added can give
+  another slug ([0024](../docs/adr/0024-tolerate-unicode-version-differences.md)).
+- **feedgen.** Write RSS and Atom by hand. `content:encoded` and `description` are escaped
+  text (`&lt;p&gt;`), not CDATA, as feedgen 0.9.0 writes them. The judge compares the
+  feeds as XML trees.
+- **html2text, emoji.** Only the templates use them.
+- **humanize.** Only the templates and `stats` use it.
+- **python-dateutil.** Use `time.Parse` with the layouts that each site needs.
+- **cachetools.** Use a map with a mutex, in the package that uses it. Keep the size and
+  the TTL of the original.
+- **invoke** ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
+  A subcommand has the name of its `inv` task. The two worker tasks become flags of
+  `serve`.
+- **supervisor, greenlet.** The port runs as one process
+  ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
+- **Brotli.** The port uses Go's default content encodings
+  ([0027](../docs/adr/0027-keep-go-default-content-encodings.md), §2, "HTTP").
+- **boussole, libsass.** The port has no SCSS
+  ([0011](../docs/adr/0011-replace-scss-with-plain-css.md)).
 
-Every Python construct that Go lacks gets exactly one translation. An implementer who
-invents a second mapping for a listed construct breaks a rule. A reviewer who sees an
-unlisted construct flags it for this table.
+These are banned everywhere:
+
+- cgo and `unsafe`
+- `reflect`, except inside `encoding/*`
+- an `init()` function that reads a file or the network
+- web frameworks, ORMs and dependency-injection libraries
+
+## 2. Python constructs: one translation each
+
+Each Python construct that Go does not have gets exactly one translation in this section.
+An implementer who uses another translation for a listed construct breaks a rule. A
+reviewer who finds a construct that this section does not list reports it as an amendment.
 
 ### Types and values
 
-| Python | Go | Notes |
-|---|---|---|
-| `None` for "no value" of a scalar or struct | pointer (`*T`) when the value can be absent in the source | Never a sentinel value (`""`, `0`, `-1`) for "absent", unless the source uses that sentinel. |
-| `str \| None` field from a nullable DB column | `*string` in the row struct | `sql.NullString` only inside the scan code of `internal/database`. |
-| `RawObject` (`dict[str, Any]`) | `app.RawObject`, `type RawObject = map[string]any` | An alias, so packages below `app` use `map[string]any` directly. JSON numbers decode as `float64`. Use the `json.Number` decoder only where the source compares integers (inventory). |
-| a `RawObject` that Go code builds | only the types that `encoding/json` makes for `any` | `string`, `float64`, `bool`, `nil`, `[]any` and `RawObject`. An integer constant from the source can stay an `int`. Never put a `[]string`, a `[]RawObject`, a pointer or a struct in a `RawObject`: the code that reads it, for example the port of `as_list`, checks for the JSON types only. |
-| `dict` with fixed keys, used as a record | a struct | |
-| `dict` iterated where order matters (output, wire, templates) | a slice of pairs, or keys sorted as the source's insertion order requires | Python dicts keep insertion order. Go maps don't. The inventory lists each site. |
-| `list[T]` | `[]T` | `nil` and empty are the same, with two exceptions: the source tells `None` from `[]`, or the slice reaches a nullable JSON column, where `nil` is SQL NULL and the original stores `[]` ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). A function whose result can reach such a column starts from `[]T{}` where the source starts from `[]`. A form list read with `getlist` is made non-nil before it is stored. |
-| `set[T]` | `map[T]struct{}` | Iterate in sorted order if the order reaches output. |
-| `tuple` return | multiple return values | |
-| `enum.Enum` (`VisibilityEnum`, …) | `type X string` with constants | The constant's value is the Python member **name** (`"PUBLIC"`), because SQLAlchemy stores names ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)). A method gives the Python `.value` where the source uses it. |
-| `int` | `int64` for DB columns and IDs, `int` otherwise | |
-| `float` | `float64` | |
-| `bool` truthiness (`if x:`) | an explicit test: `x != ""`, `len(x) > 0`, `x != nil` | Write the test that the source's type implies. `0`, `""`, `[]`, `{}` and `None` are all false in Python. |
-| truthiness of a `RawObject` value (`if ro.get("summary"):`) | `o.Truthy("summary")` | The method `func (o RawObject) Truthy(key string) bool` gives Python's truth value of `o[key]`. A missing key is false. |
-| `datetime` (aware, UTC) | `time.Time` in UTC | `app/utils/datetime.py`'s `now()` becomes `datetime.Now()`. |
-| `str` indexing and slicing, `len(str)` | `[]rune` when the source counts characters | Python counts code points. Go's `len` counts bytes. Use bytes only where the text is ASCII by construction (hashes, IDs). |
-| `str.lower()` on text that reaches output | `text.PyLower` (home: `internal/text`) | Go's `strings.ToLower` differs from Python for some characters (U+0130, the final sigma). `PyLower` follows Python's Unicode case mapping. Lower-cased hashtags federate (`app/source.py`). |
-| f-string, `%`, `.format` on a constant template | `fmt.Sprintf` or `+` | Keep the exact output text. |
-| `.format` on a template from the config or the network | `strings.ReplaceAll(template, "{field}", value)` | Two sites: the CSP template (`app/main.py:150`, field `HIGHLIGHT_CSS_HASH`) and the remote-follow template (`:1208`, `:1252`, field `uri`). A template with `{{`, `}}` or another field gives another result than Python's ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)). |
-| `urlparse(u).hostname` | `url.Parse(u)`, then `text.PyLower(u.Hostname())` | An empty host is Python's `None`. When `url.Parse` gives an error, take the path that the source takes for a URL without a host ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)). |
-| `urllib.parse.quote(s)` | `url.QueryEscape(s)` | One site, `app/admin.py:64`. The text differs for `/` and space, and decodes to the same value ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)). |
-| `base64.urlsafe_b64decode(s)` | `base64.URLEncoding.DecodeString(s)` | Where the source calls `.decode()` on the result, also check `utf8.Valid`. Go refuses characters outside the base64 alphabet, which Python ignores ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)). |
-| `sorted(...)`, `list.sort(...)` | `slices.SortStableFunc` | Python's sort is stable. `slices.SortFunc` is not. |
-| `re` | `regexp` | No source regex uses lookaround or backreferences, so RE2 accepts them all. Compile at package level with `regexp.MustCompile`. Note `re.match` (anchored at the start) versus `re.search`. Translate `\w`, `\d` and `\s` as the next table says. |
-| `json.dumps` | `encoding/json` | Go sorts map keys and escapes `<`, `>`, `&` by default. Use an encoder with `SetEscapeHTML(false)`, because Python doesn't escape them. For the DB JSON columns, see §2, "Database". |
+- **`None` for a missing value** → a pointer `*T`, when the value can be missing in the
+  original. Do not use a sentinel value (`""`, `0`, `-1`) for a missing value, unless the
+  original uses that sentinel.
+- **`str | None` from a nullable column** → `*string` in the row struct. Only the scan
+  code of `internal/database` uses `sql.NullString`.
+- **`RawObject` (`dict[str, Any]`)** → `app.RawObject`, declared as
+  `type RawObject = map[string]any`.
+  - It is an alias, so the packages that `internal/app` imports use `map[string]any`
+    directly.
+  - JSON numbers decode as `float64`. Use the `json.Number` decoder only where the
+    original compares integers. The row says where.
+- **A `RawObject` that Go code builds** → holds only the types that `encoding/json` makes
+  for `any`: `string`, `float64`, `bool`, `nil`, `[]any` and `RawObject`. An integer
+  constant can stay an `int`. Do not put a `[]string`, a `[]RawObject`, a pointer or a
+  struct in a `RawObject`. The code that reads a `RawObject` (for example, the port of
+  `as_list`) checks for the JSON types only.
+- **A `dict` that always has the same keys, used as a record** → a struct.
+- **A `dict` whose order reaches output** → a slice of pairs, or keys in the order of
+  insertion. Python keeps the insertion order of a `dict`. Go does not keep the order of a
+  map. The rows give each site.
+- **`list[T]`** → `[]T`. `nil` and an empty slice are the same, with two exceptions:
+  - The original makes a difference between `None` and `[]`.
+  - The slice goes into a nullable JSON column. There, `nil` is SQL NULL, and the original
+    stores `[]` ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). So a
+    function whose result can go into such a column starts from `[]T{}` where the original
+    starts from `[]`. A form list from `getlist` becomes non-nil before the port stores
+    it.
+- **`set[T]`** → `map[T]struct{}`. When the order reaches output, iterate in sorted order.
+- **A returned `tuple`** → several return values.
+- **`enum.Enum`** → `type X string` with constants (names in §4).
+  - The value of a constant is the Python member's name (`"PUBLIC"`), because SQLAlchemy
+    stores names ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)).
+  - Where the original uses `.value`, a method gives it.
+- **`int`** → `int64` for columns and IDs, `int` for all other values.
+- **`float`** → `float64`.
+- **The truth value of a typed value (`if x:`)** → an explicit test that the type gives:
+  `x != ""`, `len(x) > 0`, `x != nil`. In Python, `0`, `""`, `[]`, `{}` and `None` are
+  false.
+- **The truth value of a `RawObject` value (`if ro.get("summary"):`)** →
+  `ro.Truthy("summary")`. The method `func (o RawObject) Truthy(key string) bool` gives
+  Python's truth value of `o[key]`. A missing key is false.
+- **`datetime`** (aware, UTC) → `time.Time` in UTC. `now()` from `app/utils/datetime.py`
+  becomes `datetime.Now()`.
+- **`str` index, slice and `len`** → `[]rune` when the original counts characters. Python
+  counts code points. Go's `len` counts bytes. Use bytes only for text that is always
+  ASCII (hashes, IDs).
+- **`str.lower()` on text that reaches output** → `text.PyLower`. Go's `strings.ToLower`
+  differs from Python for some characters (U+0130, the final sigma). For example, hashtags
+  in lower case federate.
+- **f-string, `%`, and `.format` on a constant template** → `fmt.Sprintf` or `+`. The
+  output text is the same.
+- **`.format` on a template from the config or the network** →
+  `strings.ReplaceAll(template, "{field}", value)` for the documented field. A template
+  with `{{`, `}}` or another field gives another result than Python's
+  ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)).
+- **`urlparse(u).hostname`** → `url.Parse(u)`, then `text.PyLower(u.Hostname())`. An empty
+  host is Python's `None`. When `url.Parse` gives an error, take the path that the
+  original takes for a URL without a host
+  ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)).
+- **`urllib.parse.quote(s)`** → `url.QueryEscape(s)`. The text is different for `/` and
+  for a space, but it decodes to the same value
+  ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)).
+- **`base64.urlsafe_b64decode(s)`** → `base64.URLEncoding.DecodeString(s)`. Where the
+  original calls `.decode()` on the result, also check `utf8.Valid`. Go refuses characters
+  outside the base64 alphabet. Python ignores them
+  ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)).
+- **`sorted(...)`, `list.sort(...)`** → `slices.SortStableFunc`. Python's sort is stable.
+  `slices.SortFunc` is not stable.
+- **`json.dumps`** → `encoding/json` with `SetEscapeHTML(false)`. Python does not escape
+  `<`, `>` and `&`. Go escapes them by default. For the JSON columns, see "Database".
+- **`re`** → `regexp`. Compile each pattern at package level with `regexp.MustCompile`.
+  `re.match` matches at the start of the text only. `re.search` matches anywhere. No
+  pattern of the original uses lookaround or backreferences.
 
-**Unicode classes in regular expressions.** Python's `\w`, `\d` and `\s` are
-Unicode-aware. RE2's are ASCII only, so `#café` would become the tag `caf`. Never copy
-`\w`, `\d` or `\s` from a Python pattern unchanged. Translate each class as this table
-says (a probe of every code point in the original's venv confirms it):
+**Unicode classes in a pattern.** Python's `\w`, `\d` and `\s` match Unicode characters.
+Go's match ASCII only. For example, Go's `#\w+` finds the tag `caf` in `#café`. So never
+copy `\w`, `\d` or `\s` from a Python pattern. Use this table. A test of every code point
+against the original's Python gives this table.
 
-| Python | Go |
-|---|---|
-| `\w` | `[\p{L}\p{N}_]` |
-| `\d` | `\p{Nd}` |
-| `\s` | `[\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}]` |
+| Python | Go                                     |
+| ------ | -------------------------------------- |
+| `\w`   | `[\p{L}\p{N}_]`                        |
+| `\d`   | `\p{Nd}`                               |
+| `\s`   | `[\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}]` |
 
-- Inside a bracket expression, the parts go in directly: `[\d\w]` is
+- Inside a bracket expression, put the parts in directly. `[\d\w]` becomes
   `[\p{Nd}\p{L}\p{N}_]`.
-- `\s` has no single Unicode class, so `internal/text` names its part once as `PySpace`
-  (`\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}`).
-- RE2 has no Unicode `\b`. Its one use, `_URL_REGEX` (`app/source.py:26`), gets an
-  inventory row with a hand-written boundary test.
-- Characters newer than Python's Unicode 14.0 may match differently
+- `internal/text` declares the parts of `\s` once, as `PySpace`.
+- Go's `\b` is ASCII only. The one pattern with `\b`, `_URL_REGEX` in `app/source.py`, has
+  a row that describes a hand-written matcher.
+- A character that Unicode 15.0 added can match in another way
   ([0024](../docs/adr/0024-tolerate-unicode-version-differences.md)).
 
 ### Control flow and errors
 
-| Python | Go | Notes |
-|---|---|---|
-| a function that can raise | returns `error` last | A function that can't fail in the source returns no error. |
-| `raise SomeError(...)` | `return ..., &SomeError{...}` or a wrapped sentinel | Each Python exception class becomes a Go error type with the same name and the `Error` suffix only if the name lacks it (`FetchError`, `ObjectIsGoneError`, `InvalidURLError`). Subclassing becomes an `Unwrap` to the parent's type, so `errors.As` matches as `except` does. |
-| `except X:` | `if errors.As(err, &x)` / `errors.Is` | Catch exactly what the source catches. |
-| `except Exception:` (log and continue) | `if err != nil && ctx.Err() == nil { log; continue }` | Python also catches bugs here (`KeyError`, `TypeError`). The Go code can't, so a type assertion or map lookup that can fail in that block must check its `ok` result and take the same path. An error with `ctx.Err() != nil` is returned unchanged: see "Cancellation" below. |
-| `try` / `finally` | `defer` | |
-| `with` (context manager) | an explicit open, then `defer` close | |
-| `assert cond` | `if !cond { panic("assertion failed: …") }` | An assert marks a programming error. The original runs with asserts on. Two recovery points keep the original's results: the web server's recover/500 layer (§2, "HTTP") turns a panic into a 500, as an uncaught `AssertionError` is. Each worker recovers a panic in one message: see "A panic in a worker" below. Nothing else recovers panics. |
-| `raise HTTPException(status, detail)` | `return &web.ServerError{Status: status, Detail: detail}` | An error that our server sends to its client. The handler wrapper writes the status, the headers in its `Header http.Header` field, and the body that FastAPI writes. `HTTPException(status_code=302, headers={"Location": …})` (`app/admin.py:70`) sets `Header`. |
-| `resp.raise_for_status()` (httpx) | `return &ClientError{Response: resp}` for a status that isn't 2xx | An error status that our HTTP client got from another server. Home: `internal/httpclient` ([0028](../docs/adr/0028-put-the-http-client-in-its-own-package.md)), because `internal/webfinger`, `internal/microformats` and `internal/webmention` make requests too. `except httpx.HTTPStatusError` matches it with `errors.As`. A `ClientError` that no translated `except` catches gives the plain 500 of the recover/500 layer, never the remote's status. |
-| `except httpx.HTTPError:` | `if httpclient.IsHTTPError(err)` | `IsHTTPError` lives next to `ClientError`. It is true for a `ClientError` and for any transport error (`*url.Error`), as `except httpx.HTTPError` catches both. |
-| a bare `KeyError`/`IndexError` that reaches a handler | the same 500 | Where the source would crash on bad input, the Go code returns an error, which the handler wrapper passes to the recover/500 layer. Mark the site `BUG(port):`. |
-| default arguments, keyword arguments | explicit parameters at every call site | For a function with many optional parameters, an options struct named `<Func>Options`. |
-| decorators (`@router.get`, `@lru_cache`) | explicit registration in the same file, or a hand-written cache | |
-| generators (`yield`) | `iter.Seq[T]` or `iter.Seq2[T, error]` | The translated files have only two generators, and both are framework protocols. FastAPI's `get_db_session` becomes an explicit session (§2, "Database"). httpx's `auth_flow` in `app/httpsig.py` becomes a function that signs the request in place. |
+- **A function that can raise** → returns an `error` as its last result. A function that
+  cannot fail in the original returns no error.
+- **`raise SomeError(...)`** → `return ..., &SomeError{...}`, or a wrapped sentinel error.
+  - Each Python exception class becomes a Go error type with the same name. Add the suffix
+    `Error` only if the name does not have it (`FetchError`, `ObjectIsGoneError`,
+    `InvalidURLError`).
+  - A subclass has an `Unwrap` method that returns its parent's type. So `errors.As`
+    matches as `except` does.
+- **`except X:`** → `errors.As(err, &x)` or `errors.Is(err, x)`. Catch exactly the errors
+  that the original catches.
+- **`except Exception:` that logs and continues** →
+  `if err != nil && ctx.Err() == nil { log; continue }`.
+  - Python also catches defects here, such as `KeyError` and `TypeError`. Go code cannot
+    catch them. So in such a block, a type assertion or a map lookup that can fail checks
+    its `ok` result and takes the same path.
+  - An error with `ctx.Err() != nil` goes back to the caller unchanged (see
+    "Cancellation").
+- **`try` and `finally`** → `defer`.
+- **`with`** → an explicit open, then `defer` for the close.
+- **`assert cond`** → `if !cond { panic("assertion failed: …") }`.
+  - An assert marks a defect in the program. The original runs with asserts on.
+  - Only two places recover a panic. The recover layer turns it into a 500, as for an
+    uncaught `AssertionError`. Each worker recovers a panic in one message (see "A panic
+    in a worker").
+- **`raise HTTPException(status, detail)`** →
+  `return &web.ServerError{Status: status, Detail: detail}`. This is an error that our
+  server sends to its client. The handler wrapper writes it (see "HTTP"). Headers go in
+  its field `Header http.Header`.
+- **`resp.raise_for_status()`** → `return &httpclient.ClientError{Response: resp}` for a
+  status that is not 2xx. This is an error status that our client got from another server.
+  - `except httpx.HTTPStatusError` matches it with `errors.As`.
+  - When no translated `except` catches a `ClientError`, the recover layer gives a 500.
+    The port never sends the remote status.
+- **`except httpx.HTTPError:`** → `if httpclient.IsHTTPError(err)`. `IsHTTPError` is true
+  for a `ClientError` and for a transport error (`*url.Error`), as in httpx.
+- **A `KeyError` or `IndexError` that reaches a handler** → an error that gives the
+  same 500. Where the original crashes on bad input, the Go code returns an error. Mark
+  the site `BUG(port):`.
+- **Default and keyword arguments** → explicit arguments at every call. A function with
+  many optional parameters takes an options struct named `<Function>Options`.
+- **Decorators** (`@router.get`, `@lru_cache`) → an explicit registration in the same
+  file, or a hand-written cache.
+- **Generators** → `iter.Seq[T]` or `iter.Seq2[T, error]`. The original has only two
+  generators:
+  - FastAPI's `get_db_session` becomes an explicit session (see "Database").
+  - httpx's `auth_flow` in `app/httpsig.py` becomes a function that signs the request.
 
-**Cancellation.** The original's `except Exception` blocks swallow errors on purpose, for
-optional work. For example, `fetch_actor` logs a failed refresh and returns the cached
-actor (`app/actor.py:254-265`). The Go catch-alls do the same for every error except
-cancellation:
-- When `wait_for(save_to_inbox(...), timeout=60)` expires (`app/incoming_activities.py:115`),
-  Python cancels the task. `CancelledError` is not an `Exception`, so no `except
-  Exception` catches it. It reaches the worker, which takes its timeout path.
-- In Go, an expired context is an ordinary error, which a catch-all would swallow. So a
-  catch-all returns an error with `ctx.Err() != nil` unchanged.
-- A function run under the limit, such as `SaveToInbox`, tests `ctx.Err()` before it
-  returns nil. If the limit expired, it returns the context error, so no caller has to
-  test it separately.
-- The worker then sees the context error and takes its timeout branch, as in the
-  original. The same holds at shutdown.
+**Cancellation.** Some `except Exception` blocks of the original ignore an error on
+purpose, for work that is optional. For example, `fetch_actor` logs a failed refresh and
+returns the cached actor. The Go version ignores the same errors, but not a cancellation:
 
-**A panic in a worker.** Each worker recovers a panic where the source has `except
-Exception` for that message: around `save_to_inbox` (`app/incoming_activities.py:129`)
-and around the send (`app/outgoing_activities.py:258`). It turns the panic into
-`fmt.Errorf("panic: %v", r)` and takes that handler's path exactly: log, roll back and
-reload (incoming only), store the error's text in `error` (for a panic, the text, a
-newline and `debug.Stack()`:
-[0023](../docs/adr/0023-store-go-error-text-instead-of-tracebacks.md)), `setNextTry`,
-then the source's commit. Only `setNextTry` sets `is_errored`, when the tries reach
-`_MAX_RETRIES`. So a panic is retried with backoff, as any other error in the original
+1. In the original, `wait_for(save_to_inbox(...), timeout=60)` cancels the task when the
+   time expires. `CancelledError` is not an `Exception`, so no `except Exception` catches
+   it. The worker gets it and takes its timeout path.
+2. In Go, an expired context is an ordinary error. So a block that ignores errors returns
+   an error with `ctx.Err() != nil` unchanged.
+3. A function that runs under a time limit, for example `SaveToInbox`, tests `ctx.Err()`
+   before it returns nil. If the time expired, it returns the context error.
+4. The worker gets the context error and takes its timeout path, as in the original. The
+   same applies at shutdown.
+
+**A panic in a worker.** Each worker recovers a panic where the original has
+`except Exception` for one message: around `save_to_inbox` (`app/incoming_activities.py`)
+and around the send (`app/outgoing_activities.py`). The worker then does these steps:
+
+1. It makes the error `fmt.Errorf("panic: %v", r)`.
+2. It takes the path of that `except` block exactly. It logs, then rolls back and reloads
+   (incoming worker only).
+3. It stores the error text in the column `error`. For a panic, the text is the error, a
+   newline and `debug.Stack()`
+   ([0023](../docs/adr/0023-store-go-error-text-instead-of-tracebacks.md)).
+4. It calls `setNextTry`, then commits as the original does.
+
+Only `setNextTry` sets `is_errored`, when the tries reach `_MAX_RETRIES`. So the port
+retries a panic with backoff, as the original retries any error
 ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
 
 ### Async
 
-- `async def f(...)` becomes `func f(ctx context.Context, ...)`. `await` disappears.
-  Every function that does I/O (database, HTTP, files) takes `ctx` first.
-- `asyncio.wait_for(x, timeout=t)` becomes `context.WithTimeout`. The caller sees the
-  expiry as the context error (§2, "Control flow and errors", "Cancellation").
-- The workers' loops (`app/utils/workers.py`) become goroutines that the server starts
-  ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)). Keep the
-  source's sleeps (0.5 s after a message, 2 s when idle) and its order of work.
-- FastAPI `BackgroundTasks` close the media proxy's HTTP client after the response
-  (`app/main.py:1399`, `:1468`). That is the only use, and it becomes a `defer`.
+- `async def f(...)` becomes `func f(ctx context.Context, ...)`. `await` disappears. Each
+  function that does I/O (database, HTTP, files) takes `ctx` as its first parameter.
+- `asyncio.wait_for(x, timeout=t)` becomes `context.WithTimeout`. The caller gets the
+  context error when the time expires (see "Cancellation").
+- The loops of the workers (`app/utils/workers.py`) become goroutines that the server
+  starts ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)). Keep
+  the sleeps of the original (0.5 s after a message, 2 s when idle) and its order of work.
+- FastAPI's `BackgroundTasks` has one use: it closes the HTTP client of the media proxy
+  after the response. It becomes a `defer`.
 
 ### Database
 
-[0017](../docs/adr/0017-access-sqlite-through-database-sql.md) explains these rules.
+[0017](../docs/adr/0017-access-sqlite-through-database-sql.md) gives the reasons for these
+rules.
 
-- **Sessions.** `AsyncSession` becomes `*database.Session`. It wraps one connection and
-  begins a transaction at its first statement, as SQLAlchemy's autobegin does.
-  `commit()` → `Commit()`, `close()` without a commit rolls back. A session runs one
-  transaction at a time, but can run several in turn: the next statement after a commit
-  or a rollback begins the next. The outgoing worker, for example, keeps one session for
-  its whole life ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
-- **A failed write.** In the original, a failed flush puts the session into a "pending
-  rollback" state: every later flush, query and commit fails until a rollback. SQLite
-  keeps the transaction usable after a failed statement, so the Go session keeps the
-  state itself:
-  - The failed state belongs to the current transaction. The `Session` holds that
+- **Sessions.** `AsyncSession` becomes `*database.Session`.
+  - A session holds one connection. It starts a transaction at its first statement, as
+    SQLAlchemy's autobegin does.
+  - `commit()` becomes `Commit()`. A `close()` without a commit rolls back.
+  - A session runs one transaction at a time. The first statement after a commit or a
+    rollback starts the next transaction. For example, the outgoing worker keeps one
+    session for all its life.
+- **A failed write.** In SQLAlchemy, a failed flush sets the session to "pending
+  rollback". Then every flush, query and commit fails until a rollback. SQLite keeps the
+  transaction usable after a failed statement. So the Go session keeps the failed state
+  itself:
+  - The failed state belongs to the current transaction. The session keeps that
     transaction in a private type, with its first write error.
-  - Every later statement and `Commit` return that error. Only `Rollback` ends the
-    failed transaction, as with SQLAlchemy's `PendingRollbackError`. The next
-    transaction starts clean.
-  - Call sites keep calling the session, as the source calls `db_session`, so they stay
-    one-to-one. The code between the failure and the next statement still runs, as in
-    the original.
+  - Each later statement and `Commit` returns that error. Only `Rollback` ends the failed
+    transaction. The next transaction starts clean.
+  - The call sites stay one to one. The code between the failure and the next statement
+    runs, as in the original.
+- **Write-through.** The original's session has `autoflush=True`, so each change goes to
+  the database before the next query. The Go session writes each change at once:
+  - An assignment to a column of a loaded row becomes a struct assignment and then
+    `session.Update(ctx, row, "column", …)`. Assignments that come one after the other
+    share one `Update`, before the next statement that reads the database.
+  - `session.add(new)` becomes `session.Insert(ctx, row)`. `Insert` sets the row's ID and
+    the defaults (`default=now`, `default=False`), as SQLAlchemy does.
+  - An assignment of a SQL expression, such as `announces_count + 1`, becomes
+    `session.Exec(ctx, sql, args...)` with the expression in the SQL. `session.Update`
+    would write the value in the struct, which can be old. The struct field stays
+    unchanged, as in SQLAlchemy.
+  - `flush()` disappears. `refresh(row)` becomes a new load of the row.
+- **`VACUUM`.** SQLite refuses `VACUUM` inside a transaction. So `VACUUM` runs through
+  `database.ExecNoTx(ctx, sql)` on the connection pool. Use `ExecNoTx` for `VACUUM` only.
+- **No identity map.** SQLAlchemy gives the same object for each load of a row, and keeps
+  its old values after a commit (`expire_on_commit=False`). Each Go load gives a new
+  struct with the current values of the database. So:
+  - Where the original changes a row through one reference and reads it through another,
+    pass the same Go struct.
+  - Where the original reads an old value from a cached object, read the same old value.
+    Mark the site `BUG(port):`.
+- **Queries.** A SQLAlchemy `select(...)` becomes one SQL string with `?` parameters, next
+  to the function that runs it. `joinedload` becomes a JOIN or a second query, as the row
+  says. Keep `ORDER BY` and `LIMIT` exactly.
+- **Row structs.** Each model class of `app/models.py` becomes a struct in
+  `internal/app/models.go`. The fields have the same names in MixedCaps, and each has a
+  `db:"column_name"` tag. One function per model scans its rows.
+- **Formats on disk.** These come from databases that the original wrote, and from the
+  SQLite type processors of SQLAlchemy 1.4.48:
+  - `DateTime(timezone=True)`: the text `YYYY-MM-DD HH:MM:SS.ffffff`, always with six
+    fraction digits. SQLAlchemy stores the time without its offset. All the values are
+    UTC. The Go codec writes UTC in this format, and reads the text as UTC.
+  - `Enum`: the member's name as text (`DIRECT`, `UNDO_LIKE`).
+  - `Boolean`: the integer `0` or `1`. `None` is NULL.
+  - `JSON`: the text that Python's `json.dumps` writes. The separators are `", "` and
+    `": "`. Non-ASCII characters are `\uXXXX`. `<` is not escaped. A float has a fraction
+    (`1.0`). Keys are in the order of insertion. `None` and a nil slice are SQL NULL. The
+    Go codec writes the same values, not the same bytes.
+  - The database is in WAL mode. `alembic_version` holds `a209f0333f5a`.
 
-  Two sites depend on it. At `app/boxes.py:1524`, a duplicate `Follower` insert fails
-  and `except IntegrityError: pass` doesn't recover, so the Accept reply fails at its
-  flush and is never sent. At `app/boxes.py:2480`, a duplicate `Following` insert fails
-  at the next query, inside `_prefetch_actor_outbox`, after the GETs of the remote
-  outbox. The original logs "Failed to prefetch outbox" and fails at the commit, and Go
-  does the same GETs.
-- **Write-through.** The source's async session runs with `autoflush=True` (a probe of
-  `app/database.py:24` confirms it), so a change reaches the database before the next
-  query. The Go session writes each change at once:
-  - An attribute assignment on a loaded row becomes a struct assignment, followed by
-    `session.Update(ctx, row, "column", …)` with the changed columns. Several
-    assignments in a row share one `Update` call, placed before the next statement that
-    reads the database.
-  - `session.add(new)` becomes `session.Insert(ctx, row)`, which also fills the row's
-    ID. Defaults (`default=now`, `default=False`) are set by `Insert` as SQLAlchemy sets
-    them.
-  - An assignment of a SQL expression to a column (`announces_count + 1`, at
-    `app/boxes.py:1668-1670` and `:2121`) becomes `session.Exec(ctx, sql, args...)` with
-    the expression in SQL (`UPDATE outbox SET announces_count = announces_count + 1
-    WHERE id = ?`). `session.Update` would write the struct's value, which can be
-    stale. The struct field stays unchanged, as SQLAlchemy leaves it.
-  - `flush()` has no counterpart and disappears. `refresh(row)` becomes a new load of
-    the row.
-- **Statements outside a transaction.** SQLite rejects `VACUUM` inside a transaction,
-  and the session begins one at its first statement. So `VACUUM` (`app/prune.py:32`,
-  after the commit) runs through `database.ExecNoTx(ctx, sql)` on the connection pool.
-  `ExecNoTx` is for `VACUUM` only.
-- **No identity map.** The source's session returns the same object for each load of
-  one row, and keeps it after a commit with its old values (`expire_on_commit=False`).
-  Each Go load gives a new struct with the database's current values. So:
-  - where the source changes a row through one reference and reads it through another,
-    pass the one Go struct along;
-  - where the source reads a stale cached object, reproduce the stale read and mark it
-    `BUG(port):`.
+  The codecs are in `internal/database`. Never format these values at a call site.
 
-  The inventory lists each site
-  ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)).
-- **Queries.** A SQLAlchemy `select(...)` becomes one SQL string in the same file, next
-  to the function that runs it, with `?` parameters. `joinedload` becomes a JOIN or a
-  second query, as the inventory says. Keep the source's `ORDER BY` and `LIMIT` exactly.
-- **Row structs.** Each model class in `app/models.py` becomes a struct in
-  `internal/app/models.go`, with the same field names in MixedCaps. Each field has a
-  `db:"column_name"` tag. Scanning lives in one function per model.
-- **Formats on disk.** These are observations, from databases that the original wrote
-  in judge runs, and from SQLAlchemy 1.4.48's own SQLite type processors:
-  - `DateTime(timezone=True)`: text `YYYY-MM-DD HH:MM:SS.ffffff`, always with six
-    fractional digits (`.000000` too). SQLAlchemy drops the offset: it stores the wall
-    clock of the value as given, and reads it back as a naive datetime. The values are
-    UTC because the original creates them only with `now()` and `parse_isoformat()`
-    (`app/utils/datetime.py`). The Go codec writes UTC in that format, and reads the text
-    as UTC.
-  - `Enum`: the member name as text (`DIRECT`, `UNDO_LIKE`).
-  - `Boolean`: integer `0` or `1`. `None` is NULL.
-  - `JSON`: text, as Python's `json.dumps` writes it: `", "` and `": "` separators,
-    non-ASCII characters escaped as `\uXXXX`, `<` not escaped, floats with a fraction
-    (`1.0`), and keys in insertion order. `None` in a nullable JSON column is SQL NULL,
-    and so is a nil slice (see `list[T]` in "Types and values").
-    [0017](../docs/adr/0017-access-sqlite-through-database-sql.md) decides that the Go
-    codec writes the same values, not the same bytes.
-  - The database is in WAL mode, and `alembic_version` holds `a209f0333f5a`.
-
-  The codecs live in `internal/database`. Never format these by hand at a call site.
-- **Schema.** On an empty database, the port creates the schema at Alembic's head
-  ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). It never changes the
-  schema except through
-  `internal/database/migrations`.
+- **Schema.** On an empty database, the port makes the schema of Alembic's head revision.
+  It changes the schema only through `internal/database/migrations`.
 
 ### HTTP
 
-- **Server.** Each FastAPI route becomes a method on `*web.Server`, registered in
-  `internal/web/main.go` with the same method and path. Keep status codes, headers,
-  content types and redirect targets exactly.
-- **Middleware.** Cross-cutting behavior follows the standard library's middleware
-  pattern: a function that wraps one `http.Handler` (or the mux) in another, for example
-  `middleware.Cached(server.ServeImage)`. Middleware lives in `internal/web/middleware`.
-  - A FastAPI dependency that only lets a request through or refuses it becomes
-    middleware: `user_session_or_redirect`, `verify_csrf_token`,
-    `httpsig.enforce_httpsig`, `basic_auth`, `_check_0rtt_early_data`.
-  - A dependency that gives the handler a value becomes an explicit call at the top of
-    the handler: `get_db_session`, `httpsig.httpsig_checker`.
-  - `verify_access_token` refuses a request and gives a value. It becomes middleware
-    that stores the token's data in the request context, and a typed accessor for the
-    handler.
-  - Each middleware checks its own input and refuses on its own. The handler parses the
-    body and validates its own fields
-    ([0025](../docs/adr/0025-let-each-layer-check-its-own-input.md)). So a malformed
-    body gets the response of the first layer that refuses (for example 302 or 425),
-    and the handler gives FastAPI's 400 when every middleware lets the request through.
-  - The CSRF middleware answers a missing or empty `csrf_token` with FastAPI's 422 body
-    for that one field, and an invalid token with 403
-    ([0025](../docs/adr/0025-let-each-layer-check-its-own-input.md)). The 422 body is
-    `{"detail":[{"loc":["body","csrf_token"],"msg":"field required","type":"value_error.missing"}]}`.
-    The route's own validation then reports only its own fields.
-- **Where a 500 is written.** In the original, Starlette's `ServerErrorMiddleware` writes
-  the 500 for an uncaught exception. It sits outside `CustomMiddleware`, so that 500 has
-  none of the security headers, and the access log shows `status_code=None`. The port
-  keeps that:
-  - From the outside, the layers are: the recover/500 layer, ProxyHeaders, the port of
-    `CustomMiddleware`, the mux.
-  - The handler wrapper writes only `web.ServerError` responses. For any other error, it
-    panics with the error, without writing to the response.
-  - The `CustomMiddleware` port logs its line in a `defer` (`status_code=None` when
-    nothing was written) and doesn't recover.
-  - The recover/500 layer recovers every panic. If the response hasn't started, it
-    writes status 500, `Content-Type: text/plain; charset=utf-8` and the body
-    `Internal Server Error`, with no other header. It logs the error at ERROR, as
-    uvicorn logs "Exception in ASGI application".
-- **Routing misses.** The handler behind the mux's `/` pattern does what Starlette's
-  router does on a miss, in this order:
-  1. If another method serves the path, `ServerError{Status: 405}` with an `Allow` header
-     that lists the route's methods. `HEAD` on a `GET` route is such a miss: FastAPI adds
-     no `HEAD`.
-  2. Else, if the path with a trailing `/` added or removed matches a route, a 307 to that
-     path, with the query string kept.
-  3. Else `ServerError{Status: 404}`.
-- **Static files.** `/static` and `/custom_emoji` port Starlette's `StaticFiles(html=False)`,
-  not `http.FileServer`:
-  - A directory path, with or without a trailing `/`, and a missing file give
-    `ServerError{Status: 404}`. Never serve a directory list.
-  - A method other than `GET` and `HEAD` gives `ServerError{Status: 405}`.
-  - A file gives 200 with `Content-Type` from the extension (`; charset=utf-8` for
-    `text/*`), `Content-Length`, `Last-Modified`, and an `ETag` that is the md5 of the
-    file's mtime and size without quotes, as Starlette makes it. A matching
-    `If-None-Match` or `If-Modified-Since` gives 304. There is no `Range` handling.
-- **The error page.** The handler wrapper writes a `ServerError` as
-  `custom_http_exception_handler` (`app/main.py:226-254`) does. When the `Accept` header
-  starts with `text/html` and the status is 400 to 599, it renders `error.html` with that
-  status. The title is "Oops, nothing to see here" for 404, "Oops, something went wrong"
-  for 500, and the detail for other statuses. Otherwise, it writes
-  `{"detail": <the detail, or the status phrase>}`.
-- **`request.url_for(name, **params)`** becomes `s.urlFor(r, name, params...)` in
-  `internal/web`. The scheme and the host come from the request, after the ProxyHeaders
-  layer. The path comes from the route table in `main.go`, with the path parameters
-  quoted. Never build it from `config.BaseURL`.
-- **ProxyHeaders.** Port uvicorn 0.18.3's `ProxyHeadersMiddleware`. When the peer is in
-  `trusted_hosts`, or `trusted_hosts` has `*`:
-  - the scheme is `X-Forwarded-Proto` with the spaces removed, with no check of the value
-  - the client host is the first `X-Forwarded-For` entry for `*`, else the last entry
-    that is not in `trusted_hosts`, with port 0.
+**Routes.** Each FastAPI route becomes a method of `*web.Server`. `internal/web/main.go`
+registers it with the same method and path. Keep the status codes, headers, content types
+and redirect targets exactly. JSON that federates keeps its exact shape.
 
-  Only the access log line uses these values (`app/main.py:169-174`).
-- **Query parameters.** A query parameter is missing only when its key is absent. An empty
-  value (`?ap_id=`) is a value. Only form fields treat an empty value as missing.
-- **Forms.** The form helpers live in `internal/form` (§4):
-  - Multipart parsing keeps up to `form.MaxMemory` (1 MiB, Starlette's
-    `UploadFile.spool_max_size`) in memory and the rest in temporary files.
-  - A multipart part with `filename=""` is an `UploadFile` in Starlette, but a plain value
-    in Go. Where the source takes `len(files)` of a `list[UploadFile]`, count each
-    `files` value equal to `""` as a file too.
-  - A missing or invalid form or query field gives `&form.ValidationError{Errors:
-    []form.FieldError{{Loc, Msg, Type}}}`. `Loc` is `[]any`, an allowed use of `any`
-    (§3). The handler wrapper writes it as 422 with the body
-    `{"detail":[{"loc":...,"msg":...,"type":...}]}`. Required form fields treat an empty
-    value as missing. Required query fields don't. The messages: `field required`
-    (`value_error.missing`), `value is not a valid integer` (`type_error.integer`),
-    `value could not be parsed to a boolean` (`type_error.bool`). An invalid multipart
-    body gives 400 `There was an error parsing the body`.
-- **The request ID.** The port of `CustomMiddleware` makes the ID (`app/main.py:124`) and
-  puts it in the request's `context.Context`. A `slog.Handler` in `internal/web` adds it
-  to each log line, or `no_req_id` when the context has none (`app/main.py:215`). See
-  §2, "Logging".
-- **Client.** httpx calls become calls on a client from `internal/httpclient`, built or
-  reused where the source builds or reuses its `httpx.AsyncClient`. Keep the source's
-  timeouts, redirect policy, headers (User-Agent from `config`), and HTTP/2 use.
-  - httpx's timeout applies to each phase. `http.Client.Timeout` limits the whole
-    exchange, so it would cut off the media proxy's streamed body. Never set
-    `http.Client.Timeout`. Translate `httpx.Timeout(t)` (httpx's default is 5 s) as:
-    - `net.Dialer{Timeout: t}` for the connect;
-    - `Transport.TLSHandshakeTimeout` and `ResponseHeaderTimeout` set to `t`;
-    - a read deadline of `t` on each body read, from a reader wrapper that resets a
-      timer on each `Read` and cancels the request when the timer fires.
-  - `httpx.AsyncHTTPTransport(retries=n)` retries a failed connect `n` times.
-  - The timeout error keeps `Timeout() == true`, so the translations of `except
-    httpx.TimeoutException` still match it.
-  - Keep `http.Transport`'s default compression. Don't set `Accept-Encoding` on the
-    port's own requests, and don't decode `deflate` or `br`. The media proxy is the one
-    exception: it sends on the browser's `Accept-Encoding` header unchanged, as the
-    original does. A server that honours the header sends gzip or no
-    encoding ([0027](../docs/adr/0027-keep-go-default-content-encodings.md)).
-- **Responses that federate** keep their exact JSON shape. The judge compares them.
+**The layers.** From the outside to the inside, a request goes through these layers:
+
+1. The recover layer.
+2. ProxyHeaders.
+3. The port of `CustomMiddleware`.
+4. The mux, and the middleware of each route.
+5. The handler wrapper and the handler.
+
+**Middleware.** A middleware is a function that wraps one `http.Handler` in another, for
+example `middleware.Cached(server.ServeImage)`. Middleware is in
+`internal/web/middleware`.
+
+- A FastAPI dependency that only accepts or refuses a request becomes middleware:
+  `user_session_or_redirect`, `verify_csrf_token`, `httpsig.enforce_httpsig`,
+  `basic_auth`, `_check_0rtt_early_data`.
+- A dependency that gives a value to the handler becomes an explicit call at the start of
+  the handler: `get_db_session`, `httpsig.httpsig_checker`.
+- `verify_access_token` refuses a request and also gives a value. It becomes middleware
+  that puts the token's data in the request context. The handler reads it with a typed
+  function.
+- Each middleware checks only its own input
+  ([0025](../docs/adr/0025-let-each-layer-check-its-own-input.md)). The handler parses the
+  body and checks its own fields. So a bad request gets the answer of the first layer that
+  refuses it. When all the middleware accepts a request, the handler gives FastAPI's 400
+  for a body that it cannot parse.
+- The CSRF middleware refuses a missing or empty `csrf_token` with a 422. The body is that
+  of a `form.ValidationError` for that one field (see "Forms"). The middleware refuses an
+  invalid token with a 403.
+
+**The handler wrapper** writes two kinds of error:
+
+- A `web.ServerError`, as `custom_http_exception_handler` (`app/main.py`) does. It writes
+  the status and the headers of the field `Header`. When the `Accept` header starts with
+  `text/html` and the status is from 400 to 599, it renders `error.html` with that status.
+  The title is "Oops, nothing to see here" for 404, "Oops, something went wrong" for 500,
+  and the detail for other statuses. For other requests, it writes
+  `{"detail": <the detail, or the status phrase>}`.
+- A `form.ValidationError`, as a 422 (see "Forms").
+
+For any other error, the wrapper panics with the error. It writes nothing to the response.
+
+**The 500.** In the original, Starlette writes the 500 for an uncaught exception. It does
+this outside `CustomMiddleware`, so the 500 has no security headers, and the access log
+shows `status_code=None`. The port does the same:
+
+- The port of `CustomMiddleware` writes its log line in a `defer`. It writes
+  `status_code=None` when the response has no status. It does not recover a panic.
+- The recover layer recovers every panic. If the response has not started, it writes
+  status 500, the header `Content-Type: text/plain; charset=utf-8` and the body
+  `Internal Server Error`, with no other header. It logs the error at level ERROR.
+
+**Routing misses.** The handler of the mux pattern `/` does what Starlette's router does
+when no route matches. It checks in this order:
+
+1. If another method has a route for the path, it gives `ServerError{Status: 405}` with an
+   `Allow` header that lists the methods of the route. `HEAD` on a `GET` route is such a
+   case, because FastAPI adds no `HEAD`.
+2. If the path with a final `/` added or removed has a route, it gives a 307 to that path.
+   It keeps the query string.
+3. In all other cases, it gives `ServerError{Status: 404}`.
+
+**Static files.** `/static` and `/custom_emoji` port Starlette's
+`StaticFiles(html=False)`. Do not use `http.FileServer`.
+
+- A directory, with or without a final `/`, gives `ServerError{Status: 404}`. A missing
+  file gives the same. Never send a list of files.
+- A method other than `GET` and `HEAD` gives `ServerError{Status: 405}`.
+- A file gives 200 with these headers:
+  - `Content-Type` from the extension, with `; charset=utf-8` for `text/*`
+  - `Content-Length`
+  - `Last-Modified`
+  - `ETag`: the md5 of the file's mtime and size, without quotes, as Starlette makes it.
+- A matching `If-None-Match` or `If-Modified-Since` gives 304. The port ignores `Range`.
+
+**URLs of routes.** `request.url_for(name, **params)` becomes
+`s.urlFor(r, name, params...)`. The scheme and the host come from the request, after
+ProxyHeaders. The path comes from the route table in `main.go`, with the path parameters
+quoted. Never use `config.BaseURL` for it.
+
+**ProxyHeaders.** Port uvicorn 0.18.3's `ProxyHeadersMiddleware`. It acts when the peer is
+in `trusted_hosts`, or when `trusted_hosts` contains `*`:
+
+- The scheme becomes `X-Forwarded-Proto` without its spaces. The port does not check the
+  value.
+- With `*`, the client host becomes the first entry of `X-Forwarded-For`. Otherwise, it
+  becomes the last entry that is not in `trusted_hosts`. The port becomes 0.
+
+Only the access log line uses these values.
+
+**Query parameters.** A query parameter is missing only when its key is missing. An empty
+value (`?ap_id=`) is a value.
+
+**Forms.** The form helpers are in `internal/form` (§4).
+
+- Multipart parsing keeps up to `form.MaxMemory` in memory, and the rest in temporary
+  files. `form.MaxMemory` is 1 MiB, Starlette's `UploadFile.spool_max_size`.
+- Starlette makes an `UploadFile` from a multipart part with `filename=""`. Go makes a
+  plain value from it. So where the original takes `len(files)` of a `list[UploadFile]`,
+  also count each value of `files` that is `""`.
+- A missing or invalid field gives
+  `&form.ValidationError{Errors: []form.FieldError{{Loc, Msg, Type}}}`. `Loc` is a `[]any`
+  (§3).
+- The handler wrapper writes a `form.ValidationError` as a 422 with the body
+  `{"detail":[{"loc":...,"msg":...,"type":...}]}`.
+- A required form field treats an empty value as missing. A required query field does not.
+- The messages are:
+  - `field required` (`value_error.missing`)
+  - `value is not a valid integer` (`type_error.integer`)
+  - `value could not be parsed to a boolean` (`type_error.bool`)
+- A multipart body that the parser refuses gives a 400 with the detail
+  `There was an error parsing the body`.
+
+**The request ID.** The port of `CustomMiddleware` makes the request ID and puts it in the
+request's `context.Context`. A `slog.Handler` in `internal/web` adds the ID to each log
+line. Without an ID in the context, it adds `no_req_id` (see "Logging").
+
+**The client.** httpx calls become calls on a client from `internal/httpclient`. Make or
+reuse the client where the original makes or reuses its `httpx.AsyncClient`. Keep the
+timeouts, the redirect policy, the headers (the User-Agent comes from `config`), and the
+HTTP/2 use.
+
+- httpx applies its timeout to each phase. `http.Client.Timeout` limits the whole
+  exchange, so it would stop the streamed body of the media proxy. Never set
+  `http.Client.Timeout`.
+- Translate `httpx.Timeout(t)` as follows. httpx's default `t` is 5 s.
+  - `net.Dialer{Timeout: t}` for the connection
+  - `Transport.TLSHandshakeTimeout` and `Transport.ResponseHeaderTimeout` set to `t`
+  - a read limit of `t` on each read of the body. A reader wrapper starts a timer again at
+    each `Read`, and cancels the request when the timer expires.
+- `httpx.AsyncHTTPTransport(retries=n)` tries a failed connection again `n` times.
+- A timeout error keeps `Timeout() == true`. So the translations of
+  `except httpx.TimeoutException` still match it.
+- Keep the default compression of `http.Transport`
+  ([0027](../docs/adr/0027-keep-go-default-content-encodings.md)). Do not set
+  `Accept-Encoding` on the port's own requests. Do not decode `deflate` or `br`.
+- The media proxy is the exception. It sends the browser's `Accept-Encoding` header to the
+  remote server unchanged, as the original does.
 
 ### Models
 
-- A pydantic model becomes a struct with JSON tags that equal the Python field names or
-  aliases. Validation that the model performs becomes a `Validate() error` method,
-  called where the source constructs the model.
-- `app/config.py`'s `Config` becomes `config.Config`. Its defaults and validators keep
+- A pydantic model becomes a struct. Its JSON tags are the Python field names or aliases.
+  The model's validation becomes a `Validate() error` method. Call it where the original
+  makes the model.
+- `Config` in `app/config.py` becomes `config.Config`. Its defaults and validators keep
   their exact behavior.
 
 ### Module state
 
-- Module-level constants computed at import time (`config.ID`, `BASE_URL`, `LOCAL_ACTOR`,
-  …) become package-level variables that an explicit `Load` or `Init` function sets.
-  `main` calls them in the import order of the source. No `init()` reads a file.
-- Module-level caches become package-level values with a mutex.
+- A module constant that Python calculates at import time (`config.ID`, `BASE_URL`,
+  `LOCAL_ACTOR`) becomes a package variable. An explicit `Load` or `Init` function sets
+  it. `main` calls these functions in the import order of the original. No `init()` reads
+  a file.
+- A module cache becomes a package variable with a mutex.
 
 ### Signed tokens
 
-`itsdangerous.URLSafeTimedSerializer` signs the session cookie and CSRF tokens with
-`CONFIG.secret` and a salt (`app/config.py:245-252`). The port reproduces its format
-exactly:
-- the compact JSON payload, compressed with zlib when that is shorter (a leading `.`),
-- base64url without padding,
-- the timestamp,
-- the HMAC-SHA1 signature, with itsdangerous's default key derivation from the secret
-  and the salt.
+`itsdangerous.URLSafeTimedSerializer` signs the session cookie and the CSRF tokens with
+`CONFIG.secret` and a salt. The port makes the same tokens, byte for byte
+([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)). A token has these parts:
 
- Existing admin sessions then survive the swap
-([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)). The media proxy's
-`hmac_sha256` URLs are a wire format, so the same exactness applies to them.
+1. the compact JSON payload, compressed with zlib when that is shorter (then it starts
+   with `.`)
+2. base64url without padding
+3. the timestamp
+4. the HMAC-SHA1 signature, with itsdangerous's default key derivation from the secret and
+   the salt
+
+So the admin sessions stay valid after the change to the port. The `hmac_sha256` URLs of
+the media proxy are a wire format too, so they are also the same byte for byte.
 
 ### Code blocks
 
 `app/source.py` writes a fenced code block as
-`<pre><code data-microblogpub-lexer="ALIAS">` without highlighting. `ALIAS` is
-Pygments' first alias of the lexer. `get_lexer_by_name` looks up lower-cased aliases,
-not lexer names. So:
-- The Go code takes `ALIAS` from a table that maps each Pygments alias, lower-cased, to
-  its lexer's first alias. The first lexer in Pygments' `LEXERS` order wins a shared
-  alias.
-- Generate the table from Pygments 2.15.1, the version in the original's `poetry.lock`.
-- Look up `strings.ToLower(language)`. An empty or unknown language has no attribute.
+`<pre><code data-microblogpub-lexer="ALIAS">`, without highlighting. `ALIAS` is the first
+alias of the Pygments lexer. `get_lexer_by_name` looks up aliases in lower case, not lexer
+names. So:
 
-Chroma only highlights at display time, in templates. For an alias that Chroma doesn't
-know, the port uses Chroma's plain-text lexer instead of guessing
+- The Go code gets `ALIAS` from a table. The table maps each Pygments alias, in lower
+  case, to the first alias of its lexer. When two lexers share an alias, the first lexer
+  in Pygments' `LEXERS` order wins.
+- Generate the table from Pygments 2.15.1, the version in the original's `poetry.lock`.
+- Look up `strings.ToLower(language)`. An empty or unknown language gives no attribute.
+
+Chroma highlights the code only when a template shows it. For an alias that Chroma does
+not know, use Chroma's plain-text lexer
 ([0026](../docs/adr/0026-render-code-of-an-unknown-language-as-plain-text.md)).
 
 ### Logging
 
-`logger.info(f"...")` becomes `slog.InfoContext(ctx, "...")` with the same message text,
-and the other levels use the other `...Context` functions. The context carries the
-request ID (§2, "HTTP"). Keep the level. Don't add log lines. `logger.exception` becomes
-`slog.ErrorContext` with the error as an attribute.
+- `logger.info(f"...")` becomes `slog.InfoContext(ctx, "...")`, with the same message
+  text. The other levels use the other `...Context` functions. The context gives the
+  request ID (see "HTTP").
+- Keep the level. Do not add log lines.
+- `logger.exception` becomes `slog.ErrorContext`, with the error as an attribute.
+- A value that is not a string uses Go's `%v` in place of Python's `repr`
+  ([0029](../docs/adr/0029-log-values-with-go-formatting.md)). The message shows the same
+  information as the original:
+  - each item of a list, a set or a map, and each field of a struct
+  - the difference between `None` and an empty string
+  - the content of a pointer, not its address
+- Use `%q` for a string, or a list of strings, when a value can contain a space.
 
-A value in a log message that is not a string uses Go's `%v` in place of Python's `repr`
-([0029](../docs/adr/0029-log-values-with-go-formatting.md)). The message must show the same information as the original:
-- every item of a list, a set or a map, and every field of a struct
-- the difference between `None` and an empty string
-- the content of a pointer, not its address
+### Rules from the kit
 
-Use `%q` for a string or a list of strings when a value can contain a space.
+**The BUG rule.** When the original has a defect, the port has the same defect. Mark the
+site `BUG(port):` with one line that describes the defect. Also name the judge scenario
+that shows it, if one exists. The judge expects the defect. The port corrects the defect
+after parity, in a separate change (`migration-kit/prompts/06-post-parity.md`).
 
-A background task that a request starts gets `context.WithoutCancel(ctx)`. It keeps the
-request ID, as loguru's `contextualize` does, and the end of the request doesn't stop
-it.
+**The error-kind rule.** A Python function can fail in two ways. Go keeps them apart:
 
-### The rules from the kit
+- An exception that the original does not catch becomes a returned `error`.
+- A `None` or `False` that the original returns for "not found" or "not valid" stays a
+  value (`nil`, `false`). It is not an error.
 
-**The BUG rule:** when the original's behavior is itself defective, reproduce it
-bug-for-bug and mark the site `BUG(port):` with a one-line description and, where one
-exists, the judge scenario that shows it. The judge asserts the defective behavior. Fixes
-ship after parity, in a flagged change (`migration-kit/prompts/06-post-parity.md`).
+The row of each site gives its kind.
 
-**The error-kind rule:** a Python function can fail in two different ways that Go must
-keep apart:
-- An exception that the source lets propagate becomes a returned `error`.
-- A `None` or `False` that the source returns for "not found" or "invalid" stays a
-  value (`nil`, `false`), not an error.
+**The UNKNOWN rule.** When this file and the inventory do not decide a case, use the most
+conservative Go translation. Mark it `TODO(port):` with the open question. Then continue.
 
-The inventory records which kind each site is.
+## 3. Dynamic values and markers
 
-**The UNKNOWN rule:** when neither this file nor the inventory decides a case, translate
-to the most conservative representation that Go offers. Mark it `TODO(port):` with the
-open question, and keep moving.
+The port needs no `unsafe`. Dynamic data is the only escape hatch.
 
-## 3. The sanctioned escape hatch
+- Use `any` only in these places: the values of a `RawObject`, the JSON-LD code, and
+  `form.FieldError.Loc`.
+- A type assertion on such a value always uses two results (`v, ok := x.(string)`). When
+  the value has another type, take the path that the original takes.
+- In Python, `==`, `!=` and `in` with a value of another type give `False`. They do not
+  raise. For example, `5 in {"a"}` is `False`, and a query `ap_id == 5` finds no row. Take
+  the not-equal or not-found path.
+- Take an error path only where Python raises an exception. Examples: an index on a
+  number, `.get` on a list, a string method on a number.
+- Each deferred decision has a marker: `TODO(port):`, `PERF(port):` or `BUG(port):`. Write
+  the marker exactly so, because later steps search for it.
 
-Go needs no `unsafe` for this port. The escape hatch is dynamic data:
+## 4. Files, order and names
 
-- `any` is allowed only in `RawObject` values, in the JSON-LD code, and in
-  `form.FieldError.Loc` (§2, "HTTP"). A type assertion
-  on such a value always uses the two-result form (`v, ok := x.(string)`), and takes the
-  path that the source takes when the value has another type.
-- In Python, `==`, `!=` and `in` with a value of a different type give `False`. They are
-  not errors. For example, `5 in {"a"}` is `False`, and a query `ap_id == 5` finds no
-  row. The translation takes the not-equal or not-found path. Only the operations that
-  raise an exception take an error path. Examples: an index on a number, `.get` on a
-  list, and a string method on a number.
-- Every deferred decision carries a marker: `TODO(port):`, `PERF(port):`, `BUG(port):`.
-  The format is exact, because later steps grep for it.
+**Paths.** `migration/depmap/layout.tsv` gives the Go file of each Python file.
+`migration/manifest.tsv` lists the work. A Python file that the kickoff (prompt 04)
+divides into several units still becomes one Go file.
 
-## 4. Naming and output paths
+**Order of translation**
+([0032](../docs/adr/0032-translate-in-strict-dependency-order.md)).
 
-These rules make the run resumable, because a unit is done when its output file exists.
-
-- **Paths.** `migration/depmap/layout.tsv` maps each source file to its Go file, and
-  `migration/manifest.tsv` lists the work. One source file, one Go file. A file that the
-  kickoff (prompt 04) splits into several units still becomes one Go file.
-- **Order of translation** ([0032](../docs/adr/0032-translate-in-strict-dependency-order.md)). One file at a time, in the order of
-  `migration/depmap/order.txt`. Each file is translated after all the files that it
-  imports, so its agent reads their real Go code. Two cycles of Python files are inside
-  `internal/app`. Their files go in this order:
+- Translate one file at a time, in the order of `migration/depmap/order.txt`. A file comes
+  after all the files that it imports. So its agent reads their real Go code.
+- Two cycles of Python files are in `internal/app`. Translate their files in this order:
   1. `activitypub`, `ap_object`, `models`, `actor`, `httpsig`, `source`
   2. `boxes`, `outgoing_activities`
+- Before a cycle starts, these 7 names get a declaration in the Go file that owns them:
+  `actor.Actor` (`BaseActor`), `actor.LOCAL_ACTOR`, `actor.RemoteActor`, `httpsig.auth`,
+  `source.dedup_tags`, `source.hashtagify` and
+  `outgoing_activities.new_outgoing_activity`.
+- Each declaration has:
+  - the signature of a one-to-one translation
+  - the members that the earlier files of the cycle use
+  - a body that panics with `TODO(port)`
+- The owner reviews the declarations at the gate before the cycle.
+- The agent of the file that owns a declaration keeps the signature and writes the body.
+  If the signature must change, the agent writes a `TODO(port)` and reports it. The owner
+  decides at the end of the batch.
 
-  Before a cycle starts, the names that earlier files of the cycle use are declared in
-  the Go files that own them: `actor.Actor` (`BaseActor`), `LOCAL_ACTOR`, `RemoteActor`,
-  `httpsig.auth`, `source.dedup_tags`, `source.hashtagify` and
-  `outgoing_activities.new_outgoing_activity`. Each declaration has a one-to-one
-  signature, the members that the earlier files use, and a body that panics with
-  `TODO(port)`. The owner reviews them at the gate before the cycle. The agent of the
-  owner file keeps the signatures and writes the bodies. If a signature must change, it
-  writes a `TODO(port)` and reports it. The owner decides at the end of the batch.
-- **Shared helpers.** A helper that more than one file uses goes in its own package. That
-  package doesn't import the packages of its callers. The form helpers of
-  `app/admin.py` and `app/main.py` live in `internal/form`.
-- **Packages.** The package name is the last element of the directory
-  (`internal/urlcheck` → `package urlcheck`). `cmd/microblogpub` is `package main`.
-- **Tests.** A Python test file becomes the `*_test.go` file that the layout names, in
-  the external test package (`package app_test`). Test helpers live in
-  `internal/apptest`. Each Python test function becomes `TestName` with the Python name
-  in MixedCaps (`test_fetch_actor` → `TestFetchActor`).
-- **Functions and variables.** snake_case becomes MixedCaps. A leading `_` (private in
-  Python) becomes an unexported name (`_get_public_key` → `getPublicKey`). A private
-  name that another Go package uses becomes exported without the underscore
-  (`actor._actor_hash` → `actor.ActorHash`) (ADR 0016).
-- **Constants.** `UPPER_CASE` module constants become MixedCaps (`BASE_URL` → `BaseURL`).
-  Initialisms stay upper case: `ID`, `URL`, `HTTP`, `JSON`, `HTML`, `AP` (`ap_id` → `APID`).
-- **Enum members.** A member becomes a constant named after the enum without its `Enum`
-  suffix, then the member in MixedCaps: `VisibilityEnum.PUBLIC` → `VisibilityPublic`,
-  `FetchErrorTypeEnum.TIMEOUT` → `FetchErrorTypeTimeout`. The type keeps its Python name.
-  A misspelt member gets the correct spelling: `UNAUHTORIZED` → `FetchErrorTypeUnauthorized`.
-- **Classes.** A class becomes a type with the same name. Its methods keep their names,
-  in MixedCaps.
-- **Collisions.** If two Python names map to one Go name in a package, the second keeps a
-  suffix from its source file (`utils/indieauth.py`'s `get_client_id_data` lives in its
-  own package, so this is rare). A private name that must be exported and then collides
-  with a public name keeps a suffix that says how it differs. The inventory row chooses
-  it. Record each collision in this table:
+**Shared helpers.** A helper that more than one file uses goes in its own package. That
+package does not import the packages of its callers. The form helpers of `app/admin.py`
+and `app/main.py` are in `internal/form`.
 
-| Source | Go | Why |
-|---|---|---|
-| `app/boxes.py` `send_follow` | `SendFollow` | |
-| `app/boxes.py` `_send_follow` | `SendFollowNoCommit` | `tasks.py:416` calls it from `cmd/microblogpub`, so it is exported. Unlike `send_follow`, it doesn't commit. |
-| `app/indieauth.py` `check_access_token` | `CheckAccessToken` | Keeps the exported form, because `_check_access_token` takes `checkAccessToken` in `internal/web` (inventory row `app/indieauth.py` L429). |
-| `app/indieauth.py` `_check_access_token` | `checkAccessToken` | |
-| `app/actor.py` `Actor` (the base class) | the interface `BaseActor` | `app/models.py:26` already names it so. A parameter typed `Actor` or `Actor \| None` in the source is `BaseActor` (a nil interface for `None`), never `*BaseActor`. |
-| `app/models.py` `Actor` (the model) | the struct `Actor` | A parameter typed `models.Actor` is `*Actor`. |
+**Packages.** The package name is the last element of the directory: `internal/urlcheck`
+has `package urlcheck`. `cmd/microblogpub` has `package main`.
 
-- **Home of shared types:**
+**Tests.** A Python test file becomes the `*_test.go` file that the layout gives. It uses
+the external test package of its package (`package app_test` in `internal/app`). Test
+helpers are in `internal/apptest`. A test function gets the Python name in MixedCaps, with
+the prefix `Test`: `test_fetch_actor` becomes `TestFetchActor`.
 
-| Type | Home |
-|---|---|
-| `RawObject`, `VisibilityEnum`, `AS_PUBLIC`, `AP_CONTENT_TYPE` | `internal/app/activitypub.go` |
-| The HTTP client constructor (§2, "HTTP client"), `ClientError`, `IsHTTPError` | `internal/httpclient` |
-| model structs (`Actor` row, `InboxObject`, `OutboxObject`, …), the interface `AnyboxObject` | `internal/app/models.go` |
-| `BaseActor` interface, `LocalActor`, `RemoteActor` | `internal/app/actor.go` |
-| `Session`, the DB codecs | `internal/database/database.go` |
-| `ServerError` | `internal/web/main.go` |
-| `Config`, the signed-token serializer | `internal/config/config.go` |
-| `PyLower`, `PySpace` | `internal/text/text.go` |
-| `RawObject.Truthy` | `internal/app/activitypub.go` |
-| `MaxMemory`, `ValidationError`, `FieldError`, the form parsers | `internal/form` |
-| the request ID's context key and `slog.Handler`, `urlFor` | `internal/web/main.go` |
+**Names.**
 
-`AnyboxObject` is the union of `InboxObject` and `OutboxObject`. A function that returns
-it returns a nil interface for "not found", never a nil `*OutboxObject` in the interface.
+- **Functions and variables.** `snake_case` becomes MixedCaps.
+  - A public Python name becomes an exported Go name: `fetch_actor` becomes `FetchActor`.
+  - A name with a leading `_` becomes an unexported Go name: `_get_public_key` becomes
+    `getPublicKey`.
+  - A name with a leading `_` that another Go package uses becomes exported:
+    `actor._actor_hash` becomes `actor.ActorHash`
+    ([0016](../docs/adr/0016-define-the-port-scope-and-layout.md)).
+- **Constants.** `UPPER_CASE` becomes MixedCaps: `BASE_URL` becomes `BaseURL`.
+- **Initialisms** stay in capitals: `ID`, `URL`, `HTTP`, `JSON`, `HTML`, `AP`. So `ap_id`
+  becomes `APID`.
+- **Enum members.** A member becomes a constant. Its name is the enum's name without the
+  suffix `Enum`, then the member in MixedCaps.
+  - `VisibilityEnum.PUBLIC` becomes `VisibilityPublic`.
+  - `FetchErrorTypeEnum.TIMEOUT` becomes `FetchErrorTypeTimeout`.
+  - The type keeps its Python name, `FetchErrorTypeEnum`.
+  - A member with a spelling error gets the correct spelling: `UNAUHTORIZED` becomes
+    `FetchErrorTypeUnauthorized`. Its value does not change.
+- **Classes.** A class becomes a type with the same name. Its methods keep their names, in
+  MixedCaps.
+
+**Collisions.** Sometimes two Python names give one Go name in one package. Then the
+second name gets a suffix that tells how it is different. The row gives the suffix. This
+table lists each collision:
+
+| Python                                   | Go                   |
+| ---------------------------------------- | -------------------- |
+| `app/boxes.py` `send_follow`             | `SendFollow`         |
+| `app/boxes.py` `_send_follow`            | `SendFollowNoCommit` |
+| `app/indieauth.py` `check_access_token`  | `CheckAccessToken`   |
+| `app/indieauth.py` `_check_access_token` | `checkAccessToken`   |
+| `app/actor.py` `Actor` (the base class)  | `BaseActor`          |
+| `app/models.py` `Actor` (the model)      | `Actor`              |
+
+- `_send_follow` is exported because `cmd/microblogpub` calls it. It does not commit.
+- `BaseActor` is an interface. A parameter of type `Actor` or `Actor | None` becomes
+  `BaseActor`, with a nil interface for `None`. Never use `*BaseActor`.
+- A parameter of type `models.Actor` becomes `*Actor`.
+
+**The home of each shared declaration:**
+
+- `internal/app/activitypub.go`: `RawObject`, `RawObject.Truthy`, `VisibilityEnum`,
+  `AS_PUBLIC`, `AP_CONTENT_TYPE`.
+- `internal/app/models.go`: the model structs, `AnyboxObject`.
+- `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
+- `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
+- `internal/database/database.go`: `Session`, the codecs.
+- `internal/web/main.go`: `ServerError`, `urlFor`, the request ID and its `slog.Handler`.
+- `internal/form`: `MaxMemory`, `ValidationError`, `FieldError`, the form parsers.
+- `internal/config/config.go`: `Config`, the token serializer.
+- `internal/text/text.go`: `PyLower`, `PySpace`.
+
+`AnyboxObject` is an interface for an `InboxObject` or an `OutboxObject`. A function that
+returns it gives a nil interface for "not found". It never puts a nil `*OutboxObject` in
+the interface.
 
 ## 5. The gap inventory
 
-Python leaves several decisions implicit that Go makes explicit:
-- nullability
-- the exceptions a call can raise
-- dict order
-- the ORM's flush and identity semantics
-- text length in code points
-- JSON number types
+Python does not state some facts that Go must state:
 
-Implementers don't decide these. They look them up in `migration/inventory.tsv`, one row
-per site (prompt 02). If a site isn't in the inventory, that is an inventory bug. Flag it,
-apply the UNKNOWN rule, and keep moving.
+- which values can be missing
+- which exceptions a call can raise
+- which `dict` orders matter
+- when the ORM writes and which objects it shares
+- which lengths count code points
+- which JSON numbers are integers
+
+Implementers do not decide these facts. They find them in `migration/inventory.tsv`, one
+row per site. When a site has no row, the inventory has a defect. Report it, apply the
+UNKNOWN rule, and continue.
 
 ## 6. Per-file obligations
 
-- Every Go file starts with a comment that names its source file:
+- Each Go file starts with a comment that names its Python file:
   `// Translated from app/boxes.py.`
-- Every translated file ends with a status trailer:
+- Each translation ends with this status line:
 
   ```
   // PORT STATUS: confidence=[high|medium|low] todos=[N]
   ```
 
-  Reviewers check the trailer against the file's `TODO(port)` count. A trailer that
-  undercounts is a finding.
-- Comments follow ASD-STE100 in strict mode, as the judge's comments do.
+  `N` is the number of `TODO(port)` markers in the file. A reviewer reports a status line
+  with a wrong count.
+
+- Comments follow ASD-STE100 in strict mode.
 
 ## 7. Deviation log
 
-Every departure from the documented process gets one line here: skipped passes, waived
-checks, untriggered model defaults. It is written at gates, by the owner or with the
-owner's sign-off.
+Each departure from the documented process gets one entry here. Examples: a skipped pass,
+a waived check, a subagent on a model that the model plan did not choose. The owner writes
+it at a gate, or approves it there.
 
-| ID | Date | Deviation | Sanctioned by |
-|---|---|---|---|
-| D1 | 2026-11-29 | Stress test round 1: the permission check refused `git worktree add`. Translator A and the pilot worked in `git archive` copies of `main` in the scratchpad, with no branch (`migration/stress-test/round-1-report.md`). | owner, merge of [#43](https://github.com/nevkontakte/microblog.go/pull/43) |
+- **D1, 2026-11-29.** Stress test round 1. The permission check refused
+  `git worktree add`. Translator A and the pilot worked in `git archive` copies of `main`
+  in the scratchpad, with no branch (`migration/stress-test/round-1-report.md`). Approved
+  by the owner, by the merge of
+  [#43](https://github.com/nevkontakte/microblog.go/pull/43).
