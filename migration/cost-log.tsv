@@ -8,3 +8,4 @@ step	timestamp	wall_clock_min	tokens	subagents	model
 1-depmap	2026-11-21T23:55Z	68	49109523	6	claude-opus-5-5,claude-sonnet-5-5
 1-rulebook-draft	2026-11-22T02:25Z	15	15028131	0	claude-opus-5-5
 1b-inventory	2026-11-28T17:01Z	206	524687529	49	claude-opus-5-5,claude-sonnet-5-5
+2-stress-round1	2026-11-29T08:20Z	173	290714494	25	claude-opus-5-5,claude-sonnet-5-5
