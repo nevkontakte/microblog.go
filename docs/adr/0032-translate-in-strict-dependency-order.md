@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Accepted
+Superseded by [0036](0036-translate-in-batches-of-packages.md)
 
 ## Context
 

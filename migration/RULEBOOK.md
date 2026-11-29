@@ -19,7 +19,8 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   that this agent accepts.
 - **A unit:** one entry of `migration/manifest.tsv`. A loop is the work of the agents on
   one unit.
-- **A batch:** one line of `migration/depmap/order.txt`.
+- **A batch:** a group of files that the agents translate together, and that the owner
+  reviews in one PR (§4, "Batches").
 - **A gate:** a stop at which the owner reviews the work and decides how to continue.
 - **A site:** one place in a Python file, identified by its file and line.
 - **A row:** one line of the gap inventory. It describes one site.
@@ -44,9 +45,15 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   - A translation adds no function that the Python file does not have.
   - Do not rename a function. Do not change the order of its parameters.
   - When the Python file repeats a block of code, the translation repeats it too.
-  - Two kinds of code are not new functions. The first kind is a helper that §2 names for
-    a Python behavior. The second kind is the port of a library that §1 names, in the
-    package that §1 or §4 names.
+    - Two kinds of code are not new functions. The first kind is a helper that §2 names
+      for a Python behavior. The second kind is the port of a library that §1 names, in
+      the package that §1 or §4 names.
+  - Port a behavior of a Python library only when an external observer can see its effect:
+    the wire, the stored data, or the HTTP responses. In all other cases, use the behavior
+    of the Go library.
+  - A port of a library behavior goes in the package that §1 or §4 names for that library,
+    never in the translated file.
+  - Never write a closure to avoid a new function.
 - **The original is the specification.** When this file and the original disagree on
   behavior, the original is correct. When the original has a defect, apply the BUG rule
   (§2, "Rules from the kit").
@@ -158,7 +165,8 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   feeds as XML trees.
 - **html2text, emoji.** Only the templates use them.
 - **humanize.** Only the templates and `stats` use it.
-- **python-dateutil.** Use `time.Parse` with the layouts that each site needs.
+- **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
+  `Date` header of a signed request, see `dateutil.parser.parse` in §2.
 - **cachetools.** Use a map with a mutex, in the package that uses it. Keep the size and
   the TTL of the original.
 - **invoke** ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
@@ -192,9 +200,12 @@ reviewer who finds a construct that this section does not list reports it as an 
 - **`str | None` from a nullable column** → `*string` in the row struct. Only the scan
   code of `internal/database` uses `sql.NullString`.
 - **`RawObject` (`dict[str, Any]`)** → `app.RawObject`, declared as
-  `type RawObject = map[string]any`.
-  - It is an alias, so the packages that `internal/app` imports use `map[string]any`
-    directly.
+  `type RawObject map[string]any`.
+  - A `RawObject` and a `map[string]any` assign to each other without a conversion. So the
+    packages that `internal/app` imports use `map[string]any`.
+  - `encoding/json` decodes a nested object as `map[string]any`, not as `RawObject`. So a
+    type assertion on a nested value checks for `map[string]any`. The result assigns to a
+    `RawObject` directly.
   - JSON numbers decode as `float64`. Use the `json.Number` decoder only where the
     original compares integers. The row says where.
 - **A `RawObject` that Go code builds** → holds only the types that `encoding/json` makes
@@ -228,7 +239,8 @@ reviewer who finds a construct that this section does not list reports it as an 
   `ro.Truthy("summary")`. The method `func (o RawObject) Truthy(key string) bool` gives
   Python's truth value of `o[key]`. A missing key is false.
 - **`datetime`** (aware, UTC) → `time.Time` in UTC. `now()` from `app/utils/datetime.py`
-  becomes `datetime.Now()`.
+  becomes `datetime.Now()`. `datetime.utcnow()` becomes `time.Now().UTC()`, not
+  `datetime.Now()`.
 - **`str` index, slice and `len`** → `[]rune` when the original counts characters. Python
   counts code points. Go's `len` counts bytes. Use bytes only for text that is always
   ASCII (hashes, IDs).
@@ -252,9 +264,21 @@ reviewer who finds a construct that this section does not list reports it as an 
   original calls `.decode()` on the result, also check `utf8.Valid`. Go refuses characters
   outside the base64 alphabet. Python ignores them
   ([0030](../docs/adr/0030-use-the-standard-library-for-urls-base64-and-templates.md)).
+- **Python parsers of remote input**
+  ([0034](../docs/adr/0034-use-the-standard-library-for-remote-input.md)). The standard
+  library refuses some values that Python accepts:
+  - `int(s)` → `strconv.Atoi(strings.TrimSpace(s))`
+  - `base64.b64decode(s)` → `base64.StdEncoding.DecodeString(s)`
+  - `dateutil.parser.parse(s)` on a `Date` header → `http.ParseTime(s)`, then
+    `time.Parse(time.RFC1123Z, s)`
+  - `str.split()` → `strings.Fields(s)`
+- **`mimetypes.guess_type(url)[0]`** → `mime.TypeByExtension(path.Ext(u.Path))`. It gives
+  `nil` when the URL does not parse or the extension is unknown.
 - **`sorted(...)`, `list.sort(...)`** → `slices.SortStableFunc`. Python's sort is stable.
   `slices.SortFunc` is not stable.
-- **`json.dumps`** → `encoding/json` with `SetEscapeHTML(false)`. Python does not escape
+- **`json.dumps`** → `encoding/json` with `SetEscapeHTML(false)`. The keys of an object
+  can be in another order than Python's, and the spaces and escapes can differ
+  ([0035](../docs/adr/0035-tolerate-another-encoding-of-json.md)). Python does not escape
   `<`, `>` and `&`. Go escapes them by default. For the JSON columns, see "Database".
 - **`re`** → `regexp`. Compile each pattern at package level with `regexp.MustCompile`.
   `re.match` matches at the start of the text only. `re.search` matches anywhere. No
@@ -306,9 +330,10 @@ against the original's Python gives this table.
     uncaught `AssertionError`. Each worker recovers a panic in one message (see "A panic
     in a worker").
 - **`raise HTTPException(status, detail)`** →
-  `return &web.ServerError{Status: status, Detail: detail}`. This is an error that our
-  server sends to its client. The handler wrapper writes it (see "HTTP"). Headers go in
-  its field `Header http.Header`.
+  `return &httperror.ServerError{Status: status, Detail: detail}`
+  ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)). This is an error
+  that our server sends to its client. The handler wrapper writes it (see "HTTP"). Headers
+  go in its field `Header http.Header`.
 - **`resp.raise_for_status()`** → `return &httpclient.ClientError{Response: resp}` for a
   status that is not 2xx. This is an error status that our client got from another server.
   - `except httpx.HTTPStatusError` matches it with `errors.As`.
@@ -361,7 +386,9 @@ retries a panic with backoff, as the original retries any error
 ### Async
 
 - `async def f(...)` becomes `func f(ctx context.Context, ...)`. `await` disappears. Each
-  function that does I/O (database, HTTP, files) takes `ctx` as its first parameter.
+  function that does blocking I/O (database, network, files) takes `ctx` as its first
+  parameter, whether or not it is `async` in Python. An `async` function is a strong sign
+  of blocking I/O. For example, `check_url` resolves a host name, so it takes `ctx`.
 - `asyncio.wait_for(x, timeout=t)` becomes `context.WithTimeout`. The caller gets the
   context error when the time expires (see "Cancellation").
 - The loops of the workers (`app/utils/workers.py`) become goroutines that the server
@@ -382,6 +409,10 @@ rules.
   - A session runs one transaction at a time. The first statement after a commit or a
     rollback starts the next transaction. For example, the outgoing worker keeps one
     session for all its life.
+  - An HTTP request has one session, as FastAPI gives the same `get_db_session` session to
+    all the dependencies and the handler of a request. The first middleware that needs it
+    opens the session and puts it in the request context. The session closes after the
+    response.
 - **A failed write.** In SQLAlchemy, a failed flush sets the session to "pending
   rollback". Then every flush, query and commit fails until a rollback. SQLite keeps the
   transaction usable after a failed statement. So the Go session keeps the failed state
@@ -441,7 +472,9 @@ rules.
 
 **Routes.** Each FastAPI route becomes a method of `*web.Server`. `internal/web/main.go`
 registers it with the same method and path. Keep the status codes, headers, content types
-and redirect targets exactly. JSON that federates keeps its exact shape.
+and redirect targets exactly. JSON that federates keeps its exact keys and values. Its
+keys can be in another order
+([0035](../docs/adr/0035-tolerate-another-encoding-of-json.md)).
 
 **The layers.** From the outside to the inside, a request goes through these layers:
 
@@ -452,17 +485,24 @@ and redirect targets exactly. JSON that federates keeps its exact shape.
 5. The handler wrapper and the handler.
 
 **Middleware.** A middleware is a function that wraps one `http.Handler` in another, for
-example `middleware.Cached(server.ServeImage)`. Middleware is in
-`internal/web/middleware`.
+example `middleware.Cached(server.ServeImage)`.
 
+- The logic of a FastAPI dependency stays in the port of its Python file. Its middleware
+  adapter, which gives `func(http.Handler) http.Handler`, is in the same package. For
+  example, `EnforceHTTPSig` and its adapter are in `internal/app/httpsig.go`.
+- An adapter outside `internal/web` cannot import `internal/web`. So it takes the function
+  that writes an error response as a parameter, for example
+  `HTTPSigMiddleware(writeError)`.
+- Middleware that has no Python dependency of its own, for example `Cached`, is in
+  `internal/web/middleware`.
 - A FastAPI dependency that only accepts or refuses a request becomes middleware:
-  `user_session_or_redirect`, `verify_csrf_token`, `httpsig.enforce_httpsig`,
-  `basic_auth`, `_check_0rtt_early_data`.
+  `user_session_or_redirect`, `verify_csrf_token`, `basic_auth`, `_check_0rtt_early_data`.
 - A dependency that gives a value to the handler becomes an explicit call at the start of
   the handler: `get_db_session`, `httpsig.httpsig_checker`.
-- `verify_access_token` refuses a request and also gives a value. It becomes middleware
-  that puts the token's data in the request context. The handler reads it with a typed
-  function.
+- `verify_access_token` and `httpsig.enforce_httpsig` refuse a request and also give a
+  value. Each becomes middleware that puts its value in the request context. The handler
+  reads it with a typed function and does not run the check again. FastAPI runs a
+  dependency only once per request.
 - Each middleware checks only its own input
   ([0025](../docs/adr/0025-let-each-layer-check-its-own-input.md)). The handler parses the
   body and checks its own fields. So a bad request gets the answer of the first layer that
@@ -474,11 +514,11 @@ example `middleware.Cached(server.ServeImage)`. Middleware is in
 
 **The handler wrapper** writes two kinds of error:
 
-- A `web.ServerError`, as `custom_http_exception_handler` (`app/main.py`) does. It writes
-  the status and the headers of the field `Header`. When the `Accept` header starts with
-  `text/html` and the status is from 400 to 599, it renders `error.html` with that status.
-  The title is "Oops, nothing to see here" for 404, "Oops, something went wrong" for 500,
-  and the detail for other statuses. For other requests, it writes
+- An `httperror.ServerError`, as `custom_http_exception_handler` (`app/main.py`) does. It
+  writes the status and the headers of the field `Header`. When the `Accept` header starts
+  with `text/html` and the status is from 400 to 599, it renders `error.html` with that
+  status. The title is "Oops, nothing to see here" for 404, "Oops, something went wrong"
+  for 500, and the detail for other statuses. For other requests, it writes
   `{"detail": <the detail, or the status phrase>}`.
 - A `form.ValidationError`, as a 422 (see "Forms").
 
@@ -533,7 +573,8 @@ in `trusted_hosts`, or when `trusted_hosts` contains `*`:
 Only the access log line uses these values.
 
 **Query parameters.** A query parameter is missing only when its key is missing. An empty
-value (`?ap_id=`) is a value.
+value (`?ap_id=`) is a value. A repeated key gives its last value, as Starlette's
+`query_params[key]` does. `getlist` gives all the values.
 
 **Forms.** The form helpers are in `internal/form` (§4).
 
@@ -552,6 +593,9 @@ value (`?ap_id=`) is a value.
   - `field required` (`value_error.missing`)
   - `value is not a valid integer` (`type_error.integer`)
   - `value could not be parsed to a boolean` (`type_error.bool`)
+- A JSON body that does not decode gives one `FieldError` with `Loc` `["body", offset]`,
+  `Type` `value_error.jsondecode` and Go's error text as `Msg`. It has no `ctx`
+  ([0034](../docs/adr/0034-use-the-standard-library-for-remote-input.md)).
 - A multipart body that the parser refuses gives a 400 with the detail
   `There was an error parsing the body`.
 
@@ -586,6 +630,9 @@ HTTP/2 use.
 - A pydantic model becomes a struct. Its JSON tags are the Python field names or aliases.
   The model's validation becomes a `Validate() error` method. Call it where the original
   makes the model.
+- A model that converts its input (for example, the number `5` to the string `"5"`) gets
+  `Parse<Model>(raw app.RawObject) (*<Model>, error)` in place of `Validate`. It decodes
+  the values, converts them and checks them as pydantic does.
 - `Config` in `app/config.py` becomes `config.Config`. Its defaults and validators keep
   their exact behavior.
 
@@ -593,8 +640,9 @@ HTTP/2 use.
 
 - A module constant that Python calculates at import time (`config.ID`, `BASE_URL`,
   `LOCAL_ACTOR`) becomes a package variable. An explicit `Load` or `Init` function sets
-  it. `main` calls these functions in the import order of the original. No `init()` reads
-  a file.
+  it. In a package with more than one translated file, the name is `Init<File>`, for
+  example `InitActivityPub`. `main` calls these functions in the import order of the
+  original. No `init()` reads a file.
 - A module cache becomes a package variable with a mutex.
 
 ### Signed tokens
@@ -686,10 +734,12 @@ The port needs no `unsafe`. Dynamic data is the only escape hatch.
 divides into several units still becomes one Go file.
 
 **Order of translation**
-([0032](../docs/adr/0032-translate-in-strict-dependency-order.md)).
+([0032](../docs/adr/0032-translate-in-strict-dependency-order.md),
+[0036](../docs/adr/0036-translate-in-batches-of-packages.md)).
 
-- Translate one file at a time, in the order of `migration/depmap/order.txt`. A file comes
-  after all the files that it imports. So its agent reads their real Go code.
+- Translate the packages in import order. Inside a package, translate the files in import
+  order. A file comes after all the files that it imports. So its agent reads their real
+  Go code.
 - Two cycles of Python files are in `internal/app`. Translate their files in this order:
   1. `activitypub`, `ap_object`, `models`, `actor`, `httpsig`, `source`
   2. `boxes`, `outgoing_activities`
@@ -704,7 +754,19 @@ divides into several units still becomes one Go file.
 - The owner reviews the declarations at the gate before the cycle.
 - The agent of the file that owns a declaration keeps the signature and writes the body.
   If the signature must change, the agent writes a `TODO(port)` and reports it. The owner
-  decides at the end of the batch.
+  decides at the gate of the batch.
+
+**Batches** ([0036](../docs/adr/0036-translate-in-batches-of-packages.md)).
+
+1. A batch holds the files of one package. A large package splits into batches of
+   consecutive files, in the order of translation.
+2. Two batches that follow each other can join when their Go code together stays under 700
+   lines. A file never splits, so a large file is a batch by itself.
+3. Inside a batch, at most 3 subagents run at a time. A file starts only when all the
+   files that it imports exist.
+4. Each batch is one PR. The owner's review of it is the gate of the batch. The next batch
+   starts after the owner merges the PR.
+5. The test files are batches at the end, because they use `internal/apptest`.
 
 **Shared helpers.** A helper that more than one file uses goes in its own package. That
 package does not import the packages of its callers. The form helpers of `app/admin.py`
@@ -738,7 +800,8 @@ the prefix `Test`: `test_fetch_actor` becomes `TestFetchActor`.
   - A member with a spelling error gets the correct spelling: `UNAUHTORIZED` becomes
     `FetchErrorTypeUnauthorized`. Its value does not change.
 - **Classes.** A class becomes a type with the same name. Its methods keep their names, in
-  MixedCaps.
+  MixedCaps. A `@staticmethod` becomes a method of the type. For an enum, it is a method
+  of the enum value.
 
 **Collisions.** Sometimes two Python names give one Go name in one package. Then the
 second name gets a suffix that tells how it is different. The row gives the suffix. This
@@ -766,7 +829,9 @@ table lists each collision:
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
 - `internal/database/database.go`: `Session`, the codecs.
-- `internal/web/main.go`: `ServerError`, `urlFor`, the request ID and its `slog.Handler`.
+- `internal/httperror`: `ServerError`
+  ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)).
+- `internal/web/main.go`: `urlFor`, the request ID and its `slog.Handler`.
 - `internal/form`: `MaxMemory`, `ValidationError`, `FieldError`, the form parsers.
 - `internal/config/config.go`: `Config`, the token serializer.
 - `internal/text/text.go`: `PyLower`, `PySpace`.
