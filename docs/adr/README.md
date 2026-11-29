@@ -34,3 +34,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0026](0026-render-code-of-an-unknown-language-as-plain-text.md) | Render code of an unknown language as plain text | Accepted |
 | [0027](0027-keep-go-default-content-encodings.md) | Keep Go's default content encodings | Accepted |
 | [0028](0028-put-the-http-client-in-its-own-package.md) | Put the HTTP client in its own package | Accepted |
+| [0029](0029-log-values-with-go-formatting.md) | Log values with Go formatting | Accepted |
+| [0030](0030-use-the-standard-library-for-urls-base64-and-templates.md) | Use the standard library for URLs, base64 and templates | Accepted |
+| [0031](0031-apply-the-image-threshold-to-proxy-thumbnails.md) | Apply the image threshold to proxy thumbnails | Accepted |
+| [0032](0032-translate-in-strict-dependency-order.md) | Translate in strict dependency order | Accepted |
