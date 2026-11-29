@@ -19,8 +19,9 @@ Rules:
    row marked `BUG(port)` keeps the bug with a `// BUG(port): …` comment.
 4. Where neither the rulebook nor the inventory decides, write the most conservative Go,
    and mark it `// TODO(port): <the question>`. Don't invent policy.
-5. Other translated files don't exist yet. Call their functions by the Go names that
-   §4 and the inventory give them; don't write stubs for them.
+5. Read the Go files that this file imports, where they exist, and use their real names
+   and signatures (rulebook §4, "Order of translation"). A name that doesn't exist yet
+   gets the Go name that §4 and the inventory give it. Write no stubs.
 6. Write only `WORKSPACE/TARGET`. Run `gofmt -w` on it. Don't run git, `go test` or `make`.
 7. End the file with the status trailer that rulebook §6 defines, and no other.
 
