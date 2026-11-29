@@ -37,4 +37,8 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0029](0029-log-values-with-go-formatting.md) | Log values with Go formatting | Accepted |
 | [0030](0030-use-the-standard-library-for-urls-base64-and-templates.md) | Use the standard library for URLs, base64 and templates | Accepted |
 | [0031](0031-apply-the-image-threshold-to-proxy-thumbnails.md) | Apply the image threshold to proxy thumbnails | Accepted |
-| [0032](0032-translate-in-strict-dependency-order.md) | Translate in strict dependency order | Accepted |
+| [0032](0032-translate-in-strict-dependency-order.md) | Translate in strict dependency order | Superseded by [0036](0036-translate-in-batches-of-packages.md) |
+| [0033](0033-put-the-server-error-in-its-own-package.md) | Put the server error in its own package | Accepted |
+| [0034](0034-use-the-standard-library-for-remote-input.md) | Use the standard library for remote input | Accepted |
+| [0035](0035-tolerate-another-encoding-of-json.md) | Tolerate another encoding of JSON | Accepted |
+| [0036](0036-translate-in-batches-of-packages.md) | Translate in batches of packages | Accepted |
