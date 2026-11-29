@@ -10,7 +10,8 @@ and the Python original, read-only, at `/home/user/microblog.go/reference/microb
    comment: `// rule: §2 Database, write-through` or `// inventory: L123`.
 3. Where the rulebook and the inventory are silent, don't invent policy: write the most
    conservative Go and flag it inline as `// SILENT: <what the rulebook doesn't say>`.
-4. Other translated files don't exist. Call them by the names §4 gives; write no stubs.
+4. Use the real Go code of the files that this file imports, where it exists. Call a name
+   that doesn't exist yet by the name that §4 gives. Write no stubs.
 5. Write only `WORKSPACE/TARGET`, then run `gofmt -w` on it. Don't run git.
 
 Reply with only: lines written, and the count of `SILENT` flags with one line each.
