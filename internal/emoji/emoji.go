@@ -33,8 +33,9 @@ func LoadEmojis(rootDir string, baseURL string) error {
 		{filepath.Join(rootDir, "data", "custom_emoji"), "custom_emoji"},
 	}
 	for _, d := range dirs {
-		// TODO(port): Python's iterdir gives the files in an arbitrary order. Which file
-		// wins when two files have the same name before the first dot? ReadDir sorts by name.
+		// Python's iterdir gives the files in an arbitrary order, so the file that wins for
+		// two files with one name before the first dot is arbitrary too. ReadDir sorts them
+		// by name (ADR 0038).
 		entries, err := os.ReadDir(d.dir)
 		if err != nil {
 			return err
@@ -85,4 +86,4 @@ func Tags(content string) []map[string]any {
 	return tags
 }
 
-// PORT STATUS: confidence=high todos=1
+// PORT STATUS: confidence=high todos=0

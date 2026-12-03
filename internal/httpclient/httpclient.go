@@ -40,7 +40,7 @@ const retriesBackoffFactor = 500 * time.Millisecond
 // proxy variables only for a client that gets no transport argument: useEnvProxy is true for
 // such a client, and false for the media proxy, which passes a transport.
 // httpx also reads ALL_PROXY, and ProxyFromEnvironment does not. No test of the port sets
-// it, so the difference does not matter (owner, #47).
+// it (ADR 0038).
 func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *http.Client {
 	dialer := &net.Dialer{Timeout: timeout}
 	// httpx uses HTTP/1.1 only. A custom DialContext and no ForceAttemptHTTP2 give the same.
@@ -243,8 +243,8 @@ func (r *Response) charsetEncoding() string {
 	if contentType == "" {
 		return ""
 	}
-	// TODO(port): cgi.parse_header accepts a malformed Content-Type that mime.ParseMediaType
-	// refuses. Does such a header reach the callers?
+	// cgi.parse_header reads some malformed values that mime.ParseMediaType refuses. Then the
+	// port uses no charset (ADR 0038).
 	_, params, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		return ""
@@ -259,8 +259,8 @@ func (r *Response) Text() string {
 	if len(r.Body) == 0 {
 		return ""
 	}
-	// TODO(port): charset.Lookup knows the WHATWG labels, Python knows its own codec names
-	// ("ascii" is windows-1252 here). Which labels reach the callers?
+	// charset.Lookup gives the labels their WHATWG meaning, not Python's: "latin-1" is
+	// unknown, and "iso-8859-1" and "ascii" are windows-1252 (ADR 0038).
 	enc, _ := charset.Lookup(r.charsetEncoding())
 	if enc == nil {
 		enc = unicode.UTF8
@@ -296,7 +296,9 @@ func decode(enc encoding.Encoding, data []byte) string {
 	return string(text)
 }
 
-// strictDecode gives the text of data in enc, or the error of the decoder.
+// strictDecode gives the text of data in enc, or the error of the decoder. Python's UTF-16
+// and UTF-32 decoders refuse a malformed code unit, and x/text replaces it with U+FFFD
+// (ADR 0038).
 func strictDecode(enc encoding.Encoding, data []byte) ([]byte, error) {
 	if enc == unicode.UTF8 && !utf8.Valid(data) {
 		return nil, errors.New("invalid UTF-8")
@@ -377,4 +379,4 @@ func IsHTTPError(err error) bool {
 	return errors.As(err, &clientErr) || errors.As(err, &urlErr)
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0

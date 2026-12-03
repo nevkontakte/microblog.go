@@ -27,11 +27,11 @@ func TestResponseText(t *testing.T) {
 	tests := []struct{ name, contentType, body, want string }{
 		{"no charset, UTF-8", "", "café ☃", "café ☃"},
 		{"utf-8", "text/plain; charset=utf-8", "café ☃", "café ☃"},
-		// The owner accepted that Go and Python know other charset names (#47, decision 4). This
+		// Go and Python give charset names other meanings (ADR 0038). This
 		// case asserts the port's result, not Python's (Python gives "café").
 		{"latin-1, unknown to Go", "text/plain; charset=latin-1", "caf\xe9", "caf\uFFFD"},
 		{"iso-8859-1", "text/plain; charset=ISO-8859-1", "caf\xe9", "café"},
-		// The owner accepted that Go and Python know other charset names (#47, decision 4). This
+		// Go and Python give charset names other meanings (ADR 0038). This
 		// case asserts the port's result, not Python's (Python gives U+0080).
 		// Go reads the label as windows-1252, the WHATWG meaning.
 		{"iso-8859-1, C1 control", "text/plain; charset=iso-8859-1", "a\x80b", "a€b"},
@@ -70,7 +70,7 @@ func TestResponseJSON(t *testing.T) {
 		{"UTF-16 with a BOM, no charset", "", body, unicode.UTF16(unicode.LittleEndian, unicode.UseBOM), "café ☃", false},
 		{"UTF-16LE without a BOM, no charset", "", body, unicode.UTF16(unicode.LittleEndian, unicode.IgnoreBOM), "café ☃", false},
 		{"UTF-16BE without a BOM, no charset", "", body, unicode.UTF16(unicode.BigEndian, unicode.IgnoreBOM), "café ☃", false},
-		// The owner accepted that Go and Python know other charset names (#47, decision 4). This
+		// Go and Python give charset names other meanings (ADR 0038). This
 		// case asserts the port's result, not Python's (Python gives "café").
 		{"latin-1 charset, unknown to Go", "application/json; charset=latin-1", `{"k": "café"}`, charmap.ISO8859_1, "caf\uFFFD", false},
 		{"UTF-32 with a BOM, no charset", "", body, utf32.UTF32(utf32.LittleEndian, utf32.UseBOM), "café ☃", false},

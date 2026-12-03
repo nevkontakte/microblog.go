@@ -43,7 +43,7 @@ func TestParseIsoformat(t *testing.T) {
 		{"not a date", "not a date", ""},
 		{"empty", "", ""},
 
-		// Known and accepted difference (review of PR #47): for "2024-01-02 3:04" Python
+		// Known and accepted difference (ADR 0038): for "2024-01-02 3:04" Python
 		// raises a ValueError, and the port accepts a one-digit hour, as time.Parse does.
 		// The test asserts the behavior of the port.
 		{"one-digit hour (differs from Python)", "2024-01-02 3:04", "2024-01-02T03:04:00.000000+00:00"},

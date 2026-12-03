@@ -42,7 +42,7 @@ func GetPubkeyAsPEM(keyPath string) (string, error) {
 		return "", err
 	}
 	// pycryptodome also reads PKCS#8 and other formats. The port reads PKCS#1, the format
-	// that GenerateKey writes (owner, #47).
+	// that GenerateKey writes (ADR 0038).
 	block, _ := pem.Decode(text)
 	if block == nil {
 		return "", errors.New("RSA key format is not supported")
@@ -77,7 +77,7 @@ func NewKey(owner string, id string) *Key {
 
 func (k *Key) LoadPub(pubkeyPEM string) error {
 	// pycryptodome also reads certificates and private keys. The port reads PKIX, which the
-	// common servers publish, and PKCS#1 (owner, #47).
+	// common servers publish, and PKCS#1 (ADR 0038).
 	block, _ := pem.Decode([]byte(pubkeyPEM))
 	if block == nil {
 		return errors.New("RSA key format is not supported")
@@ -101,7 +101,7 @@ func (k *Key) LoadPub(pubkeyPEM string) error {
 }
 
 func (k *Key) Load(privkeyPEM string) error {
-	// pycryptodome also reads PKCS#8 and other formats. The port reads PKCS#1 (owner, #47).
+	// pycryptodome also reads PKCS#8 and other formats. The port reads PKCS#1 (ADR 0038).
 	block, _ := pem.Decode([]byte(privkeyPEM))
 	if block == nil {
 		return errors.New("RSA key format is not supported")
