@@ -1,4 +1,6 @@
 source	target
+-	internal/httperror/httperror.go
+-	internal/httpclient/httpclient.go
 app/utils/datetime.py	internal/datetime/datetime.go
 app/utils/version.py	internal/version/version.go
 app/key.py	internal/key/key.go

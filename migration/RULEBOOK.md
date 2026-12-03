@@ -869,6 +869,16 @@ UNKNOWN rule, and continue.
   with a wrong count.
 
 - Comments follow ASD-STE100 in strict mode.
+- **Tests of library ports and helpers**
+  ([0037](../docs/adr/0037-test-library-ports-against-probes-of-the-original.md)). Each
+  port of a library that §1 names, and each helper that §2 names, gets a table test in its
+  package, in a file `<file>_test.go` with the package `<package>_test`.
+  - The expected values come from a probe of the original's Python 3.11 environment. A
+    comment in the test gives the Python expression of the probe.
+  - The cases include the inputs where Python and Go's standard library differ.
+  - Agents do not run `go test`. CI runs it. The reviewers read the tests as code.
+  - A Python test file of the original still becomes its own `*_test.go` file (§4,
+    "Tests").
 
 ## 7. Deviation log
 

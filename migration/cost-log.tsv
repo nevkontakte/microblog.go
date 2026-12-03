@@ -10,3 +10,4 @@ step	timestamp	wall_clock_min	tokens	subagents	model
 1b-inventory	2026-11-28T17:01Z	206	524687529	49	claude-opus-5-5,claude-sonnet-5-5
 2-stress-round1	2026-11-29T08:20Z	173	290714494	25	claude-opus-5-5,claude-sonnet-5-5
 2-stress-round2	2026-11-29T18:49Z	133	110548460	20	claude-opus-5-5,claude-sonnet-5-5
+3-batch01	2026-11-29T21:15Z	81	97728082	11	claude-opus-5-5,claude-sonnet-5-5

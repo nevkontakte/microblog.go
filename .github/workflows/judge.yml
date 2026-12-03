@@ -44,6 +44,9 @@ jobs:
 
       - run: go vet ./...
 
+      # The tests of the library ports and helpers (docs/adr/0037).
+      - run: go test ./internal/...
+
       # Shared runners are slower than a laptop. The timeout is only the maximum
       # time for a run that can't continue.
       - name: Run the judge
