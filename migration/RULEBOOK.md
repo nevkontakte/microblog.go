@@ -824,7 +824,9 @@ table lists each collision:
 **The home of each shared declaration:**
 
 - `internal/app/activitypub.go`: `RawObject`, `RawObject.Truthy`, `VisibilityEnum`,
-  `AS_PUBLIC`, `AP_CONTENT_TYPE`.
+  `AS_PUBLIC`.
+- `internal/config`: `AP_CONTENT_TYPE`. `app/config.py` defines it, and
+  `app/activitypub.py` only imports it again.
 - `internal/app/models.go`: the model structs, `AnyboxObject`.
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
