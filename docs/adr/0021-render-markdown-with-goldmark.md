@@ -4,7 +4,7 @@ Date: 2026-11-22
 
 ## Status
 
-Accepted
+Superseded by [0041](0041-render-markdown-with-the-default-goldmark-renderer.md)
 
 ## Context
 

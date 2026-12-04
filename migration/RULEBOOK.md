@@ -63,7 +63,9 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
 - **Fidelity before speed.** A slow, correct translation is acceptable. Mark it
   `PERF(port):` with one line that describes the fast version.
 - **Readable Go** ([0012](../docs/adr/0012-write-code-for-human-readers.md)). Write for a
-  human reader. Handle every error. Give local variables short, clear names.
+  human reader. Handle every error. Give local variables short, clear names. Write a
+  string literal with many `"` characters as a raw string (`` `...` ``), so that it needs
+  no escapes. Add a final newline with `+ "\n"`.
 - **The checks in the loop**
   ([0002](../docs/adr/0002-follow-the-migration-kit-process.md)). Agents run
   `go vet ./...` in each loop. They can also run `go build ./...`. A translation that does
@@ -141,8 +143,10 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **pycryptodome.** Use PKCS#1 v1.5 signatures and PKCS#1 PEM keys.
 - **bcrypt.** The port reads the existing `$2b$` hashes.
 - **tomli.** The port reads and writes `data/profile.toml`.
-- **mistletoe** ([0021](../docs/adr/0021-render-markdown-with-goldmark.md)). For the same
-  input, the HTML is the same as mistletoe's.
+- **mistletoe**
+  ([0041](../docs/adr/0041-render-markdown-with-the-default-goldmark-renderer.md)).
+  goldmark renders with its own HTML renderer. The HTML is the same document as
+  mistletoe's for common input. ADR 0041 lists the differences.
 - **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
   allows.
 - **bs4.** Walk the parsed tree directly. Use no CSS-selector library.
