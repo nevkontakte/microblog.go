@@ -66,6 +66,13 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   human reader. Handle every error. Give local variables short, clear names. Write a
   string literal with many `"` characters as a raw string (`` `...` ``), so that it needs
   no escapes. Add a final newline with `+ "\n"`.
+- **Types for values with a meaning.** Do not use a primitive type for a value that has a
+  type of its own: use `time.Duration` and not `int`, `time.Month` and not `"January"`. A
+  Python number of seconds or days becomes a `time.Duration`. Remove a unit from the name:
+  `INBOX_RETENTION_DAYS` becomes `InboxRetention`. A field that TOML or JSON decodes keeps
+  the type of the file, and its comment gives the unit. Calculate with the methods of
+  `time.Time` and `time.Duration`, not with numbers of seconds. Give a method that
+  converts such a field, so that each caller does not convert it.
 - **The checks in the loop**
   ([0002](../docs/adr/0002-follow-the-migration-kit-process.md)). Agents run
   `go vet ./...` in each loop. They can also run `go build ./...`. A translation that does

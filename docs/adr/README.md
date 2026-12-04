@@ -44,5 +44,6 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0036](0036-translate-in-batches-of-packages.md) | Translate in batches of packages | Accepted |
 | [0037](0037-test-library-ports-against-probes-of-the-original.md) | Test library ports against probes of the original | Accepted |
 | [0038](0038-tolerate-the-differences-of-the-batch-1-ports.md) | Tolerate the differences of the batch-1 ports | Accepted |
+| [0039](0039-tolerate-the-differences-of-the-batch-2-ports.md) | Tolerate the differences of the batch-2 ports | Accepted |
 | [0040](0040-decode-the-configuration-with-strict-toml-types.md) | Decode the configuration with strict TOML types | Accepted |
 | [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) | Render Markdown with the default goldmark renderer | Accepted |

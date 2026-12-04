@@ -1,23 +1,39 @@
 // Translated from app/config.py.
 
-// Package config holds the configuration of the instance and the values that the
-// original calculates when it loads app/config.py.
+// Package config holds the configuration of the instance, the values that the
+// original calculates when it loads app/config.py, and the token serializer.
 package config
 
 import (
+	"bytes"
+	"compress/zlib"
+	"crypto/hmac"
 	"crypto/md5"
+	"crypto/rand"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/nevkontakte/microblog.go/internal/emoji"
+	"github.com/nevkontakte/microblog.go/internal/httperror"
 	"github.com/nevkontakte/microblog.go/internal/markdown"
 	"github.com/nevkontakte/microblog.go/internal/version"
 )
@@ -130,6 +146,8 @@ var (
 	Emojis                      string
 	CodeHighlightingTheme       string
 	MovedTo                     *string
+	SessionSerializer           *URLSafeTimedSerializer
+	CSRFSerializer              *URLSafeTimedSerializer
 )
 
 // EmojiTpl is the emoji template for the front end.
@@ -286,6 +304,8 @@ func Init() error {
 		return err
 	}
 
+	SessionSerializer = NewURLSafeTimedSerializer(Cfg.Secret, ID+".session")
+	CSRFSerializer = NewURLSafeTimedSerializer(Cfg.Secret, ID+".csrf")
 	return nil
 }
 
@@ -404,6 +424,195 @@ func IsActivityPubRequested(req *http.Request) bool {
 	}
 
 	return false
+}
+
+// VerifyPassword checks the password of the admin against its bcrypt hash. It returns an
+// error when the hash is not valid: bcrypt.checkpw of the original raises ValueError
+// ("Invalid salt"), which the login handler does not catch.
+func VerifyPassword(pwd string) (bool, error) {
+	err := bcrypt.CompareHashAndPassword([]byte(Cfg.AdminPassword), []byte(pwd))
+	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// CSRFTokenMaxAge gives csrf_token_exp, the maximum age of a CSRF token.
+func (c *Config) CSRFTokenMaxAge() time.Duration {
+	return time.Duration(c.CSRFTokenExp) * time.Second
+}
+
+// GenerateCSRFToken makes a token with a random value.
+func GenerateCSRFToken() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return CSRFSerializer.Dumps(hex.EncodeToString(b))
+}
+
+// VerifyCSRFToken is the dependency verify_csrf_token. It refuses a request
+// with a token that is not valid.
+func VerifyCSRFToken(csrfToken string, redirectURL string) error {
+	pleaseTryAgain := "please try again"
+	if redirectURL != "" {
+		// BUG(port): redirectURL is not escaped. The HTML error page shows it as HTML.
+		pleaseTryAgain = `<a href="` + redirectURL + `">please try again</a>`
+	}
+	if _, err := CSRFSerializer.Loads(csrfToken, Cfg.CSRFTokenMaxAge()); err != nil {
+		slog.Error("Failed to verify CSRF token", "error", err)
+		return &httperror.ServerError{
+			Status: 403,
+			Detail: "The security token has expired, " + pleaseTryAgain,
+		}
+	}
+	return nil
+}
+
+// HMACSHA256 gives a new HMAC with SHA-256 and the secret of the instance.
+func HMACSHA256() hash.Hash {
+	return hmac.New(sha256.New, []byte(Cfg.Secret))
+}
+
+// TODO(post-parity): move the serializer to a package of its own, or use a compatible
+// third-party package in its place (migration/post-parity/extract-itsdangerous.md).
+
+// URLSafeTimedSerializer is the port of itsdangerous 2.1.2's class of the same name,
+// with its default settings: a compact JSON payload, zlib compression when it is
+// shorter, base64url, a timestamp, and an HMAC-SHA1 signature with the key of
+// "django-concat". The tokens are the same as the tokens of the original, except for
+// the bytes of a compressed payload, which depend on the zlib of Go.
+type URLSafeTimedSerializer struct {
+	Secret string
+	Salt   string
+	// Now gives the time of a token. NewURLSafeTimedSerializer sets it to time.Now.
+	Now func() time.Time
+}
+
+// NewURLSafeTimedSerializer makes a serializer with the secret and the salt.
+func NewURLSafeTimedSerializer(secret string, salt string) *URLSafeTimedSerializer {
+	return &URLSafeTimedSerializer{Secret: secret, Salt: salt, Now: time.Now}
+}
+
+// signature gives the HMAC-SHA1 of the value. The key is the SHA-1 of the salt, the
+// text "signer" and the secret.
+func (s *URLSafeTimedSerializer) signature(value string) []byte {
+	keyHash := sha1.Sum([]byte(s.Salt + "signer" + s.Secret))
+	mac := hmac.New(sha1.New, keyHash[:])
+	mac.Write([]byte(value))
+	return mac.Sum(nil)
+}
+
+// base64Decode ignores the missing padding, as itsdangerous does.
+func base64Decode(s string) ([]byte, error) {
+	return base64.RawURLEncoding.DecodeString(strings.TrimRight(s, "="))
+}
+
+// Dumps gives the signed token of obj. obj is any value that encoding/json can encode, and
+// Loads gives it back as encoding/json decodes it into an any. The token is the same as
+// the token of the original only when the JSON is the same as the JSON of itsdangerous. The
+// JSON is different when obj is a map with more than one key (Go sorts the keys), a string
+// with U+2028 or U+2029 (Go writes an escape), or a float (the format can be different).
+// The two implementations load the tokens of each other in all of these cases.
+func (s *URLSafeTimedSerializer) Dumps(obj any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(obj); err != nil {
+		return "", err
+	}
+
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	isCompressed := false
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	if _, err := zw.Write(payload); err != nil {
+		return "", err
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	if zbuf.Len() < len(payload)-1 {
+		payload = zbuf.Bytes()
+		isCompressed = true
+	}
+	base64d := base64.RawURLEncoding.EncodeToString(payload)
+	if isCompressed {
+		base64d = "." + base64d
+	}
+
+	var tsBuf [8]byte
+	binary.BigEndian.PutUint64(tsBuf[:], uint64(s.Now().Unix()))
+	value := base64d + "." + base64.RawURLEncoding.EncodeToString(bytes.TrimLeft(tsBuf[:], "\x00"))
+	return value + "." + base64.RawURLEncoding.EncodeToString(s.signature(value)), nil
+}
+
+// cutLast is strings.Cut at the last sep. It is Python's s.rsplit(sep, 1).
+func cutLast(s, sep string) (before, after string, found bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
+// Loads checks the token and gives its object. It returns an error for each kind of bad
+// token. The original raises an error of another class for each kind, and no caller
+// tells them apart. Each caller passes max_age, so it is not optional here.
+func (s *URLSafeTimedSerializer) Loads(token string, maxAge time.Duration) (any, error) {
+	value, sig, ok := cutLast(token, ".")
+	if !ok {
+		return nil, errors.New("No '.' found in value")
+	}
+	sigBytes, err := base64Decode(sig)
+	if err != nil || !hmac.Equal(sigBytes, s.signature(value)) {
+		return nil, fmt.Errorf("Signature %q does not match", sig)
+	}
+
+	payload, tsText, ok := cutLast(value, ".")
+	if !ok {
+		return nil, errors.New("timestamp missing")
+	}
+	tsBytes, err := base64Decode(tsText)
+	if err != nil || len(tsBytes) > 8 {
+		return nil, errors.New("Malformed timestamp")
+	}
+	var tsBuf [8]byte
+	copy(tsBuf[8-len(tsBytes):], tsBytes)
+	signedAt := time.Unix(int64(binary.BigEndian.Uint64(tsBuf[:])), 0)
+
+	// itsdangerous counts whole seconds.
+	now := s.Now().Truncate(time.Second)
+	if signedAt.After(now) {
+		return nil, errors.New("Signature age is less than 0 seconds")
+	}
+	if age := now.Sub(signedAt); age > maxAge {
+		return nil, fmt.Errorf("Signature age %v > %v", age, maxAge)
+	}
+
+	decompress := strings.HasPrefix(payload, ".")
+	payload = strings.TrimPrefix(payload, ".")
+	raw, err := base64Decode(payload)
+	if err != nil {
+		return nil, fmt.Errorf("Could not base64 decode the payload: %w", err)
+	}
+	if decompress {
+		zr, err := zlib.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			return nil, fmt.Errorf("Could not zlib decompress the payload: %w", err)
+		}
+		if raw, err = io.ReadAll(zr); err != nil {
+			return nil, fmt.Errorf("Could not zlib decompress the payload: %w", err)
+		}
+	}
+	if !utf8.Valid(raw) {
+		return nil, errors.New("Could not load the payload: it is not UTF-8")
+	}
+	var obj any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return nil, fmt.Errorf("Could not load the payload: %w", err)
+	}
+	return obj, nil
 }
 
 // PORT STATUS: confidence=medium todos=1
