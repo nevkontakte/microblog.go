@@ -3,6 +3,7 @@ module github.com/nevkontakte/microblog.go
 go 1.26.0
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/google/go-cmp v0.7.0
 	github.com/piprate/json-gold v0.9.1
 	github.com/yuin/goldmark v1.8.7

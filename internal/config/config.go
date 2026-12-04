@@ -1,0 +1,404 @@
+// Translated from app/config.py.
+
+// Package config holds the configuration of the instance and the values that the
+// original calculates when it loads app/config.py.
+package config
+
+import (
+	"crypto/md5"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/nevkontakte/microblog.go/internal/emoji"
+	"github.com/nevkontakte/microblog.go/internal/markdown"
+	"github.com/nevkontakte/microblog.go/internal/version"
+)
+
+// The values that the original calculates at import time. Init sets them.
+var (
+	RootDir       string
+	configFile    string
+	VersionCommit string
+	// CSSHash forces the browser to load the CSS again when the CSS changes.
+	CSSHash string
+	// JSHash forces the browser to load the JS again when the JS changes.
+	JSHash      string
+	movedToFile string
+	Version     string
+	UserAgent   string
+)
+
+// APContentType is the content type of ActivityPub objects.
+const APContentType = "application/activity+json"
+
+// privacyReplace is the model _PrivacyReplace.
+type privacyReplace struct {
+	Domain    string `toml:"domain"`
+	ReplaceBy string `toml:"replace_by"`
+}
+
+// profileMetadata is the model _ProfileMetadata.
+type profileMetadata struct {
+	Key   string `toml:"key"`
+	Value string `toml:"value"`
+}
+
+// blockedServer is the model _BlockedServer.
+type blockedServer struct {
+	Hostname string  `toml:"hostname"`
+	Reason   *string `toml:"reason"`
+}
+
+// Config is the content of data/profile.toml.
+type Config struct {
+	Domain   string `toml:"domain"`
+	Username string `toml:"username"`
+	// AdminPassword is a bcrypt hash. The original has the type bytes.
+	AdminPassword             string            `toml:"admin_password"`
+	Name                      string            `toml:"name"`
+	Summary                   string            `toml:"summary"`
+	HTTPS                     bool              `toml:"https"`
+	IconURL                   *string           `toml:"icon_url"`
+	ImageURL                  *string           `toml:"image_url"`
+	Secret                    string            `toml:"secret"`
+	Debug                     bool              `toml:"debug"`
+	TrustedHosts              []string          `toml:"trusted_hosts"`
+	ManuallyApprovesFollowers bool              `toml:"manually_approves_followers"`
+	PrivacyReplace            []privacyReplace  `toml:"privacy_replace"`
+	Metadata                  []profileMetadata `toml:"metadata"`
+	CodeHighlightingTheme     string            `toml:"code_highlighting_theme"`
+	BlockedServers            []blockedServer   `toml:"blocked_servers"`
+	CustomFooter              *string           `toml:"custom_footer"`
+	Emoji                     *string           `toml:"emoji"`
+	AlsoKnownAs               *string           `toml:"also_known_as"`
+
+	HidesFollowers bool `toml:"hides_followers"`
+	HidesFollowing bool `toml:"hides_following"`
+
+	InboxRetentionDays int `toml:"inbox_retention_days"`
+
+	CustomContentSecurityPolicy *string `toml:"custom_content_security_policy"`
+
+	WebfingerDomain *string `toml:"webfinger_domain"`
+
+	// Config items to make tests easier.
+	SQLAlchemyDatabase *string `toml:"sqlalchemy_database"`
+	KeyPath            *string `toml:"key_path"`
+
+	// SessionTimeout is in seconds.
+	SessionTimeout int `toml:"session_timeout"`
+	CSRFTokenExp   int `toml:"csrf_token_exp"`
+
+	DisabledNotifications []string `toml:"disabled_notifications"`
+
+	// ID is set only when the app is served on a non-root path.
+	ID *string `toml:"id"`
+}
+
+// The values that the original calculates from CONFIG. Init sets them.
+var (
+	// Cfg is CONFIG in the original.
+	Cfg                         *Config
+	Domain                      string
+	scheme                      string
+	ID                          string
+	Username                    string
+	WebfingerDomain             string
+	ManuallyApprovesFollowers   bool
+	HidesFollowers              bool
+	HidesFollowing              bool
+	PrivacyReplace              map[string]string
+	BlockedServers              map[string]struct{}
+	AlsoKnownAs                 *string
+	CustomContentSecurityPolicy *string
+	InboxRetentionDays          int
+	SessionTimeout              int
+	CustomFooter                *string
+	BaseURL                     string
+	Debug                       bool
+	DBPath                      string
+	SQLAlchemyDatabaseURL       string
+	KeyPath                     string
+	Emojis                      string
+	CodeHighlightingTheme       string
+	MovedTo                     *string
+)
+
+// EmojiTpl is the emoji template for the front end.
+const EmojiTpl = `<img src="{base_url}/static/twemoji/{filename}.svg" alt="{raw}" class="emoji">`
+
+// navBarItem is the tuple _NavBarItem: a path and a title.
+type navBarItem struct {
+	Path  string
+	Title string
+}
+
+// NavBarItems is a class with class attributes in the original. The port holds them in
+// the variable NavBar.
+type NavBarItems struct {
+	ExtraNavbarItems []navBarItem
+	IndexNavbarItem  *navBarItem
+	NotesPath        string
+}
+
+// NavBar has the class attributes of NavBarItems. The port does not load custom routes
+// (ADR 0004), so it keeps the default values. load_custom_routes is not ported.
+var NavBar = NavBarItems{NotesPath: "/"}
+
+// Init calculates the values that the original calculates at import time. It
+// reads them in the order of the original.
+func Init() error {
+	root, err := filepath.Abs(".")
+	if err != nil {
+		return err
+	}
+	// Path().resolve() follows the symbolic links.
+	if RootDir, err = filepath.EvalSymlinks(root); err != nil {
+		return err
+	}
+
+	configFile = "profile.toml"
+	if f, ok := os.LookupEnv("MICROBLOGPUB_CONFIG_FILE"); ok {
+		configFile = f
+	}
+
+	VersionCommit = version.GetVersionCommit()
+
+	// TODO(port): read the CSS and the JS from the embedded static FS (ADR 0011, ADR 0005)
+	// when the files are embedded. app/static does not exist next to the binary.
+	CSSHash = "none"
+	cssData, err := os.ReadFile(filepath.Join(RootDir, "app", "static", "css", "main.css"))
+	if err == nil {
+		CSSHash = fmt.Sprintf("%x", md5.Sum(cssData))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	JSHash = "none"
+	// To keep things simple, we keep a single hash for the 3 files.
+	var dat []byte
+	found := true
+	jsFiles := []string{"common.js", "common-admin.js", "new.js"}
+	for _, j := range jsFiles {
+		b, err := os.ReadFile(filepath.Join(RootDir, "app", "static", j))
+		if errors.Is(err, fs.ErrNotExist) {
+			found = false
+			break
+		}
+		if err != nil {
+			return err
+		}
+		dat = append(dat, b...)
+	}
+	if found {
+		JSHash = fmt.Sprintf("%x", md5.Sum(dat))
+	}
+
+	movedToFile = filepath.Join(RootDir, "data", "moved_to.dat")
+
+	Version = "2.0.0+" + VersionCommit
+	UserAgent = "microblogpub/" + Version
+
+	if Cfg, err = LoadConfig(); err != nil {
+		return err
+	}
+	Domain = Cfg.Domain
+	scheme = "http"
+	if Cfg.HTTPS {
+		scheme = "https"
+	}
+	ID = scheme + "://" + Domain
+
+	// When running the app on a path, the ID maybe set by the config, but in this
+	// case, a valid webfinger must be served on the root domain.
+	if Cfg.ID != nil && *Cfg.ID != "" {
+		ID = *Cfg.ID
+	}
+	Username = Cfg.Username
+
+	// Allow to use @handle@webfinger-domain.tld while hosting the server at domain.tld.
+	WebfingerDomain = Domain
+	if Cfg.WebfingerDomain != nil && *Cfg.WebfingerDomain != "" {
+		WebfingerDomain = *Cfg.WebfingerDomain
+	}
+
+	ManuallyApprovesFollowers = Cfg.ManuallyApprovesFollowers
+	HidesFollowers = Cfg.HidesFollowers
+	HidesFollowing = Cfg.HidesFollowing
+	PrivacyReplace = nil
+	if len(Cfg.PrivacyReplace) > 0 {
+		PrivacyReplace = map[string]string{}
+		for _, pr := range Cfg.PrivacyReplace {
+			PrivacyReplace[pr.Domain] = pr.ReplaceBy
+		}
+	}
+
+	BlockedServers = map[string]struct{}{}
+	for _, server := range Cfg.BlockedServers {
+		BlockedServers[server.Hostname] = struct{}{}
+	}
+	AlsoKnownAs = Cfg.AlsoKnownAs
+	CustomContentSecurityPolicy = Cfg.CustomContentSecurityPolicy
+
+	InboxRetentionDays = Cfg.InboxRetentionDays
+	SessionTimeout = Cfg.SessionTimeout
+	CustomFooter = nil
+	if Cfg.CustomFooter != nil && *Cfg.CustomFooter != "" {
+		footer := markdown.Markdown(strings.ReplaceAll(*Cfg.CustomFooter, "{version}", Version))
+		CustomFooter = &footer
+	}
+
+	BaseURL = ID
+	Debug = Cfg.Debug
+	DBPath = filepath.Join(RootDir, "data", "microblogpub.db")
+	if Cfg.SQLAlchemyDatabase != nil && *Cfg.SQLAlchemyDatabase != "" {
+		DBPath = *Cfg.SQLAlchemyDatabase
+	}
+	SQLAlchemyDatabaseURL = "sqlite:///" + DBPath
+	KeyPath = filepath.Join(RootDir, "data", "key.pem")
+	if Cfg.KeyPath != nil && *Cfg.KeyPath != "" {
+		// pathlib keeps an absolute right-hand path as it is.
+		KeyPath = *Cfg.KeyPath
+		if !filepath.IsAbs(KeyPath) {
+			KeyPath = filepath.Join(RootDir, KeyPath)
+		}
+	}
+	Emojis = "😺 😸 😹 😻 😼 😽 🙀 😿 😾"
+	if Cfg.Emoji != nil && *Cfg.Emoji != "" {
+		Emojis = *Cfg.Emoji
+	}
+
+	if err := emoji.LoadEmojis(RootDir, BaseURL); err != nil {
+		return err
+	}
+
+	CodeHighlightingTheme = Cfg.CodeHighlightingTheme
+
+	if MovedTo, err = getMovedTo(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// getMovedTo gives nil when the file does not exist.
+func getMovedTo() (*string, error) {
+	b, err := os.ReadFile(movedToFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := string(b)
+	return &s, nil
+}
+
+// SetMovedTo writes the file that holds the new address of the account.
+func SetMovedTo(movedTo string) error {
+	return os.WriteFile(movedToFile, []byte(movedTo), 0o666)
+}
+
+// LoadConfig reads data/profile.toml.
+func LoadConfig() (*Config, error) {
+	// pathlib keeps an absolute right-hand path as it is.
+	path := configFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(RootDir, "data", path)
+	}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("Please run the configuration wizard, %s is missing", configFile)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return decodeConfig(string(b))
+}
+
+// defaultConfig has the default values of the fields of Config in the original.
+func defaultConfig() *Config {
+	return &Config{
+		TrustedHosts:          []string{"127.0.0.1"},
+		CodeHighlightingTheme: "friendly_grayscale",
+		BlockedServers:        []blockedServer{},
+		InboxRetentionDays:    15,
+		SessionTimeout:        3600 * 24 * 3,
+		CSRFTokenExp:          3600,
+		DisabledNotifications: []string{},
+	}
+}
+
+// decodeConfig decodes the TOML text with the types of Config. It ignores the unknown
+// keys and it reports each required field that is missing.
+//
+// It does not convert values as pydantic does: a TOML value of the wrong type is an error.
+func decodeConfig(text string) (*Config, error) {
+	cfg := defaultConfig()
+	md, err := toml.Decode(text, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	var errs []error
+	for _, key := range []string{"domain", "username", "admin_password", "name", "summary", "https", "secret"} {
+		if !md.IsDefined(key) {
+			errs = append(errs, fmt.Errorf("%s: field required", key))
+		}
+	}
+
+	// MetaData.IsDefined cannot look inside an array, so the tables come from a second decode.
+	var raw map[string]any
+	if _, err := toml.Decode(text, &raw); err != nil {
+		return nil, err
+	}
+	errs = append(errs, missingKeys(raw, "privacy_replace", "domain", "replace_by")...)
+	errs = append(errs, missingKeys(raw, "metadata", "key", "value")...)
+	errs = append(errs, missingKeys(raw, "blocked_servers", "hostname")...)
+
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+// missingKeys gives an error for each key that an element of the array of tables lacks.
+func missingKeys(raw map[string]any, array string, keys ...string) []error {
+	var errs []error
+	tables, _ := raw[array].([]map[string]any)
+	for i, table := range tables {
+		for _, key := range keys {
+			if _, ok := table[key]; !ok {
+				errs = append(errs, fmt.Errorf("%s[%d].%s: field required", array, i, key))
+			}
+		}
+	}
+	return errs
+}
+
+// IsActivityPubRequested tells if the Accept header asks for an ActivityPub type.
+func IsActivityPubRequested(req *http.Request) bool {
+	acceptValue := req.Header.Get("Accept")
+	if acceptValue == "" {
+		return false
+	}
+	for _, val := range []string{
+		"application/ld+json",
+		"application/activity+json",
+	} {
+		if strings.HasPrefix(acceptValue, val) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// PORT STATUS: confidence=medium todos=1
