@@ -1,11 +1,243 @@
 package config
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
+
+// The probes use the environment of the original, with itsdangerous 2.1.2:
+//
+//	from itsdangerous import URLSafeTimedSerializer as S
+//	s = S("s3cret", salt="http://localhost:8000.session")
+//
+// and a signer whose get_timestamp gives 1700000000, unless a case says otherwise.
+const (
+	secret      = "s3cret"
+	sessionSalt = "http://localhost:8000.session"
+	csrfSalt    = "http://localhost:8000.csrf"
+	signedAt    = 1700000000
+)
+
+func newSerializer(salt string, at int64) *URLSafeTimedSerializer {
+	s := NewURLSafeTimedSerializer(secret, salt)
+	s.Now = func() time.Time { return time.Unix(at, 0) }
+	return s
+}
+
+// The tokens that the original makes, and that do not use zlib. A payload with U+2028 or
+// U+2029 is the case where Go's encoding/json differs from Python's json.dumps: Go
+// escapes these two characters, and itsdangerous writes them as they are.
+func TestURLSafeTimedSerializerDumps(t *testing.T) {
+	tests := []struct {
+		name string
+		salt string
+		at   int64
+		obj  any
+		want string
+	}{
+		// s.dumps({"is_logged_in": True})
+		{"session true", sessionSalt, signedAt, map[string]any{"is_logged_in": true},
+			"eyJpc19sb2dnZWRfaW4iOnRydWV9.ZVPxAA.EjRh1nMcS7htMkXrhU864IAs8AU"},
+		// s.dumps({"is_logged_in": False})
+		{"session false", sessionSalt, signedAt, map[string]any{"is_logged_in": false},
+			"eyJpc19sb2dnZWRfaW4iOmZhbHNlfQ.ZVPxAA.9_U-jaTVB8PD1k5cI7ZwQfnSKJ0"},
+		// S("s3cret", salt=csrf_salt).dumps("9f86d081884c7d659a2feaa0c55ad015")
+		{"csrf", csrfSalt, signedAt, "9f86d081884c7d659a2feaa0c55ad015",
+			"IjlmODZkMDgxODg0YzdkNjU5YTJmZWFhMGM1NWFkMDE1Ig.ZVPxAA.Gok4ZZzM1yPTS2NfZb1apdEZc5A"},
+		// S("s3cret", salt=csrf_salt).dumps("a3c1f0e8b2d4967e5f1a0b3c8d2e4f61")
+		{"csrf 2", csrfSalt, signedAt, "a3c1f0e8b2d4967e5f1a0b3c8d2e4f61",
+			"ImEzYzFmMGU4YjJkNDk2N2U1ZjFhMGIzYzhkMmU0ZjYxIg.ZVPxAA.cbbXGy2URD0SO37OWVmO5UMsHhg"},
+		// timestamp 258: int_to_bytes strips the leading zero bytes, so the timestamp is
+		// b"\x01\x02" ("AQI").
+		{"small timestamp", csrfSalt, 258, "x", "Ingi.AQI.NVRdNywibFNcSFr2CQDipIK4E1U"},
+		// timestamp 0: no bytes, so the timestamp part is empty.
+		{"zero timestamp", csrfSalt, 0, "x", "Ingi..xF7e_ilFWyVVnVsaegXS9aDmuh4"},
+		// s.dumps({"name": "é😀\x7f<>&\"\\\n\u2028"})
+		{"not ASCII", sessionSalt, signedAt, map[string]any{"name": "é😀\x7f<>&\"\\\n\u2028"},
+			"eyJuYW1lIjoiw6nwn5iAfzw-JlwiXFxcbuKAqCJ9.ZVPxAA.-m10m5g_D88OqtEXTYrUKzGuNwg"},
+		// s.dumps({"name": "\u2029"})
+		{"U+2029", sessionSalt, signedAt, map[string]any{"name": "\u2029"},
+			"eyJuYW1lIjoi4oCpIn0.ZVPxAA.pb37lgYAOSlfM9lh3vwoRNcpXQI"},
+		// s.dumps({"name": "\\u2028"}): a backslash and the text u2028, not U+2028
+		{"text u2028", sessionSalt, signedAt, map[string]any{"name": `\u2028`},
+			"eyJuYW1lIjoiXFx1MjAyOCJ9.ZVPxAA.j5n1jLnWk6Ejp6spBS41BSxhKCs"},
+		// s.dumps(5)
+		{"number", sessionSalt, signedAt, 5, "NQ.ZVPxAA.BVjDZorwkhSSYcuZ98qm63qI_mE"},
+		// s.dumps([1, "b", None, True])
+		{"list", sessionSalt, signedAt, []any{1, "b", nil, true},
+			"WzEsImIiLG51bGwsdHJ1ZV0.ZVPxAA.lGUbZBsOFsmNw3jhyE7vXGhkoBI"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newSerializer(tt.salt, tt.at).Dumps(tt.obj)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
+				t.Errorf("Dumps() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A payload that zlib makes shorter starts with a dot. The bytes of the compressed
+// payload can differ between Go and Python (ADR 0039), so this test reads the token back.
+//
+//	s.dumps("a" * 100) gives
+//	".eJxTSqQDUAIArdsmKQ.ZVPxAA.aOSXYa61WGq_53WBiPTcMrlzJwk"
+func TestURLSafeTimedSerializerDumpsCompressed(t *testing.T) {
+	s := newSerializer(sessionSalt, signedAt)
+	obj := strings.Repeat("a", 100)
+	token, err := s.Dumps(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(token, ".") {
+		t.Errorf("Dumps() = %q, want a token that starts with a dot", token)
+	}
+	got, err := s.Loads(token, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(obj, got); diff != "" {
+		t.Errorf("Loads(Dumps()) mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// The tokens that the original made. They must load, also the ones with zlib.
+func TestURLSafeTimedSerializerLoads(t *testing.T) {
+	tests := []struct {
+		name   string
+		salt   string
+		token  string
+		now    int64
+		maxAge int
+		want   any
+	}{
+		// s.dumps({"is_logged_in": True}); s.loads(token, max_age=10) at the same second
+		{"session", sessionSalt, "eyJpc19sb2dnZWRfaW4iOnRydWV9.ZVPxAA.EjRh1nMcS7htMkXrhU864IAs8AU",
+			signedAt, 10, map[string]any{"is_logged_in": true}},
+		// The same token, loaded when its age is equal to max_age=10. Python accepts it.
+		{"age is max_age", sessionSalt, "eyJpc19sb2dnZWRfaW4iOnRydWV9.ZVPxAA.EjRh1nMcS7htMkXrhU864IAs8AU",
+			signedAt + 10, 10, map[string]any{"is_logged_in": true}},
+		// S("s3cret", salt=csrf_salt).dumps("0123456789abcdef0123456789abcdef"): zlib
+		{"csrf with zlib", csrfSalt,
+			".eJxTMjA0MjYxNTO3sExMSk5JTUPnKwEAkmIJCQ.ZVPxAA.4ym7qPhWIfEASWSlgc-Y6AxpBdU",
+			signedAt, 10, "0123456789abcdef0123456789abcdef"},
+		// s.dumps("a" * 100): zlib
+		{"string with zlib", sessionSalt, ".eJxTSqQDUAIArdsmKQ.ZVPxAA.aOSXYa61WGq_53WBiPTcMrlzJwk",
+			signedAt, 10, strings.Repeat("a", 100)},
+		// s.dumps({"name": "é😀\x7f<>&\"\\\n\u2028"})
+		{"not ASCII", sessionSalt, "eyJuYW1lIjoiw6nwn5iAfzw-JlwiXFxcbuKAqCJ9.ZVPxAA.-m10m5g_D88OqtEXTYrUKzGuNwg",
+			signedAt, 10, map[string]any{"name": "é😀\x7f<>&\"\\\n\u2028"}},
+		// s.dumps(5): the JSON number is a float64 in Go
+		{"number", sessionSalt, "NQ.ZVPxAA.BVjDZorwkhSSYcuZ98qm63qI_mE", signedAt, 10, float64(5)},
+		// s.dumps([1, "b", None, True])
+		{"list", sessionSalt, "WzEsImIiLG51bGwsdHJ1ZV0.ZVPxAA.lGUbZBsOFsmNw3jhyE7vXGhkoBI",
+			signedAt, 10, []any{float64(1), "b", nil, true}},
+		// s.dumps("x") at timestamp 258, and at timestamp 0
+		{"small timestamp", csrfSalt, "Ingi.AQI.NVRdNywibFNcSFr2CQDipIK4E1U", 258, 10, "x"},
+		{"zero timestamp", csrfSalt, "Ingi..xF7e_ilFWyVVnVsaegXS9aDmuh4", 0, 10, "x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newSerializer(tt.salt, tt.now).Loads(tt.token, tt.maxAge)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("Loads() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Each of these tokens raises an error of the BadData family in the original:
+// s.loads(token, max_age=10) with a signer whose get_timestamp gives the time of the case.
+func TestURLSafeTimedSerializerLoadsErrors(t *testing.T) {
+	const good = "eyJpc19sb2dnZWRfaW4iOnRydWV9.ZVPxAA.EjRh1nMcS7htMkXrhU864IAs8AU"
+	tests := []struct {
+		name  string
+		salt  string
+		token string
+		now   int64
+	}{
+		// SignatureExpired: age 11 > 10
+		{"expired", sessionSalt, good, signedAt + 11},
+		// SignatureExpired: age -1 < 0
+		{"from the future", sessionSalt, good, signedAt - 1},
+		// BadSignature: No b'.' found in value
+		{"no separator", sessionSalt, "nodots", signedAt},
+		// BadSignature
+		{"empty", sessionSalt, "", signedAt},
+		// BadTimeSignature: the signature does not match
+		{"bad signature", sessionSalt, good[:len(good)-2] + "AA", signedAt},
+		// BadTimeSignature: S("other", salt=salt).loads(token) and S(secret, salt="x").loads(token)
+		{"other salt", "x", good, signedAt},
+		// S("s3cret", salt=salt).loads("a.b.!", max_age=10): BadTimeSignature
+		{"signature not base64", sessionSalt, "a.b.!", signedAt},
+		// BadPayload, with a good signature: sign(b"!!!")
+		{"payload not base64", sessionSalt, "!!!.ZVPxAA.4zRiBKApvO0qiujGriRFW0hxlB8", signedAt},
+		// BadPayload, with a good signature: sign(b"." + b64(b"notzlib"))
+		{"payload not zlib", sessionSalt, ".bm90emxpYg.ZVPxAA.ivoBAn8vJ9Nh_Wpt877Of3hzOn4", signedAt},
+		// BadPayload, with a good signature: sign(b64(b"{nope"))
+		{"payload not JSON", sessionSalt, "e25vcGU.ZVPxAA.ZSOyhH7b40m_tta4l104-qCAJuE", signedAt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := newSerializer(tt.salt, tt.now).Loads(tt.token, 10)
+			if err == nil {
+				t.Errorf("Loads() = %v, want an error", got)
+			}
+		})
+	}
+
+	t.Run("other secret", func(t *testing.T) {
+		s := NewURLSafeTimedSerializer("other", sessionSalt)
+		s.Now = func() time.Time { return time.Unix(signedAt, 0) }
+		if got, err := s.Loads(good, 10); err == nil {
+			t.Errorf("Loads() = %v, want an error", got)
+		}
+	})
+}
+
+// The signature of the media proxy: python's
+//
+//	hm = hmac.new(b"s3cret", digestmod=hashlib.sha256)
+//	hm.update(f"{expires}".encode()); hm.update(b"|"); hm.update(url.encode())
+//	base64.urlsafe_b64encode(hm.digest()).decode()
+//
+// The signature keeps its "=" padding. The second URL has characters that are not ASCII
+// and that need quotes.
+func TestHMACSHA256(t *testing.T) {
+	Cfg = &Config{Secret: secret}
+	tests := []struct {
+		name    string
+		expires string
+		url     string
+		want    string
+	}{
+		{"simple", "19675", "https://example.com/a.png", "yFOqAExAczQUqlBhUP7CdzfwMqLE3peIm1hMTBlga8c="},
+		{"not ASCII", "19675", "https://example.com/é?a=b&c=d e", "nzmE43ieHC_4RKClDLHzAGm5cJf5zxXmvMyuvSIxVCk="},
+		{"empty", "0", "", "4Riq0npGxzJMa0AEu0Do8A-lS2LIReecMUbadzPJoF8="},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hm := HMACSHA256()
+			hm.Write([]byte(tt.expires))
+			hm.Write([]byte("|"))
+			hm.Write([]byte(tt.url))
+			got := base64.URLEncoding.EncodeToString(hm.Sum(nil))
+			if got != tt.want {
+				t.Errorf("signature = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 func ptr[T any](v T) *T { return &v }
 
