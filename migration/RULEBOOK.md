@@ -156,7 +156,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   mistletoe's for common input. ADR 0041 lists the differences.
 - **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
   allows.
-- **bs4.** Walk the parsed tree directly. Use no CSS-selector library.
+- **bs4** ([0042](../docs/adr/0042-write-html-with-html-render.md)). Walk the parsed tree
+  directly. Use no CSS-selector library. Write the tree with `html.Render`, not with a
+  custom writer that copies the output of bs4.
 - **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md)). The JSON-LD
   contexts come from the captured copies, never from the network.
 - **Pillow, lossy encodes.** A lossy re-encode of an upload or of a resized image of the
