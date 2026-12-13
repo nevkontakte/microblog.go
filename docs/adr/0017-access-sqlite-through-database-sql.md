@@ -4,7 +4,7 @@ Date: 2026-11-22
 
 ## Status
 
-Accepted
+Superseded by [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
 
 ## Context
 

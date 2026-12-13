@@ -149,8 +149,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   hand-written middleware in `internal/web/middleware`.
 - **httpx** ([0028](../docs/adr/0028-put-the-http-client-in-its-own-package.md)).
   `internal/httpclient` makes every client (§2, "HTTP").
-- **SQLAlchemy** ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). Write
-  the SQL by hand. Use no ORM and no query builder.
+- **SQLAlchemy**
+  ([0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)).
+  Write the SQL by hand. Use no ORM and no query builder.
 - **alembic.** The port does not translate the old migrations.
 - **Jinja2** ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md),
   [0005](../docs/adr/0005-embed-templates-with-wholesale-override.md)).
@@ -246,10 +247,11 @@ reviewer who finds a construct that this section does not list reports it as an 
 - **`list[T]`** → `[]T`. `nil` and an empty slice are the same, with two exceptions:
   - The original makes a difference between `None` and `[]`.
   - The slice goes into a nullable JSON column. There, `nil` is SQL NULL, and the original
-    stores `[]` ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). So a
-    function whose result can go into such a column starts from `[]T{}` where the original
-    starts from `[]`. A form list from `getlist` becomes non-nil before the port stores
-    it.
+    stores `[]`
+    ([0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)).
+    So a function whose result can go into such a column starts from `[]T{}` where the
+    original starts from `[]`. A form list from `getlist` becomes non-nil before the port
+    stores it.
 - **`set[T]`** → `map[T]struct{}`. When the order reaches output, iterate in sorted order.
 - **A returned `tuple`** → several return values.
 - **`enum.Enum`** → `type X string` with constants (names in §4).
@@ -425,13 +427,17 @@ retries a panic with backoff, as the original retries any error
 
 ### Database
 
-[0017](../docs/adr/0017-access-sqlite-through-database-sql.md) gives the reasons for these
-rules.
+[0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
+gives the reasons for these rules.
 
 - **Sessions.** `AsyncSession` becomes `*database.Session`.
-  - A session holds one connection. It starts a transaction at its first statement, as
-    SQLAlchemy's autobegin does.
+  - A session holds one connection from its first statement. It starts a transaction at
+    its first write (`Exec`, `Insert`, `Update`), as Python's `sqlite3` module does. A
+    read before the first write runs outside a transaction.
   - `commit()` becomes `Commit()`. A `close()` without a commit rolls back.
+  - A caller closes the rows of `Query` before the next statement of the session and
+    before `Close`: `defer rows.Close()` right after the error check, in a function that
+    reads all the rows. Open rows keep a read snapshot, and they block `Close`.
   - A session runs one transaction at a time. The first statement after a commit or a
     rollback starts the next transaction. For example, the outgoing worker keeps one
     session for all its life.
@@ -447,6 +453,10 @@ rules.
     transaction in a private type, with its first write error.
   - Each later statement and `Commit` returns that error. Only `Rollback` ends the failed
     transaction. The next transaction starts clean.
+  - `Rollback` returns no error. After some errors, SQLite ends the transaction itself,
+    and then `ROLLBACK` fails. Python's `sqlite3` sends no `ROLLBACK` then. The Go session
+    discards its connection, which ends any transaction, and its next statement takes a
+    new one.
   - The call sites stay one to one. The code between the failure and the next statement
     runs, as in the original.
 - **Write-through.** The original's session has `autoflush=True`, so each change goes to
@@ -470,9 +480,12 @@ rules.
     pass the same Go struct.
   - Where the original reads an old value from a cached object, read the same old value.
     Mark the site `BUG(port):`.
-- **Queries.** A SQLAlchemy `select(...)` becomes one SQL string with `?` parameters, next
-  to the function that runs it. `joinedload` becomes a JOIN or a second query, as the row
-  says. Keep `ORDER BY` and `LIMIT` exactly.
+- **Queries.** A SQLAlchemy `select(...)` becomes one SQL string constant with `?`
+  parameters, next to the function that runs it. The session takes only constants (the
+  type `sqlConstant`). An `in_()` with a list of any length becomes
+  `IN (SELECT value FROM json_each(?))`, with the list as one JSON argument. A query with
+  an optional filter becomes one constant for each form. `joinedload` becomes a JOIN or a
+  second query, as the row says. Keep `ORDER BY` and `LIMIT` exactly.
 - **Row structs.** Each model class of `app/models.py` becomes a struct in
   `internal/app/models.go`. The fields have the same names in MixedCaps, and each has a
   `db:"column_name"` tag. One function per model scans its rows.
@@ -485,8 +498,10 @@ rules.
   - `Boolean`: the integer `0` or `1`. `None` is NULL.
   - `JSON`: the text that Python's `json.dumps` writes. The separators are `", "` and
     `": "`. Non-ASCII characters are `\uXXXX`. `<` is not escaped. A float has a fraction
-    (`1.0`). Keys are in the order of insertion. `None` and a nil slice are SQL NULL. The
-    Go codec writes the same values, not the same bytes.
+    (`1.0`). Keys are in the order of insertion. An omitted column is SQL NULL, and an
+    explicit `None` is the JSON text `null`. The Go codec writes the same values, not the
+    same bytes, and it writes SQL NULL for a nil value
+    ([0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)).
   - The database is in WAL mode. `alembic_version` holds `a209f0333f5a`.
 
   The codecs are in `internal/database`. Never format these values at a call site.
@@ -856,7 +871,7 @@ table lists each collision:
 - `internal/app/models.go`: the model structs, `AnyboxObject`.
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
-- `internal/database/database.go`: `Session`, the codecs.
+- `internal/database/database.go`: `Session`. `internal/database/codec.go`: the codecs.
 - `internal/highlight`: the alias of a fenced code block (`LexerAlias`).
 - `internal/httperror`: `ServerError`
   ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)).
