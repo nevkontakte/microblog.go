@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,7 +100,7 @@ type Config struct {
 	HidesFollowers bool `toml:"hides_followers"`
 	HidesFollowing bool `toml:"hides_following"`
 
-	InboxRetentionDays int `toml:"inbox_retention_days"`
+	InboxRetention Duration[Days] `toml:"inbox_retention_days"`
 
 	CustomContentSecurityPolicy *string `toml:"custom_content_security_policy"`
 
@@ -109,14 +110,45 @@ type Config struct {
 	SQLAlchemyDatabase *string `toml:"sqlalchemy_database"`
 	KeyPath            *string `toml:"key_path"`
 
-	// SessionTimeout and CSRFTokenExp are in seconds.
-	SessionTimeout int `toml:"session_timeout"`
-	CSRFTokenExp   int `toml:"csrf_token_exp"`
+	SessionTimeout Duration[Seconds] `toml:"session_timeout"`
+	CSRFTokenExp   Duration[Seconds] `toml:"csrf_token_exp"`
 
 	DisabledNotifications []string `toml:"disabled_notifications"`
 
 	// ID is set only when the app is served on a non-root path.
 	ID *string `toml:"id"`
+}
+
+// Duration is a duration that profile.toml gives as an integer number of units, for
+// example Duration[Seconds].
+type Duration[U Unit] struct{ time.Duration }
+
+// Unit is the unit of a Duration.
+type Unit interface{ Size() time.Duration }
+
+// Seconds and Days are the units of the durations in profile.toml.
+type (
+	Seconds struct{}
+	Days    struct{}
+)
+
+func (Seconds) Size() time.Duration { return time.Second }
+func (Days) Size() time.Duration    { return 24 * time.Hour }
+
+// UnmarshalTOML reads an integer number of units. A time.Duration holds about 292 years,
+// so a larger value is an error.
+func (d *Duration[U]) UnmarshalTOML(v any) error {
+	n, ok := v.(int64)
+	if !ok {
+		return fmt.Errorf("%v is not an integer", v)
+	}
+	var u U
+	unit := int64(u.Size())
+	if n > math.MaxInt64/unit || n < math.MinInt64/unit {
+		return fmt.Errorf("%d is too large for a duration", n)
+	}
+	d.Duration = time.Duration(n * unit)
+	return nil
 }
 
 // The values that the original calculates from CONFIG. Init sets them.
@@ -266,8 +298,8 @@ func Init() error {
 	AlsoKnownAs = Cfg.AlsoKnownAs
 	CustomContentSecurityPolicy = Cfg.CustomContentSecurityPolicy
 
-	InboxRetention = time.Duration(Cfg.InboxRetentionDays) * 24 * time.Hour
-	SessionTimeout = time.Duration(Cfg.SessionTimeout) * time.Second
+	InboxRetention = Cfg.InboxRetention.Duration
+	SessionTimeout = Cfg.SessionTimeout.Duration
 	CustomFooter = nil
 	if Cfg.CustomFooter != nil && *Cfg.CustomFooter != "" {
 		footer := markdown.Markdown(strings.ReplaceAll(*Cfg.CustomFooter, "{version}", Version))
@@ -350,9 +382,9 @@ func defaultConfig() *Config {
 		TrustedHosts:          []string{"127.0.0.1"},
 		CodeHighlightingTheme: "friendly_grayscale",
 		BlockedServers:        []blockedServer{},
-		InboxRetentionDays:    15,
-		SessionTimeout:        3600 * 24 * 3,
-		CSRFTokenExp:          3600,
+		InboxRetention:        Duration[Days]{15 * 24 * time.Hour},
+		SessionTimeout:        Duration[Seconds]{3 * 24 * time.Hour},
+		CSRFTokenExp:          Duration[Seconds]{time.Hour},
 		DisabledNotifications: []string{},
 	}
 }
@@ -437,11 +469,6 @@ func VerifyPassword(pwd string) (bool, error) {
 	return err == nil, err
 }
 
-// CSRFTokenMaxAge gives csrf_token_exp, the maximum age of a CSRF token.
-func (c *Config) CSRFTokenMaxAge() time.Duration {
-	return time.Duration(c.CSRFTokenExp) * time.Second
-}
-
 // GenerateCSRFToken makes a token with a random value.
 func GenerateCSRFToken() (string, error) {
 	b := make([]byte, 16)
@@ -459,7 +486,7 @@ func VerifyCSRFToken(csrfToken string, redirectURL string) error {
 		// BUG(port): redirectURL is not escaped. The HTML error page shows it as HTML.
 		pleaseTryAgain = `<a href="` + redirectURL + `">please try again</a>`
 	}
-	if _, err := CSRFSerializer.Loads(csrfToken, Cfg.CSRFTokenMaxAge()); err != nil {
+	if _, err := CSRFSerializer.Loads(csrfToken, Cfg.CSRFTokenExp.Duration); err != nil {
 		slog.Error("Failed to verify CSRF token", "error", err)
 		return &httperror.ServerError{
 			Status: 403,
