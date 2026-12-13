@@ -48,3 +48,5 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0040](0040-decode-the-configuration-with-strict-toml-types.md) | Decode the configuration with strict TOML types | Accepted |
 | [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) | Render Markdown with the default goldmark renderer | Accepted |
 | [0042](0042-write-html-with-html-render.md) | Write HTML with html.Render | Accepted |
+| [0043](0043-highlight-code-with-the-styles-and-lexers-of-chroma.md) | Highlight code with the styles and lexers of chroma | Accepted |
+| [0045](0045-name-the-lexer-of-a-code-block-with-chroma-aliases.md) | Name the lexer of a code block with chroma's aliases | Accepted |
