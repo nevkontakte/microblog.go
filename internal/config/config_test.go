@@ -292,9 +292,9 @@ func minimal() *Config {
 		TrustedHosts:          []string{"127.0.0.1"},
 		CodeHighlightingTheme: "friendly_grayscale",
 		BlockedServers:        []blockedServer{},
-		InboxRetentionDays:    15,
-		SessionTimeout:        3 * 24 * 3600,
-		CSRFTokenExp:          3600,
+		InboxRetention:        Duration[Days]{15 * 24 * time.Hour},
+		SessionTimeout:        Duration[Seconds]{3 * 24 * time.Hour},
+		CSRFTokenExp:          Duration[Seconds]{time.Hour},
 		DisabledNotifications: []string{},
 	}
 }
@@ -370,13 +370,13 @@ hostname = "worse.example"
 			AlsoKnownAs:                 ptr("https://other.example/alice"),
 			HidesFollowers:              true,
 			HidesFollowing:              true,
-			InboxRetentionDays:          30,
+			InboxRetention:              Duration[Days]{30 * 24 * time.Hour},
 			CustomContentSecurityPolicy: ptr("default-src 'self'"),
 			WebfingerDomain:             ptr("example.org"),
 			SQLAlchemyDatabase:          ptr("/tmp/db.sqlite"),
 			KeyPath:                     ptr("/tmp/key.pem"),
-			SessionTimeout:              60,
-			CSRFTokenExp:                120,
+			SessionTimeout:              Duration[Seconds]{time.Minute},
+			CSRFTokenExp:                Duration[Seconds]{2 * time.Minute},
 			DisabledNotifications:       []string{"like", "announce"},
 			ID:                          ptr("https://example.com/blog"),
 		}},
@@ -401,6 +401,10 @@ hostname = "worse.example"
 		{name: "value of the wrong type", text: base + `inbox_retention_days = "abc"` + "\n",
 			wantErr: []string{"inbox_retention_days"}},
 		// base plus no_such_key = 1: the probe gives the same model as for base.
+		{name: "duration that is not an integer", text: base + "session_timeout = 1.5\n",
+			wantErr: []string{"session_timeout", "is not an integer"}},
+		{name: "duration too large", text: base + "inbox_retention_days = 200000\n",
+			wantErr: []string{"inbox_retention_days", "too large"}},
 		{name: "unknown key", text: base + "no_such_key = 1\n", want: minimal()},
 	}
 	for _, tt := range tests {
