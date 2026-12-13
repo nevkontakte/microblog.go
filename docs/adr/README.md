@@ -26,7 +26,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0018](0018-serve-http-with-the-standard-library.md) | Serve HTTP with the standard library | Accepted |
 | [0019](0019-run-the-server-and-the-workers-in-one-process.md) | Run the server and the workers in one process | Accepted |
 | [0020](0020-adopt-the-go-dependency-set.md) | Adopt the Go dependency set | Accepted |
-| [0021](0021-render-markdown-with-goldmark.md) | Render Markdown with goldmark | Accepted |
+| [0021](0021-render-markdown-with-goldmark.md) | Render Markdown with goldmark | Superseded by [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) |
 | [0022](0022-allow-lossy-image-re-encodes-to-differ.md) | Allow lossy image re-encodes to differ | Accepted |
 | [0023](0023-store-go-error-text-instead-of-tracebacks.md) | Store Go error text instead of tracebacks | Accepted |
 | [0024](0024-tolerate-unicode-version-differences.md) | Tolerate Unicode version differences | Accepted |
@@ -44,3 +44,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0036](0036-translate-in-batches-of-packages.md) | Translate in batches of packages | Accepted |
 | [0037](0037-test-library-ports-against-probes-of-the-original.md) | Test library ports against probes of the original | Accepted |
 | [0038](0038-tolerate-the-differences-of-the-batch-1-ports.md) | Tolerate the differences of the batch-1 ports | Accepted |
+| [0039](0039-tolerate-the-differences-of-the-batch-2-ports.md) | Tolerate the differences of the batch-2 ports | Accepted |
+| [0040](0040-decode-the-configuration-with-strict-toml-types.md) | Decode the configuration with strict TOML types | Accepted |
+| [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) | Render Markdown with the default goldmark renderer | Accepted |
+| [0042](0042-write-html-with-html-render.md) | Write HTML with html.Render | Accepted |

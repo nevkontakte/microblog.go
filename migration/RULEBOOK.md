@@ -63,7 +63,16 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
 - **Fidelity before speed.** A slow, correct translation is acceptable. Mark it
   `PERF(port):` with one line that describes the fast version.
 - **Readable Go** ([0012](../docs/adr/0012-write-code-for-human-readers.md)). Write for a
-  human reader. Handle every error. Give local variables short, clear names.
+  human reader. Handle every error. Give local variables short, clear names. Write a
+  string literal with many `"` characters as a raw string (`` `...` ``), so that it needs
+  no escapes. Add a final newline with `+ "\n"`.
+- **Types for values with a meaning.** Do not use a primitive type for a value that has a
+  type of its own: use `time.Duration` and not `int`, `time.Month` and not `"January"`. A
+  Python number of seconds or days becomes a `time.Duration`. Remove a unit from the name:
+  `INBOX_RETENTION_DAYS` becomes `InboxRetention`. A field that TOML or JSON decodes keeps
+  the type of the file, and its comment gives the unit. Calculate with the methods of
+  `time.Time` and `time.Duration`, not with numbers of seconds. Give a method that
+  converts such a field, so that each caller does not convert it.
 - **The checks in the loop**
   ([0002](../docs/adr/0002-follow-the-migration-kit-process.md)). Agents run
   `go vet ./...` in each loop. They can also run `go build ./...`. A translation that does
@@ -141,11 +150,15 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **pycryptodome.** Use PKCS#1 v1.5 signatures and PKCS#1 PEM keys.
 - **bcrypt.** The port reads the existing `$2b$` hashes.
 - **tomli.** The port reads and writes `data/profile.toml`.
-- **mistletoe** ([0021](../docs/adr/0021-render-markdown-with-goldmark.md)). For the same
-  input, the HTML is the same as mistletoe's.
+- **mistletoe**
+  ([0041](../docs/adr/0041-render-markdown-with-the-default-goldmark-renderer.md)).
+  goldmark renders with its own HTML renderer. The HTML is the same document as
+  mistletoe's for common input. ADR 0041 lists the differences.
 - **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
   allows.
-- **bs4.** Walk the parsed tree directly. Use no CSS-selector library.
+- **bs4** ([0042](../docs/adr/0042-write-html-with-html-render.md)). Walk the parsed tree
+  directly. Use no CSS-selector library. Write the tree with `html.Render`, not with a
+  custom writer that copies the output of bs4.
 - **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md)). The JSON-LD
   contexts come from the captured copies, never from the network.
 - **Pillow, lossy encodes.** A lossy re-encode of an upload or of a resized image of the
@@ -824,7 +837,9 @@ table lists each collision:
 **The home of each shared declaration:**
 
 - `internal/app/activitypub.go`: `RawObject`, `RawObject.Truthy`, `VisibilityEnum`,
-  `AS_PUBLIC`, `AP_CONTENT_TYPE`.
+  `AS_PUBLIC`.
+- `internal/config`: `AP_CONTENT_TYPE`. `app/config.py` defines it, and
+  `app/activitypub.py` only imports it again.
 - `internal/app/models.go`: the model structs, `AnyboxObject`.
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
