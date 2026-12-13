@@ -137,8 +137,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   hand-written middleware in `internal/web/middleware`.
 - **httpx** ([0028](../docs/adr/0028-put-the-http-client-in-its-own-package.md)).
   `internal/httpclient` makes every client (§2, "HTTP").
-- **SQLAlchemy** ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). Write
-  the SQL by hand. Use no ORM and no query builder.
+- **SQLAlchemy**
+  ([0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)).
+  Write the SQL by hand. Use no ORM and no query builder.
 - **alembic.** The port does not translate the old migrations.
 - **Jinja2** ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md),
   [0005](../docs/adr/0005-embed-templates-with-wholesale-override.md)).
@@ -233,10 +234,11 @@ reviewer who finds a construct that this section does not list reports it as an 
 - **`list[T]`** → `[]T`. `nil` and an empty slice are the same, with two exceptions:
   - The original makes a difference between `None` and `[]`.
   - The slice goes into a nullable JSON column. There, `nil` is SQL NULL, and the original
-    stores `[]` ([0017](../docs/adr/0017-access-sqlite-through-database-sql.md)). So a
-    function whose result can go into such a column starts from `[]T{}` where the original
-    starts from `[]`. A form list from `getlist` becomes non-nil before the port stores
-    it.
+    stores `[]`
+    ([0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)).
+    So a function whose result can go into such a column starts from `[]T{}` where the
+    original starts from `[]`. A form list from `getlist` becomes non-nil before the port
+    stores it.
 - **`set[T]`** → `map[T]struct{}`. When the order reaches output, iterate in sorted order.
 - **A returned `tuple`** → several return values.
 - **`enum.Enum`** → `type X string` with constants (names in §4).
@@ -412,12 +414,13 @@ retries a panic with backoff, as the original retries any error
 
 ### Database
 
-[0017](../docs/adr/0017-access-sqlite-through-database-sql.md) gives the reasons for these
-rules.
+[0044](../docs/adr/0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
+gives the reasons for these rules.
 
 - **Sessions.** `AsyncSession` becomes `*database.Session`.
-  - A session holds one connection. It starts a transaction at its first statement, as
-    SQLAlchemy's autobegin does.
+  - A session holds one connection from its first statement. It starts a transaction at
+    its first write (`Exec`, `Insert`, `Update`), as Python's `sqlite3` module does. A
+    read before the first write runs outside a transaction.
   - `commit()` becomes `Commit()`. A `close()` without a commit rolls back.
   - A session runs one transaction at a time. The first statement after a commit or a
     rollback starts the next transaction. For example, the outgoing worker keeps one
@@ -681,15 +684,18 @@ the media proxy are a wire format too, so they are also the same byte for byte.
 alias of the Pygments lexer. `get_lexer_by_name` looks up aliases in lower case, not lexer
 names. So:
 
-- The Go code gets `ALIAS` from a table. The table maps each Pygments alias, in lower
-  case, to the first alias of its lexer. When two lexers share an alias, the first lexer
-  in Pygments' `LEXERS` order wins.
-- Generate the table from Pygments 2.15.1, the version in the original's `poetry.lock`.
+- The Go code gets `ALIAS` from a table, through `highlight.LexerAlias`. The table maps
+  each Pygments alias, in lower case, to the first alias of its lexer. When two lexers
+  share an alias, the first lexer in Pygments' `LEXERS` order wins.
+- Generate the table from Pygments 2.15.1, the version in the original's `poetry.lock`,
+  with `migration/scripts/gen_highlight_data.py`.
 - Look up `strings.ToLower(language)`. An empty or unknown language gives no attribute.
 
 Chroma highlights the code only when a template shows it. For an alias that Chroma does
 not know, use Chroma's plain-text lexer
-([0026](../docs/adr/0026-render-code-of-an-unknown-language-as-plain-text.md)).
+([0026](../docs/adr/0026-render-code-of-an-unknown-language-as-plain-text.md)). The CSS is
+the CSS of Pygments, and Chroma writes the HTML in the layout of Pygments
+([0043](../docs/adr/0043-highlight-code-with-chroma-and-the-css-of-pygments.md)).
 
 ### Logging
 
@@ -843,7 +849,8 @@ table lists each collision:
 - `internal/app/models.go`: the model structs, `AnyboxObject`.
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
-- `internal/database/database.go`: `Session`, the codecs.
+- `internal/database/database.go`: `Session`. `internal/database/codec.go`: the codecs.
+- `internal/highlight`: the table of Pygments aliases (`LexerAlias`).
 - `internal/httperror`: `ServerError`
   ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)).
 - `internal/web/main.go`: `urlFor`, the request ID and its `slog.Handler`.
