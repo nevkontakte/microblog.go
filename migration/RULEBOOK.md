@@ -103,7 +103,7 @@ a module that this table does not name. To use another module, ask for an amendm
 | itsdangerous                         | hand-written                                 |
 | tomli, tomli-w                       | `github.com/BurntSushi/toml`                 |
 | mistletoe                            | `github.com/yuin/goldmark`                   |
-| Pygments                             | `github.com/alecthomas/chroma/v2`            |
+| Pygments                             | `github.com/alecthomas/chroma/v3`            |
 | bleach                               | `github.com/microcosm-cc/bluemonday`         |
 | bs4, html5lib                        | `golang.org/x/net/html`                      |
 | mf2py                                | `willnorris.com/go/microformats`             |
@@ -155,7 +155,8 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   goldmark renders with its own HTML renderer. The HTML is the same document as
   mistletoe's for common input. ADR 0041 lists the differences.
 - **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
-  allows.
+  allows. Its list of classes also has `chroma`, the class of highlighted code
+  ([0043](../docs/adr/0043-highlight-code-with-the-styles-and-lexers-of-chroma.md)).
 - **bs4** ([0042](../docs/adr/0042-write-html-with-html-render.md)). Walk the parsed tree
   directly. Use no CSS-selector library. Write the tree with `html.Render`, not with a
   custom writer that copies the output of bs4.
@@ -678,18 +679,18 @@ the media proxy are a wire format too, so they are also the same byte for byte.
 
 `app/source.py` writes a fenced code block as
 `<pre><code data-microblogpub-lexer="ALIAS">`, without highlighting. `ALIAS` is the first
-alias of the Pygments lexer. `get_lexer_by_name` looks up aliases in lower case, not lexer
-names. So:
+alias of the Pygments lexer. So:
 
-- The Go code gets `ALIAS` from a table. The table maps each Pygments alias, in lower
-  case, to the first alias of its lexer. When two lexers share an alias, the first lexer
-  in Pygments' `LEXERS` order wins.
-- Generate the table from Pygments 2.15.1, the version in the original's `poetry.lock`.
-- Look up `strings.ToLower(language)`. An empty or unknown language gives no attribute.
+- The Go code gets `ALIAS` from `highlight.LexerAlias(language)`: the first alias of the
+  chroma lexer, changed to a Pygments alias where Pygments does not have chroma's.
+- An empty language, or one that chroma does not have, gives no attribute.
 
 Chroma highlights the code only when a template shows it. For an alias that Chroma does
 not know, use Chroma's plain-text lexer
-([0026](../docs/adr/0026-render-code-of-an-unknown-language-as-plain-text.md)).
+([0026](../docs/adr/0026-render-code-of-an-unknown-language-as-plain-text.md)). The style
+is a chroma style with chroma's CSS. Chroma writes the HTML in the layout of Pygments,
+with the class `chroma` on the `pre`
+([0043](../docs/adr/0043-highlight-code-with-the-styles-and-lexers-of-chroma.md)).
 
 ### Logging
 
@@ -844,6 +845,7 @@ table lists each collision:
 - `internal/app/actor.go`: `BaseActor`, `LocalActor`, `RemoteActor`.
 - `internal/httpclient`: the client constructor, `ClientError`, `IsHTTPError`.
 - `internal/database/database.go`: `Session`, the codecs.
+- `internal/highlight`: the alias of a fenced code block (`LexerAlias`).
 - `internal/httperror`: `ServerError`
   ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)).
 - `internal/web/main.go`: `urlFor`, the request ID and its `slog.Handler`.
