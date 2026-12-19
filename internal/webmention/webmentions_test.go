@@ -113,7 +113,7 @@ func TestDiscoverWebmentionEndpointCancelled(t *testing.T) {
 // source is the URL of the source of the Webmention.
 const source = "https://source.example/post/1"
 
-func TestWebmentionFromMicroformats(t *testing.T) {
+func TestFromMicroformats(t *testing.T) {
 	hCard := map[string]any{
 		"type": []any{"h-card"},
 		"properties": map[string]any{
@@ -147,24 +147,26 @@ func TestWebmentionFromMicroformats(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := webmention.WebmentionFromMicroformats(tt.items, source)
+			before := time.Now()
+			got, err := webmention.FromMicroformats(tt.items, source)
+			after := time.Now()
 			if err != nil {
-				t.Fatalf("want: WebmentionFromMicroformats() returns no error; got: %v", err)
+				t.Fatalf("want: FromMicroformats() returns no error; got: %v", err)
 			}
 			if diff := cmp.Diff(tt.want, got, cmpopts.IgnoreFields(webmention.Webmention{}, "ReceivedAt")); diff != "" {
-				t.Errorf("WebmentionFromMicroformats() returned diff (-want,+got):\n%s", diff)
+				t.Errorf("FromMicroformats() returned diff (-want,+got):\n%s", diff)
 			}
 			if got == nil {
 				return
 			}
-			if _, err := time.Parse(time.RFC3339Nano, got.ReceivedAt); err != nil {
-				t.Errorf("want: WebmentionFromMicroformats() returns a ReceivedAt in ISO 8601; got: %q", got.ReceivedAt)
+			if got.ReceivedAt.Before(before) || got.ReceivedAt.After(after) || got.ReceivedAt.Location() != time.UTC {
+				t.Errorf("want: FromMicroformats() returns a ReceivedAt in UTC between %v and %v; got: %v", before, after, got.ReceivedAt)
 			}
 		})
 	}
 }
 
-func TestWebmentionFromMicroformatsErrors(t *testing.T) {
+func TestFromMicroformatsErrors(t *testing.T) {
 	tests := []struct {
 		name string
 		item map[string]any
@@ -182,8 +184,8 @@ func TestWebmentionFromMicroformatsErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got, err := webmention.WebmentionFromMicroformats([]map[string]any{tt.item}, source); err == nil {
-				t.Errorf("want: WebmentionFromMicroformats() returns an error; got: %+v", got)
+			if got, err := webmention.FromMicroformats([]map[string]any{tt.item}, source); err == nil {
+				t.Errorf("want: FromMicroformats() returns an error; got: %+v", got)
 			}
 		})
 	}

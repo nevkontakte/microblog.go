@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,17 +28,17 @@ func fetch(ctx context.Context, url string) (*httpclient.Response, error) {
 
 	resp, err := client.Get(ctx, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get the page %s: %w", url, err)
 	}
 	if err := resp.RaiseForStatus(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("status of the page %s: %w", url, err)
 	}
 	return resp, nil
 }
 
-// discoverWebmentionEndoint gives the endpoint of url, or false when it finds none. It gives an
-// error when ctx is done, or when MakeAbs fails.
-func discoverWebmentionEndoint(ctx context.Context, url string) (string, bool, error) {
+// findEndpoint gives the endpoint of url, or false when it finds none. It gives an
+// error when ctx is done, or when MakeAbs fails. The caller adds url to the error.
+func findEndpoint(ctx context.Context, url string) (string, bool, error) {
 	resp, err := fetch(ctx, url)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -47,12 +48,11 @@ func discoverWebmentionEndoint(ctx context.Context, url string) (string, bool, e
 		return "", false, nil
 	}
 
-	keys, links := resp.Links()
-	for _, k := range keys {
-		if k != "" && strings.Contains(k, "webmention") {
-			abs, err := urlcheck.MakeAbs(links[k]["url"], url)
+	for _, link := range resp.Links() {
+		if link.Key != "" && strings.Contains(link.Key, "webmention") {
+			abs, err := urlcheck.MakeAbs(link.URL, url)
 			if err != nil {
-				return "", false, fmt.Errorf("discover webmention endpoint of %s from the Link header: %w", url, err)
+				return "", false, fmt.Errorf("make the endpoint of the Link header absolute: %w", err)
 			}
 			return abs, true, nil
 		}
@@ -60,65 +60,62 @@ func discoverWebmentionEndoint(ctx context.Context, url string) (string, bool, e
 
 	// html5lib parses the content of <noscript> as elements, so scripting is off. Parsing a
 	// string cannot fail.
+	//
+	// TODO(port): after parity, list all the uses of HTML parsing in the app, and make a
+	// helper package that expresses them more clearly.
 	doc, _ := html.ParseWithOptions(strings.NewReader(resp.Text()), html.ParseOptionEnableScripting(false))
-	// Walk the tree in document order, as bs4's find_all does.
-	for n := doc; n != nil; {
-		if n.Type == html.ElementNode && (n.Data == "link" || n.Data == "a") {
-			// bs4 keeps the first value of a repeated attribute.
-			isWebmention, hasRel := false, false
-			href, hasHref := "", false
-			for _, attr := range n.Attr {
-				if attr.Key == "rel" && !hasRel {
-					hasRel = true
-					for _, token := range strings.Fields(attr.Val) {
-						if token == "webmention" {
-							isWebmention = true
-						}
-					}
-				}
-				if attr.Key == "href" && !hasHref {
-					href, hasHref = attr.Val, true
-				}
-			}
-			if isWebmention && hasHref {
-				abs, err := urlcheck.MakeAbs(href, url)
-				if err != nil {
-					return "", false, fmt.Errorf("discover webmention endpoint of %s from the HTML: %w", url, err)
-				}
-				return abs, true, nil
-			}
-		}
-		if n.FirstChild != nil {
-			n = n.FirstChild
+	// Descendants walks the tree in document order, as bs4's find_all does.
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode || (n.Data != "link" && n.Data != "a") {
 			continue
 		}
-		for n != nil && n.NextSibling == nil {
-			n = n.Parent
+		rel, _ := attr(n, "rel")
+		href, hasHref := attr(n, "href")
+		if !hasHref || !slices.Contains(strings.Fields(rel), "webmention") {
+			continue
 		}
-		if n != nil {
-			n = n.NextSibling
+		abs, err := urlcheck.MakeAbs(href, url)
+		if err != nil {
+			return "", false, fmt.Errorf("make the endpoint of the HTML absolute: %w", err)
 		}
+		return abs, true, nil
 	}
 
 	return "", false, nil
 }
 
+// attr is bs4's `Tag.attrs[key]`: the value of the attribute key of n, and whether n has
+// it. bs4 keeps the first value of a repeated attribute.
+func attr(n *html.Node, key string) (string, bool) {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val, true
+		}
+	}
+	return "", false
+}
+
 // DiscoverWebmentionEndpoint discovers the Webmention endpoint of a given URL, if any. It
-// gives "" when the URL has none.
+// gives "" when the URL has none. It returns a *urlcheck.InvalidURLError when url is
+// refused. It gives "" also when the endpoint is refused.
 //
-// Passes all the tests at https://webmention.rocks!
+// The original says that it passes all the tests at https://webmention.rocks. The port
+// does not check this claim.
 func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error) {
 	if err := urlcheck.CheckURL(ctx, url); err != nil {
 		return "", fmt.Errorf("discover webmention endpoint: %w", err)
 	}
 
-	wurl, ok, err := discoverWebmentionEndoint(ctx, url)
+	wurl, ok, err := findEndpoint(ctx, url)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("discover webmention endpoint of %s: %w", url, err)
 	}
 	if !ok {
 		return "", nil
 	}
+	// TODO(port): after parity, consider checking the safety of each URL in
+	// httpclient.Client by default. Or add an UntrustedURL type that wraps a URL, so that
+	// code that expects a trusted URL cannot take it by accident.
 	if err := urlcheck.CheckURL(ctx, wurl); err != nil {
 		var invalid *urlcheck.InvalidURLError
 		if errors.As(err, &invalid) {
@@ -131,106 +128,112 @@ func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error)
 
 // Webmention is the author of a Webmention, as the microformats of its source give it.
 type Webmention struct {
+	// ActorIconURL is the absolute URL of the photo of the author.
 	ActorIconURL string
 	ActorName    string
 	URL          string
-	ReceivedAt   string
+	// ReceivedAt is the time of receipt, in UTC. The original keeps it as a string from
+	// datetime.isoformat. Nothing reads it.
+	ReceivedAt time.Time
 }
 
-// WebmentionFromMicroformats is Webmention.from_microformats. It gives nil when no item
-// is an h-card or an h-entry. It gives an error where Python raises KeyError, IndexError
-// or AttributeError.
-func WebmentionFromMicroformats(items []map[string]any, url string) (*Webmention, error) {
+// FromMicroformats is Webmention.from_microformats. It gives the author of a Webmention
+// from the microformats2 items of its source page, where url is the URL of that page.
+//
+// items is the parsed form of microformats2
+// (https://microformats.org/wiki/microformats2-parsing). Each item has "type", a []any of
+// strings such as "h-card", and "properties", a map[string]any from a property name to a
+// []any of its values. A value is a string, or a nested item as a map[string]any.
+//
+// FromMicroformats reads the first item whose first type is "h-card" or "h-entry". An
+// h-card is the author. An h-entry has the author as the first value of its "author"
+// property. The name and the photo of the author are the first values of its "name" and
+// "photo" properties. The photo is made absolute against url.
+//
+// It gives nil when no item is an h-card or an h-entry. It gives an error when that item
+// does not have the form above, or has no name or no photo. The original raises KeyError,
+// IndexError or AttributeError there.
+func FromMicroformats(items []map[string]any, url string) (*Webmention, error) {
 	for _, item := range items {
-		// mf2py gives a list for the type of an item.
+		// The type of an item is a list.
 		itemType, ok := item["type"].([]any)
 		if !ok || len(itemType) == 0 {
-			return nil, errors.New("webmention.WebmentionFromMicroformats: item has no type")
+			return nil, errors.New("webmention.FromMicroformats: item has no type")
 		}
 		if itemType[0] == "h-card" {
 			props, ok := item["properties"].(map[string]any)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: h-card has no properties")
+				return nil, errors.New("webmention.FromMicroformats: h-card has no properties")
 			}
 			photos, ok := props["photo"].([]any)
 			if !ok || len(photos) == 0 {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: h-card has no photo")
+				return nil, errors.New("webmention.FromMicroformats: h-card has no photo")
 			}
 			photo, ok := photos[0].(string)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: photo of h-card is not a string")
+				return nil, errors.New("webmention.FromMicroformats: photo of h-card is not a string")
 			}
 			names, ok := props["name"].([]any)
 			if !ok || len(names) == 0 {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: h-card has no name")
+				return nil, errors.New("webmention.FromMicroformats: h-card has no name")
 			}
 			name, ok := names[0].(string)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: name of h-card is not a string")
+				return nil, errors.New("webmention.FromMicroformats: name of h-card is not a string")
 			}
 			icon, err := urlcheck.MakeAbs(photo, url)
 			if err != nil {
-				return nil, fmt.Errorf("webmention.WebmentionFromMicroformats: photo of h-card: %w", err)
-			}
-			receivedAt := datetime.Now()
-			layout := "2006-01-02T15:04:05.000000-07:00"
-			if receivedAt.Nanosecond()/1000 == 0 {
-				layout = "2006-01-02T15:04:05-07:00"
+				return nil, fmt.Errorf("webmention.FromMicroformats: photo of h-card: %w", err)
 			}
 			return &Webmention{
 				ActorIconURL: icon,
 				ActorName:    name,
 				URL:          url,
-				ReceivedAt:   receivedAt.Format(layout),
+				ReceivedAt:   datetime.Now(),
 			}, nil
 		}
 		if itemType[0] == "h-entry" {
 			props, ok := item["properties"].(map[string]any)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: h-entry has no properties")
+				return nil, errors.New("webmention.FromMicroformats: h-entry has no properties")
 			}
 			authors, ok := props["author"].([]any)
 			if !ok || len(authors) == 0 {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: h-entry has no author")
+				return nil, errors.New("webmention.FromMicroformats: h-entry has no author")
 			}
 			author, ok := authors[0].(map[string]any)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: author of h-entry is not an object")
+				return nil, errors.New("webmention.FromMicroformats: author of h-entry is not an object")
 			}
 			authorProps, ok := author["properties"].(map[string]any)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: author has no properties")
+				return nil, errors.New("webmention.FromMicroformats: author has no properties")
 			}
 			photos, ok := authorProps["photo"].([]any)
 			if !ok || len(photos) == 0 {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: author has no photo")
+				return nil, errors.New("webmention.FromMicroformats: author has no photo")
 			}
 			photo, ok := photos[0].(string)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: photo of author is not a string")
+				return nil, errors.New("webmention.FromMicroformats: photo of author is not a string")
 			}
 			names, ok := authorProps["name"].([]any)
 			if !ok || len(names) == 0 {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: author has no name")
+				return nil, errors.New("webmention.FromMicroformats: author has no name")
 			}
 			name, ok := names[0].(string)
 			if !ok {
-				return nil, errors.New("webmention.WebmentionFromMicroformats: name of author is not a string")
+				return nil, errors.New("webmention.FromMicroformats: name of author is not a string")
 			}
 			icon, err := urlcheck.MakeAbs(photo, url)
 			if err != nil {
-				return nil, fmt.Errorf("webmention.WebmentionFromMicroformats: photo of author: %w", err)
-			}
-			receivedAt := datetime.Now()
-			layout := "2006-01-02T15:04:05.000000-07:00"
-			if receivedAt.Nanosecond()/1000 == 0 {
-				layout = "2006-01-02T15:04:05-07:00"
+				return nil, fmt.Errorf("webmention.FromMicroformats: photo of author: %w", err)
 			}
 			return &Webmention{
 				ActorIconURL: icon,
 				ActorName:    name,
 				URL:          url,
-				ReceivedAt:   receivedAt.Format(layout),
+				ReceivedAt:   datetime.Now(),
 			}, nil
 		}
 	}
@@ -238,4 +241,4 @@ func WebmentionFromMicroformats(items []map[string]any, url string) (*Webmention
 	return nil, nil
 }
 
-// PORT STATUS: confidence=medium todos=0
+// PORT STATUS: confidence=medium todos=2
