@@ -753,6 +753,11 @@ site `BUG(port):` with one line that describes the defect. Also name the judge s
 that shows it, if one exists. The judge expects the defect. The port corrects the defect
 after parity, in a separate change (`migration-kit/prompts/06-post-parity.md`).
 
+The owner can decide, case by case, to fix a defect before parity when no test depends on
+it. An ADR records each such fix, for example
+[0051](../docs/adr/0051-fix-the-defects-of-the-webfinger-lookup.md). An agent never
+makes this decision. It applies the BUG rule and names the defect in its report.
+
 **The error-kind rule.** A Python function can fail in two ways. Go keeps them apart:
 
 - An exception that the original does not catch becomes a returned `error`.

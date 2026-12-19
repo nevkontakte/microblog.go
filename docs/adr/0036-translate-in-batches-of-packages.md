@@ -4,7 +4,7 @@ Date: 2026-11-29
 
 ## Status
 
-Accepted
+Amended by [0047](0047-write-unit-tests-for-each-package-in-its-batch.md)
 
 ## Context
 
