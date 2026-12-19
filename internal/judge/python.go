@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // Python starts instances of the reference implementation.
@@ -126,11 +127,15 @@ func (i *pythonInstance) Command(ctx context.Context, stdin string, args ...stri
 	return string(out), err
 }
 
+// Stop stops the processes at the same time, because each one takes a
+// while to stop.
 func (i *pythonInstance) Stop() error {
-	var errs []error
-	for _, p := range i.procs {
-		errs = append(errs, p.stop())
+	errs := make([]error, len(i.procs))
+	var wg sync.WaitGroup
+	for n, p := range i.procs {
+		wg.Go(func() { errs[n] = p.stop() })
 	}
+	wg.Wait()
 	return errors.Join(errs...)
 }
 
