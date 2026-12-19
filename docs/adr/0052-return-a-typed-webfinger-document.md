@@ -29,6 +29,10 @@ fields. This gives another result than the original for a document of another fo
 
 A test (ADR 0037, ADR 0047) that covers one of these inputs asserts the port's result.
 
+The lookups of `get_actor_url` and `get_remote_follow_template` are methods of `Resource`:
+`ActorURL` and `RemoteFollowTemplate`. They and the "lrdd" lookup of a host-meta document
+use one helper that finds the first link with a relation and a media type.
+
 ## Consequences
 
 - The callers of `Webfinger` get a typed result, and do not parse the JSON again.

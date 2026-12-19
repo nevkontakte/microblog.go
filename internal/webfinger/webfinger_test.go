@@ -176,7 +176,7 @@ func TestWebfingerViaHostMeta(t *testing.T) {
 	}
 }
 
-func TestGetWebfingerViaHostMeta(t *testing.T) {
+func TestTemplateFromHostMeta(t *testing.T) {
 	tests := []struct {
 		name, declaration string
 	}{
@@ -193,12 +193,12 @@ func TestGetWebfingerViaHostMeta(t *testing.T) {
   <Link rel="lrdd" template="http://HOST/second?resource={uri}"/>
 </XRD>`}})
 
-			got, err := webfinger.GetWebfingerViaHostMeta(context.Background(), srv.host)
+			got, err := webfinger.TemplateFromHostMeta(context.Background(), srv.host)
 			if err != nil {
-				t.Fatalf("want: GetWebfingerViaHostMeta(%q) returns no error; got: %v", srv.host, err)
+				t.Fatalf("want: TemplateFromHostMeta(%q) returns no error; got: %v", srv.host, err)
 			}
 			if want := "http://" + srv.host + "/finger?resource={uri}"; got != want {
-				t.Errorf("want: GetWebfingerViaHostMeta(%q) returns %q; got: %q", srv.host, want, got)
+				t.Errorf("want: TemplateFromHostMeta(%q) returns %q; got: %q", srv.host, want, got)
 			}
 		})
 	}
@@ -212,7 +212,7 @@ func TestWebfingerURLResource(t *testing.T) {
 	if err != nil {
 		t.Fatalf("want: Webfinger(%q) returns no error; got: %v", resource, err)
 	}
-	want := &webfinger.Resource{Links: []webfinger.Link{
+	want := &webfinger.Resource{Links: webfinger.Links{
 		{Rel: "http://webfinger.net/rel/profile-page", Type: "text/html", Href: "http://" + srv.host + "/@alice"},
 		{Rel: "self", Type: "application/activity+json", Href: "http://" + srv.host + "/users/alice"},
 		{Rel: "http://ostatus.org/schema/1.0/subscribe", Template: "http://" + srv.host + "/authorize?uri={uri}"},
@@ -223,6 +223,55 @@ func TestWebfingerURLResource(t *testing.T) {
 	wantRequests := []string{"/.well-known/webfinger?resource=http%3A%2F%2F" + strings.ReplaceAll(srv.host, ":", "%3A") + "%2Fusers%2Falice"}
 	if diff := cmp.Diff(wantRequests, srv.seen()); diff != "" {
 		t.Errorf("Webfinger(%q) sent requests with diff (-want,+got):\n%s", resource, diff)
+	}
+}
+
+func TestResourceLookups(t *testing.T) {
+	const subscribe = "http://ostatus.org/schema/1.0/subscribe"
+	tests := []struct {
+		name         string
+		links        webfinger.Links
+		wantActor    string
+		wantTemplate string
+	}{
+		{"no links", nil, "", ""},
+		{
+			"first match wins",
+			webfinger.Links{
+				{Rel: "self", Type: "application/activity+json", Href: "https://a/1"},
+				{Rel: "self", Type: "application/activity+json", Href: "https://a/2"},
+				{Rel: subscribe, Template: "https://a/t1?uri={uri}"},
+				{Rel: subscribe, Template: "https://a/t2?uri={uri}"},
+			},
+			"https://a/1",
+			"https://a/t1?uri={uri}",
+		},
+		{
+			"self link of another type",
+			webfinger.Links{
+				{Rel: "self", Type: "text/html", Href: "https://a/html"},
+				{Rel: "self", Type: "application/activity+json", Href: "https://a/ap"},
+			},
+			"https://a/ap",
+			"",
+		},
+		{
+			"subscribe link of any type",
+			webfinger.Links{{Rel: subscribe, Type: "text/html", Template: "https://a/t?uri={uri}"}},
+			"",
+			"https://a/t?uri={uri}",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &webfinger.Resource{Links: tt.links}
+			if got := r.ActorURL(); got != tt.wantActor {
+				t.Errorf("want: Resource.ActorURL() returns %q; got: %q", tt.wantActor, got)
+			}
+			if got := r.RemoteFollowTemplate(); got != tt.wantTemplate {
+				t.Errorf("want: Resource.RemoteFollowTemplate() returns %q; got: %q", tt.wantTemplate, got)
+			}
+		})
 	}
 }
 

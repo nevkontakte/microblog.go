@@ -20,36 +20,54 @@ import (
 
 // Resource is the part of a WebFinger document (a JRD) that the callers read.
 type Resource struct {
-	Links []Link `json:"links"`
+	Links Links `json:"links"`
 }
 
-// Link is a link of a WebFinger document.
+// ActorURL gives the URL of the ActivityPub actor: the href of the "self" link of type
+// "application/activity+json". It returns "" when the document has no such link.
+func (r *Resource) ActorURL() string {
+	return r.Links.find("self", "application/activity+json").Href
+}
+
+// RemoteFollowTemplate gives the remote follow template: the URL template of the
+// "http://ostatus.org/schema/1.0/subscribe" link, with "{uri}" in place of the object to
+// follow. It returns "" when the document has no such link.
+func (r *Resource) RemoteFollowTemplate() string {
+	return r.Links.find("http://ostatus.org/schema/1.0/subscribe", "").Template
+}
+
+// Link is a link of a WebFinger document (JRD) or of a host-meta document (XRD). RFC 6415
+// defines the JRD as the JSON form of the XRD, so the two have the same fields.
 type Link struct {
-	Rel      string `json:"rel"`
-	Type     string `json:"type"`
-	Href     string `json:"href"`
-	Template string `json:"template"`
+	Rel      string `json:"rel" xml:"rel,attr"`
+	Type     string `json:"type" xml:"type,attr"`
+	Href     string `json:"href" xml:"href,attr"`
+	Template string `json:"template" xml:"template,attr"`
 }
 
-// xrd is the part of a host-meta document that GetWebfingerViaHostMeta reads.
+// Links are the links of a document, in the order of the document.
+type Links []Link
+
+// find gives the first link with the relation rel and the media type mediaType. An empty
+// mediaType matches each type. It gives a zero Link when no link matches.
+func (ls Links) find(rel, mediaType string) Link {
+	for _, link := range ls {
+		if link.Rel == rel && (mediaType == "" || link.Type == mediaType) {
+			return link
+		}
+	}
+	return Link{}
+}
+
+// xrd is the part of a host-meta document that TemplateFromHostMeta reads.
 type xrd struct {
-	Links []xrdLink `xml:"http://docs.oasis-open.org/ns/xri/xrd-1.0 Link"`
-}
-
-type xrdLink struct {
-	Rel      string `xml:"rel,attr"`
-	Template string `xml:"template,attr"`
+	Links Links `xml:"http://docs.oasis-open.org/ns/xri/xrd-1.0 Link"`
 }
 
 // lrddTemplate gives the template of the first "lrdd" link, or "" when the document has
 // no such link.
 func (d *xrd) lrddTemplate() string {
-	for _, link := range d.Links {
-		if link.Rel == "lrdd" {
-			return link.Template
-		}
-	}
-	return ""
+	return d.Links.find("lrdd", "").Template
 }
 
 // getFirst sends a GET request to each URL in turn, with the query parameters of query,
@@ -92,10 +110,10 @@ func getFirst(ctx context.Context, urls []string, query url.Values) (resp *httpc
 	return nil, notFound, nil
 }
 
-// GetWebfingerViaHostMeta gives the WebFinger URL template of host, from the "lrdd" link of
+// TemplateFromHostMeta gives the WebFinger URL template of host, from the "lrdd" link of
 // its host-meta document (RFC 6415). It tries https, then http. It returns "" when the
 // host has no host-meta document, or when the document has no such link.
-func GetWebfingerViaHostMeta(ctx context.Context, host string) (string, error) {
+func TemplateFromHostMeta(ctx context.Context, host string) (string, error) {
 	urls := []string{
 		"https://" + host + "/.well-known/host-meta",
 		"http://" + host + "/.well-known/host-meta",
@@ -110,9 +128,9 @@ func GetWebfingerViaHostMeta(ctx context.Context, host string) (string, error) {
 
 	var doc xrd
 	decoder := xml.NewDecoder(strings.NewReader(resp.Text()))
-	// The body is already text, as in Python, where ET.fromstring(resp.text) ignores the
-	// encoding that the XML declaration names. Without this reader, Decode fails on a
-	// document that declares an encoding other than UTF-8.
+	// The body is already decoded text, so the reader ignores the encoding that the XML
+	// declaration names, as ET.fromstring(resp.text) does in Python. Without the reader,
+	// Decode fails on each encoding other than UTF-8, where the original works.
 	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) { return input, nil }
 	if err := decoder.Decode(&doc); err != nil {
 		return "", fmt.Errorf("parse the host-meta document of %s: %w", host, err)
@@ -129,10 +147,12 @@ func GetWebfingerViaHostMeta(ctx context.Context, host string) (string, error) {
 // host-meta document of the host, if it has one. For a URL, it asks the host of the URL
 // once, with the scheme of the URL.
 //
-// Webfinger returns nil when no host gives a document.
+// Webfinger returns nil when no host gives a document. It returns a
+// *urlcheck.InvalidURLError when a URL is refused, and a *httpclient.ClientError for a status
+// other than 2xx, 403, 404 or 410.
 func Webfinger(ctx context.Context, resource string) (*Resource, error) {
 	resource = strings.TrimSpace(resource)
-	slog.InfoContext(ctx, fmt.Sprintf("performing webfinger resolution for %s", resource))
+	slog.InfoContext(ctx, "performing webfinger resolution for "+resource)
 
 	var host string
 	var urls []string
@@ -163,7 +183,7 @@ func Webfinger(ctx context.Context, resource string) (*Resource, error) {
 		return nil, fmt.Errorf("webfinger %s: %w", resource, err)
 	}
 	if resp == nil && notFound {
-		template, err := GetWebfingerViaHostMeta(ctx, host)
+		template, err := TemplateFromHostMeta(ctx, host)
 		if err != nil {
 			return nil, fmt.Errorf("webfinger %s: look for the WebFinger URL in host-meta: %w", resource, err)
 		}
@@ -189,6 +209,7 @@ func Webfinger(ctx context.Context, resource string) (*Resource, error) {
 // GetRemoteFollowTemplate gives the remote follow template of resource: the URL template of
 // its "http://ostatus.org/schema/1.0/subscribe" link, with "{uri}" in place of the object to
 // follow. It returns "" when Webfinger finds no document, or the document has no such link.
+// Errors are those of Webfinger.
 func GetRemoteFollowTemplate(ctx context.Context, resource string) (string, error) {
 	doc, err := Webfinger(ctx, resource)
 	if err != nil {
@@ -197,17 +218,12 @@ func GetRemoteFollowTemplate(ctx context.Context, resource string) (string, erro
 	if doc == nil {
 		return "", nil
 	}
-	for _, link := range doc.Links {
-		if link.Rel == "http://ostatus.org/schema/1.0/subscribe" {
-			return link.Template, nil
-		}
-	}
-	return "", nil
+	return doc.RemoteFollowTemplate(), nil
 }
 
 // GetActorURL gives the URL of the ActivityPub actor of resource: the href of its "self"
 // link of type "application/activity+json". It returns "" when Webfinger finds no document,
-// or the document has no such link.
+// or the document has no such link. Errors are those of Webfinger.
 func GetActorURL(ctx context.Context, resource string) (string, error) {
 	doc, err := Webfinger(ctx, resource)
 	if err != nil {
@@ -216,12 +232,7 @@ func GetActorURL(ctx context.Context, resource string) (string, error) {
 	if doc == nil {
 		return "", nil
 	}
-	for _, link := range doc.Links {
-		if link.Rel == "self" && link.Type == "application/activity+json" {
-			return link.Href, nil
-		}
-	}
-	return "", nil
+	return doc.ActorURL(), nil
 }
 
 // PORT STATUS: confidence=medium todos=0
