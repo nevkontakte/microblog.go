@@ -66,6 +66,18 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   human reader. Handle every error. Give local variables short, clear names. Write a
   string literal with many `"` characters as a raw string (`` `...` ``), so that it needs
   no escapes. Add a final newline with `+ "\n"`.
+- **Error strings name the function that failed,** not its caller:
+  `fmt.Errorf("open %s: %w", dsn, err)`. Two error strings must not be the same, so that
+  each error has one origin.
+- **Messages of test failures.** A failure message says what the test wants and what it
+  got, in this order, and names the function under test:
+  `t.Errorf("want: text.Slugify(%q) returns %q; got: %q", in, want, got)`. A bare
+  `t.Fatal(err)` gives no context, so do not write it. A message for a `cmp.Diff` has the
+  form `"text.Slugify(%q) returned diff (-want,+got):\n%s"`, and the call is
+  `cmp.Diff(want, got)`.
+- **Tables of a test.** Declare the cases of a table-driven test in a variable before the
+  loop, also when the table is small: `tests := []struct{…}{…}`, then
+  `for _, tt := range tests`. Do not write the table in the `for` statement.
 - **Types for values with a meaning.** Do not use a primitive type for a value that has a
   type of its own: use `time.Duration` and not `int`, `time.Month` and not `"January"`. A
   Python number of seconds or days becomes a `time.Duration`. Remove a unit from the name:

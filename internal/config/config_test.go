@@ -64,10 +64,10 @@ func TestURLSafeTimedSerializerDumps(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := newSerializer(tt.salt, tt.at).Dumps(tt.obj)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: URLSafeTimedSerializer.Dumps(%v) returns no error; got: %v", tt.obj, err)
 			}
 			if got != tt.want {
-				t.Errorf("Dumps() = %q, want %q", got, tt.want)
+				t.Errorf("want: URLSafeTimedSerializer.Dumps(%v) returns %q; got: %q", tt.obj, tt.want, got)
 			}
 		})
 	}
@@ -83,17 +83,17 @@ func TestURLSafeTimedSerializerDumpsCompressed(t *testing.T) {
 	obj := strings.Repeat("a", 100)
 	token, err := s.Dumps(obj)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("want: URLSafeTimedSerializer.Dumps() returns no error; got: %v", err)
 	}
 	if !strings.HasPrefix(token, ".") {
-		t.Errorf("Dumps() = %q, want a token that starts with a dot", token)
+		t.Errorf("want: URLSafeTimedSerializer.Dumps() returns a token that starts with a dot; got: %q", token)
 	}
 	got, err := s.Loads(token, 10*time.Second)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("want: URLSafeTimedSerializer.Loads(%q) returns no error; got: %v", token, err)
 	}
 	if diff := cmp.Diff(obj, got); diff != "" {
-		t.Errorf("Loads(Dumps()) mismatch (-want +got):\n%s", diff)
+		t.Errorf("URLSafeTimedSerializer.Loads(%q) returned diff (-want,+got):\n%s", token, diff)
 	}
 }
 
@@ -133,10 +133,10 @@ func TestURLSafeTimedSerializerLoads(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := newSerializer(tt.salt, tt.now).Loads(tt.token, tt.maxAge)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: URLSafeTimedSerializer.Loads(%q) returns no error; got: %v", tt.token, err)
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
-				t.Errorf("Loads() mismatch (-want +got):\n%s", diff)
+				t.Errorf("URLSafeTimedSerializer.Loads(%q) returned diff (-want,+got):\n%s", tt.token, diff)
 			}
 		})
 	}
@@ -149,7 +149,7 @@ func TestURLSafeTimedSerializerLoadsWholeSeconds(t *testing.T) {
 	s := NewURLSafeTimedSerializer(secret, sessionSalt)
 	s.Now = func() time.Time { return time.Unix(signedAt+10, 5e8) }
 	if _, err := s.Loads(good, 10*time.Second); err != nil {
-		t.Errorf("Loads() at 10.5 seconds: %v, want no error", err)
+		t.Errorf("want: URLSafeTimedSerializer.Loads(%q) at 10.5 seconds returns no error; got: %v", good, err)
 	}
 }
 
@@ -188,7 +188,7 @@ func TestURLSafeTimedSerializerLoadsErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := newSerializer(tt.salt, tt.now).Loads(tt.token, 10*time.Second)
 			if err == nil {
-				t.Errorf("Loads() = %v, want an error", got)
+				t.Errorf("want: URLSafeTimedSerializer.Loads(%q) returns an error; got: %v", tt.token, got)
 			}
 		})
 	}
@@ -197,7 +197,7 @@ func TestURLSafeTimedSerializerLoadsErrors(t *testing.T) {
 		s := NewURLSafeTimedSerializer("other", sessionSalt)
 		s.Now = func() time.Time { return time.Unix(signedAt, 0) }
 		if got, err := s.Loads(good, 10*time.Second); err == nil {
-			t.Errorf("Loads() = %v, want an error", got)
+			t.Errorf("want: URLSafeTimedSerializer.Loads(%q) with another secret returns an error; got: %v", good, got)
 		}
 	})
 }
@@ -219,11 +219,12 @@ func TestVerifyPassword(t *testing.T) {
 	for _, tt := range tests {
 		got, err := VerifyPassword(tt.pwd)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("want: config.VerifyPassword(%d bytes, ending in %q) returns no error; got: %v",
+				len(tt.pwd), tt.pwd[len(tt.pwd)-1:], err)
 		}
 		if got != tt.want {
-			t.Errorf("VerifyPassword(%d bytes, ending in %q) = %v, want %v",
-				len(tt.pwd), tt.pwd[len(tt.pwd)-1:], got, tt.want)
+			t.Errorf("want: config.VerifyPassword(%d bytes, ending in %q) returns %v; got: %v",
+				len(tt.pwd), tt.pwd[len(tt.pwd)-1:], tt.want, got)
 		}
 	}
 }
@@ -256,7 +257,7 @@ func TestHMACSHA256(t *testing.T) {
 			hm.Write([]byte(tt.url))
 			got := base64.URLEncoding.EncodeToString(hm.Sum(nil))
 			if got != tt.want {
-				t.Errorf("signature = %q, want %q", got, tt.want)
+				t.Errorf("want: config.HMACSHA256() signs %q and %q as %q; got: %q", tt.expires, tt.url, tt.want, got)
 			}
 		})
 	}
@@ -412,20 +413,20 @@ hostname = "worse.example"
 			got, err := decodeConfig(tt.text)
 			if len(tt.wantErr) > 0 {
 				if err == nil {
-					t.Fatalf("decodeConfig() = %+v, want an error", got)
+					t.Fatalf("want: config.decodeConfig() returns an error; got: no error, config %+v", got)
 				}
 				for _, part := range tt.wantErr {
 					if !strings.Contains(err.Error(), part) {
-						t.Errorf("decodeConfig() error = %q, want it to have %q", err, part)
+						t.Errorf("want: config.decodeConfig() error has %q; got: %q", part, err)
 					}
 				}
 				return
 			}
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: config.decodeConfig() returns no error; got: %v", err)
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
-				t.Errorf("decodeConfig() mismatch (-want +got):\n%s", diff)
+				t.Errorf("config.decodeConfig() returned diff (-want,+got):\n%s", diff)
 			}
 		})
 	}

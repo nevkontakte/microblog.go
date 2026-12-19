@@ -53,18 +53,18 @@ func TestParseIsoformat(t *testing.T) {
 			got, err := datetime.ParseIsoformat(tt.in)
 			if tt.want == "" {
 				if err == nil {
-					t.Errorf("ParseIsoformat(%q) = %v, want an error", tt.in, got)
+					t.Errorf("want: datetime.ParseIsoformat(%q) returns an error; got: %v", tt.in, got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ParseIsoformat(%q) failed: %v", tt.in, err)
+				t.Fatalf("want: datetime.ParseIsoformat(%q) returns no error; got: %v", tt.in, err)
 			}
 			if s := got.Format("2006-01-02T15:04:05.000000-07:00"); s != tt.want {
-				t.Errorf("ParseIsoformat(%q) = %s, want %s", tt.in, s, tt.want)
+				t.Errorf("want: datetime.ParseIsoformat(%q) returns %s; got: %s", tt.in, tt.want, s)
 			}
 			if got.Location() != time.UTC {
-				t.Errorf("ParseIsoformat(%q) has the zone %v, want UTC", tt.in, got.Location())
+				t.Errorf("want: datetime.ParseIsoformat(%q) returns the zone UTC; got: %v", tt.in, got.Location())
 			}
 		})
 	}
@@ -86,10 +86,10 @@ func TestAsUTC(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := datetime.AsUTC(time.Date(2024, 1, 2, 3, 4, 5, 6000, tt.zone))
 			if s := got.Format("2006-01-02T15:04:05.000000-07:00"); s != tt.want {
-				t.Errorf("AsUTC = %s, want %s", s, tt.want)
+				t.Errorf("want: datetime.AsUTC() returns %s; got: %s", tt.want, s)
 			}
 			if got.Location() != time.UTC {
-				t.Errorf("AsUTC has the zone %v, want UTC", got.Location())
+				t.Errorf("want: datetime.AsUTC() returns the zone UTC; got: %v", got.Location())
 			}
 		})
 	}
