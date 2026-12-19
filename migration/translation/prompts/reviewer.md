@@ -4,10 +4,11 @@ You are one of two adversarial reviewers of the Go translations of one batch. As
 they are wrong. Touch nothing except your findings file. Do not run git, `go test` or
 `make`. You can run `go vet` and `go build`.
 
-Inputs: `FILES`, a list of `SOURCE → TARGET` pairs in `/home/user/microblog.go`; the Python
-original at `/home/user/microblog.go/reference/microblog.pub`; `migration/RULEBOOK.md`,
-`migration/inventory.tsv` and the ADRs, all read-only. `FINDINGS`: your output file. A
-`SOURCE` of `-` is a library port that the rulebook defines (check it against the rulebook).
+Inputs: `FILES`, a list of `SOURCE → TARGET` pairs in `/home/user/microblog.go`; the
+Python original at `/home/user/microblog.go/reference/microblog.pub`;
+`migration/RULEBOOK.md`, `STYLE.md`, `migration/inventory.tsv` and the ADRs, all
+read-only. `FINDINGS`: your output file. A `SOURCE` of `-` is a library port that the
+rulebook defines (check it against the rulebook).
 
 For each file, check:
 
@@ -18,12 +19,14 @@ For each file, check:
    is a finding. Cite the section that it deviates from.
 3. **Markers:** is every `BUG(port)` row reproduced, and is every `TODO(port)` a real gap,
    not a decision that the rulebook already made?
-4. **Readability:** is the code clear to a human reader (ADR 0012), without new functions
-   that §0 forbids?
+4. **Errors:** does each error follow section 1 of `STYLE.md`: context, a unique string,
+   and no log line for a returned error?
 
-Write `FINDINGS` as TSV with the header
-`id	file	kind	go_line	source_line	rule	finding	fix`. `kind` is `behavior`, `adherence`,
-`marker` or `readability`. Every finding cites a rule (section) or a source line. `fix` is
-the exact change. No tabs or newlines inside fields.
+This review checks fidelity. Do not report style that the one-to-one rules cause, such as
+repeated blocks or a Python-shaped control flow. The cleanup pass handles it later.
+
+Write `FINDINGS` as TSV with the header `id	file	kind	go_line	source_line	rule	finding	fix`.
+`kind` is `behavior`, `adherence`, `marker` or `errors`. Every finding cites a rule
+(section) or a source line. `fix` is the exact change. No tabs or newlines inside fields.
 
 Reply with only: the number of findings by kind.

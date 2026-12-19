@@ -54,6 +54,9 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   - A port of a library behavior goes in the package that §1 or §4 names for that library,
     never in the translated file.
   - Never write a closure to avoid a new function.
+  - The cleanup pass can add a helper when the translation causes the need
+    ([0049](../docs/adr/0049-clean-up-each-batch-after-the-translation.md)). The
+    translation pass cannot.
 - **The original is the specification.** When this file and the original disagree on
   behavior, the original is correct. When the original has a defect, apply the BUG rule
   (§2, "Rules from the kit").
@@ -62,22 +65,22 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   port gives the same output as the original.
 - **Fidelity before speed.** A slow, correct translation is acceptable. Mark it
   `PERF(port):` with one line that describes the fast version.
-- **Readable Go** ([0012](../docs/adr/0012-write-code-for-human-readers.md)). Write for a
-  human reader. Handle every error. Give local variables short, clear names. Write a
-  string literal with many `"` characters as a raw string (`` `...` ``), so that it needs
-  no escapes. Add a final newline with `+ "\n"`.
-- **Error strings name the function that failed,** not its caller:
-  `fmt.Errorf("open %s: %w", dsn, err)`. Two error strings must not be the same, so that
-  each error has one origin.
-- **Messages of test failures.** A failure message says what the test wants and what it
-  got, in this order, and names the function under test:
-  `t.Errorf("want: text.Slugify(%q) returns %q; got: %q", in, want, got)`. A bare
-  `t.Fatal(err)` gives no context, so do not write it. A message for a `cmp.Diff` has the
-  form `"text.Slugify(%q) returned diff (-want,+got):\n%s"`, and the call is
-  `cmp.Diff(want, got)`.
-- **Tables of a test.** Declare the cases of a table-driven test in a variable before the
-  loop, also when the table is small: `tests := []struct{…}{…}`, then
-  `for _, tt := range tests`. Do not write the table in the `for` statement.
+- **Style** ([0050](../docs/adr/0050-keep-the-go-style-guide-in-style-md.md)). Write Go
+  as `STYLE.md` says: errors, godocs, control flow and tests. Where `STYLE.md` and
+  the one-to-one rules of this section disagree, the translation pass follows this
+  section. The cleanup pass applies `STYLE.md` within the limits below.
+- **The cleanup pass** ([0049](../docs/adr/0049-clean-up-each-batch-after-the-translation.md)).
+  After the review, a cleanup pass applies `STYLE.md` to the translation. It keeps the
+  behavior of the translation, and it has three limits:
+  1. It does not change an API signature: not the name, the parameters, or the results of
+     an exported or unexported function. The owner can ask for a signature change.
+  2. It extracts a helper only when the translation causes the need. When the original
+     repeats code, the port keeps the repetition.
+  3. It changes the control flow only to an equivalent idiomatic Go form. It keeps the
+     order of execution and the logic of each function.
+
+  When `STYLE.md` asks for a change that the limits do not allow, the cleanup pass reports
+  it as a proposal to the owner.
 - **Types for values with a meaning.** Do not use a primitive type for a value that has a
   type of its own: use `time.Duration` and not `int`, `time.Month` and not `"January"`. A
   Python number of seconds or days becomes a `time.Duration`. Remove a unit from the name:
@@ -725,7 +728,9 @@ with the class `chroma` on the `pre`
   text. The other levels use the other `...Context` functions. The context gives the
   request ID (see "HTTP").
 - Keep the level. Do not add log lines.
-- `logger.exception` becomes `slog.ErrorContext`, with the error as an attribute.
+- `logger.exception` becomes `slog.ErrorContext`, with the error as an attribute. When
+  the original then raises the error again, the port returns it with context and does not
+  log it (`STYLE.md`, rule 1.4).
 - A value that is not a string uses Go's `%v` in place of Python's `repr`
   ([0029](../docs/adr/0029-log-values-with-go-formatting.md)). The message shows the same
   information as the original:

@@ -6,6 +6,10 @@ imported below and binds every session working in this repo:
 
 @migration-kit/CLAUDE.md
 
+The Go style guide binds all Go code in this repository:
+
+@STYLE.md
+
 ## Layout
 
 | Path | What |
@@ -52,8 +56,10 @@ Python original until parity (`docs/adr/0009-translate-one-to-one-before-refacto
    binary swap. Templates may differ as long as the design is kept. A one-time config
    or key conversion is allowed.
 6. **Model plan (signed off at gate 0):** see `migration/00-feasibility-report.md`, section
-   "Model plan". Pass the model explicitly to every subagent; an untriggered default is a
-   deviation that goes in the rulebook's deviation log.
+   "Model plan". The cleanup pass and its quality review use the largest model
+   (`docs/adr/0049-clean-up-each-batch-after-the-translation.md`). Pass the model
+   explicitly to every subagent; an untriggered default is a deviation that goes in the
+   rulebook's deviation log.
 7. **Record decisions as ADRs.** Any architecturally significant decision (one that
    affects structure, external interfaces, compatibility, licensing, process, or is
    expensive to reverse) gets a record in `docs/adr/` using `docs/adr/template.md`. Use

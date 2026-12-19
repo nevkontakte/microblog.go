@@ -52,3 +52,5 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) | Access SQLite through database/sql, with a transaction from the first write | Accepted |
 | [0045](0045-name-the-lexer-of-a-code-block-with-chroma-aliases.md) | Name the lexer of a code block with chroma's aliases | Accepted |
 | [0046](0046-skip-the-judge-for-documents-and-migration-records.md) | Skip the judge for documents and migration records | Accepted |
+| [0049](0049-clean-up-each-batch-after-the-translation.md) | Clean up each batch after the translation | Accepted |
+| [0050](0050-keep-the-go-style-guide-in-style-md.md) | Keep the Go style guide in STYLE.md | Accepted |
