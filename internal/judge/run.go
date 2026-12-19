@@ -118,8 +118,8 @@ func play(ctx context.Context, opts Options, dir string, sc Scenario) Result {
 	}
 	var ea, eb error
 	var stopping sync.WaitGroup
-	stopping.Go(func() { ea = t.A.Stop() })
-	stopping.Go(func() { eb = t.B.Stop() })
+	stopping.Go(func() { ea = t.A.Kill() })
+	stopping.Go(func() { eb = t.B.Kill() })
 	stopping.Wait()
 	if err := errors.Join(ea, eb, t.Proxy.Close()); err != nil {
 		t.Errorf("stopping the pair: %v", err)
@@ -212,7 +212,7 @@ func setUp(ctx context.Context, implA, implB Impl, dir string, sc Scenario) (_ *
 		if err != nil {
 			for _, i := range []Instance{t.A, t.B} {
 				if i != nil {
-					err = errors.Join(err, i.Stop())
+					err = errors.Join(err, i.Kill())
 				}
 			}
 			err = errors.Join(err, proxy.Close())

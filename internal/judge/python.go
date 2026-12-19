@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Python starts instances of the reference implementation.
@@ -127,13 +128,16 @@ func (i *pythonInstance) Command(ctx context.Context, stdin string, args ...stri
 	return string(out), err
 }
 
-// Stop stops the processes at the same time, because each one takes a
+func (i *pythonInstance) Stop() error { return i.stop(5 * time.Second) }
+func (i *pythonInstance) Kill() error { return i.stop(0) }
+
+// stop stops the processes at the same time, because each one takes a
 // while to stop.
-func (i *pythonInstance) Stop() error {
+func (i *pythonInstance) stop(grace time.Duration) error {
 	errs := make([]error, len(i.procs))
 	var wg sync.WaitGroup
 	for n, p := range i.procs {
-		wg.Go(func() { errs[n] = p.stop() })
+		wg.Go(func() { errs[n] = p.stop(grace) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)
@@ -190,10 +194,10 @@ func (py *Python) Start(ctx context.Context, s Spec) (_ Instance, err error) {
 		return nil, err
 	}
 	if err := start("incoming.log", nil, bin("python"), "-c", worker("incoming_activities")); err != nil {
-		return nil, errors.Join(err, inst.Stop())
+		return nil, errors.Join(err, inst.Kill())
 	}
 	if err := start("outgoing.log", nil, bin("python"), "-c", worker("outgoing_activities")); err != nil {
-		return nil, errors.Join(err, inst.Stop())
+		return nil, errors.Join(err, inst.Kill())
 	}
 	return inst, nil
 }
