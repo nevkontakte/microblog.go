@@ -1,8 +1,9 @@
 // Translated from httpx 0.23.0 (no file of app/). See ADR 0028.
 
 // Package httpclient ports the behavior of httpx that the port keeps (rulebook §2, "HTTP",
-// "The client"). The callers set the User-Agent and the other headers. Like httpx, the
-// client adds `Accept: */*` to a request that has no Accept header.
+// "The client"). Client.Do sets the User-Agent of the server, as each request of the
+// original does. A caller of Client.Do sets the other headers. Like httpx, the client adds
+// `Accept: */*` to a request that has no Accept header.
 package httpclient
 
 import (
@@ -26,6 +27,8 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/encoding/unicode/utf32"
+
+	"github.com/nevkontakte/microblog.go/internal/config"
 )
 
 // maxRedirects is httpx's DEFAULT_MAX_REDIRECTS.
@@ -34,6 +37,12 @@ const maxRedirects = 20
 // retriesBackoffFactor is httpcore's RETRIES_BACKOFF_FACTOR.
 const retriesBackoffFactor = 500 * time.Millisecond
 
+// Client is the port of httpx.AsyncClient. Its Do reads the whole response, as httpx does
+// for a request that is not streamed.
+type Client struct {
+	client *http.Client
+}
+
 // NewClient makes the port of httpx.AsyncClient(timeout=httpx.Timeout(timeout),
 // transport=httpx.AsyncHTTPTransport(retries=retries), follow_redirects=followRedirects).
 // The default of httpx is a timeout of 5 s, no retries and no redirects. httpx reads the
@@ -41,7 +50,7 @@ const retriesBackoffFactor = 500 * time.Millisecond
 // such a client, and false for the media proxy, which passes a transport.
 // httpx also reads ALL_PROXY, and ProxyFromEnvironment does not. No test of the port sets
 // it (ADR 0038).
-func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *http.Client {
+func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *Client {
 	dialer := &net.Dialer{Timeout: timeout}
 	// httpx uses HTTP/1.1 only. A custom DialContext and no ForceAttemptHTTP2 give the same.
 	// The default Accept-Encoding and its decoding stay (ADR 0027).
@@ -62,7 +71,7 @@ func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvP
 	// An httpx client keeps the cookies of its responses, redirects included.
 	jar, _ := cookiejar.New(nil)
 	// Never set http.Client.Timeout: it limits the whole exchange, including the body.
-	return &http.Client{
+	return &Client{&http.Client{
 		Transport: &readTimeoutTransport{base: transport, timeout: timeout},
 		Jar:       jar,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -79,7 +88,50 @@ func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvP
 			}
 			return nil
 		},
+	}}
+}
+
+// Do sends req with the User-Agent of the server, and reads the whole body of the
+// response. It replaces a User-Agent that req has. An error while it reads the body is a
+// transport error (*url.Error), because httpx's ReadTimeout and ReadError are
+// httpx.HTTPError. Do does not check the status: see Response.IsSuccess.
+func (c *Client) Do(req *http.Request) (*Response, error) {
+	// Each request of the original sends config.USER_AGENT, also the media proxy, which
+	// replaces the User-Agent of its client.
+	req.Header.Set("User-Agent", config.UserAgent)
+	httpResp, err := c.client.Do(req)
+	if err != nil {
+		return nil, err
 	}
+	// A failed read of the body is already a *url.Error or the context error
+	// (readTimeoutBody.Read), so the error goes back as it is.
+	return newResponse(httpResp)
+}
+
+// Get is `client.get(rawURL, params=params, headers={"User-Agent": config.USER_AGENT})`.
+// It sends a GET request. Each parameter of params
+// replaces the parameter of rawURL with the same name, as in httpx. A nil params keeps the
+// query of rawURL as it is. Get does not check the status: see Response.IsSuccess. It
+// returns an error when rawURL does not parse, and the errors of Do.
+func (c *Client) Get(ctx context.Context, rawURL string, params url.Values) (*Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("make the GET request for %s: %w", rawURL, err)
+	}
+	if len(params) > 0 {
+		query := req.URL.Query()
+		for key, values := range params {
+			query[key] = values
+		}
+		req.URL.RawQuery = query.Encode()
+	}
+	return c.Do(req)
+}
+
+// CloseIdleConnections closes the connections that no request uses. The original closes
+// its client at the end of `async with`.
+func (c *Client) CloseIdleConnections() {
+	c.client.CloseIdleConnections()
 }
 
 // writeTimeoutConn ports httpx's write timeout: each write of the request must end within
@@ -203,8 +255,8 @@ func (b *readTimeoutBody) Close() error {
 	return b.body.Close()
 }
 
-// Response is the port of the parts of httpx.Response that the callers use. NewResponse
-// reads the body once, so the message of an error can use it after the HTTP body is closed.
+// Response is the port of the parts of httpx.Response that the callers use. Client.Do reads
+// the body once, so the message of an error can use it after the HTTP body is closed.
 type Response struct {
 	URL        string
 	StatusCode int
@@ -215,8 +267,8 @@ type Response struct {
 	Body []byte
 }
 
-// NewResponse reads the whole body of resp, then closes it.
-func NewResponse(resp *http.Response) (*Response, error) {
+// newResponse reads the whole body of resp, then closes it.
+func newResponse(resp *http.Response) (*Response, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -340,6 +392,20 @@ func guessJSONUTF(data []byte) (enc encoding.Encoding, skipBOM bool) {
 		}
 	}
 	return nil, false
+}
+
+// RaiseForStatus is `Response.raise_for_status`. It returns a ClientError when the status is
+// not 2xx.
+func (r *Response) RaiseForStatus() error {
+	if !r.IsSuccess() {
+		return &ClientError{Response: r}
+	}
+	return nil
+}
+
+// IsSuccess is `Response.is_success`: true when the status is 2xx.
+func (r *Response) IsSuccess() bool {
+	return r.StatusCode >= 200 && r.StatusCode <= 299
 }
 
 // ClientError is `httpx.HTTPStatusError`: the error of `raise_for_status`. Our client got

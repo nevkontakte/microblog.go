@@ -1,6 +1,7 @@
 package httpclient_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/encoding/unicode/utf32"
 
+	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
 )
 
@@ -132,17 +134,17 @@ func TestClientError(t *testing.T) {
 			defer srv.Close()
 			target := srv.URL + "/a?b=1"
 
-			httpResp, err := httpclient.NewClient(time.Second, 0, false, false).Get(target)
+			resp, err := httpclient.NewClient(time.Second, 0, false, false).Do(newGet(t, target))
 			if err != nil {
-				t.Fatalf("want: Client.Get(%q) returns no error; got: %v", target, err)
+				t.Fatalf("want: Client.Do(GET %s) returns no error; got: %v", target, err)
 			}
-			resp, err := httpclient.NewResponse(httpResp)
-			if err != nil {
-				t.Fatalf("want: httpclient.NewResponse() returns no error; got: %v", err)
+			err = resp.RaiseForStatus()
+			var clientErr *httpclient.ClientError
+			if !errors.As(err, &clientErr) {
+				t.Fatalf("want: Response.RaiseForStatus() returns a ClientError; got: %v", err)
 			}
-			got := (&httpclient.ClientError{Response: resp}).Error()
-			if want := fmt.Sprintf(tt.want, target); got != want {
-				t.Errorf("want: ClientError.Error() returns %q; got: %q", want, got)
+			if want := fmt.Sprintf(tt.want, target); err.Error() != want {
+				t.Errorf("want: ClientError.Error() returns %q; got: %q", want, err.Error())
 			}
 		})
 	}
@@ -197,19 +199,18 @@ func TestRedirects(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			resp, err := httpclient.NewClient(time.Second, 0, tt.followRedirects, false).Get(srv.URL)
+			resp, err := httpclient.NewClient(time.Second, 0, tt.followRedirects, false).Do(newGet(t, srv.URL))
 			if tt.wantStatus == 0 {
 				if !httpclient.IsHTTPError(err) {
-					t.Fatalf("want: Client.Get() returns an HTTP error; got: %v", err)
+					t.Fatalf("want: Client.Do() returns an HTTP error; got: %v", err)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("want: Client.Get() returns no error; got: %v", err)
+				t.Fatalf("want: Client.Do() returns no error; got: %v", err)
 			}
-			defer resp.Body.Close()
 			if resp.StatusCode != tt.wantStatus || resp.Header.Get("Location") != tt.wantLocation {
-				t.Errorf("want: Client.Get() returns status %d with the location %q; got: %d with %q",
+				t.Errorf("want: Client.Do() returns status %d with the location %q; got: %d with %q",
 					tt.wantStatus, tt.wantLocation, resp.StatusCode, resp.Header.Get("Location"))
 			}
 		})
@@ -250,11 +251,9 @@ func TestRedirectHeaders(t *testing.T) {
 			for k, v := range tt.header {
 				req.Header[k] = v
 			}
-			resp, err := httpclient.NewClient(time.Second, 0, true, false).Do(req)
-			if err != nil {
+			if _, err := httpclient.NewClient(time.Second, 0, true, false).Do(req); err != nil {
 				t.Fatalf("want: Client.Do() returns no error; got: %v", err)
 			}
-			resp.Body.Close()
 
 			if len(got) != 3 {
 				t.Fatalf("want: Client.Do() follows 2 redirects, so the server sees 3 requests; got: %d", len(got))
@@ -283,15 +282,11 @@ func TestBodyReadTimeout(t *testing.T) {
 	defer srv.Close()
 	defer close(release)
 
-	resp, err := httpclient.NewClient(200*time.Millisecond, 0, false, false).Get(srv.URL)
-	if err != nil {
-		t.Fatalf("want: Client.Get() returns no error; got: %v", err)
-	}
-	_, err = httpclient.NewResponse(resp)
+	_, err := httpclient.NewClient(200*time.Millisecond, 0, false, false).Do(newGet(t, srv.URL))
 
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
-		t.Fatalf("want: httpclient.NewResponse() returns an error with Timeout() true; got: %v", err)
+		t.Fatalf("want: Client.Do() returns an error with Timeout() true; got: %v", err)
 	}
 	if !httpclient.IsHTTPError(err) {
 		t.Errorf("want: httpclient.IsHTTPError(%v) returns true; got: false", err)
@@ -328,11 +323,111 @@ func TestWriteTimeout(t *testing.T) {
 		}
 	}()
 
-	client := httpclient.NewClient(200*time.Millisecond, 0, false, false)
-	_, err = client.Post("http://"+ln.Addr().String()+"/inbox", "application/json", zeros{})
+	req, err := http.NewRequest(http.MethodPost, "http://"+ln.Addr().String()+"/inbox", zeros{})
+	if err != nil {
+		t.Fatalf("want: http.NewRequest() returns no error; got: %v", err)
+	}
+	_, err = httpclient.NewClient(200*time.Millisecond, 0, false, false).Do(req)
 
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
-		t.Fatalf("want: Client.Post() returns an error with Timeout() true; got: %v", err)
+		t.Fatalf("want: Client.Do(POST) returns an error with Timeout() true; got: %v", err)
+	}
+}
+
+// newGet makes a GET request for target.
+func newGet(t *testing.T, target string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatalf("want: http.NewRequest(GET, %q) returns no error; got: %v", target, err)
+	}
+	return req
+}
+
+func TestRaiseForStatusSuccess(t *testing.T) {
+	// Probe: `raise_for_status()` returns None for each status from 200 to 299.
+	for _, status := range []int{200, 204, 299} {
+		resp := &httpclient.Response{StatusCode: status}
+		if err := resp.RaiseForStatus(); err != nil {
+			t.Errorf("want: Response.RaiseForStatus() returns no error for status %d; got: %v", status, err)
+		}
+	}
+}
+
+func TestIsSuccess(t *testing.T) {
+	tests := []struct {
+		status int
+		want   bool
+	}{
+		{199, false},
+		{200, true},
+		{299, true},
+		{300, false},
+		{404, false},
+	}
+	for _, tt := range tests {
+		resp := &httpclient.Response{StatusCode: tt.status}
+		if got := resp.IsSuccess(); got != tt.want {
+			t.Errorf("want: Response.IsSuccess() returns %v for status %d; got: %v", tt.want, tt.status, got)
+		}
+	}
+}
+
+func TestGet(t *testing.T) {
+	tests := []struct {
+		name   string
+		path   string
+		params url.Values
+		// want is the path and the query that the server gets.
+		want string
+	}{
+		{"nil params keep the query", "/p?b=2&a=1", nil, "/p?b=2&a=1"},
+		{"params replace a parameter of the URL", "/p?resource=old&x=1", url.Values{"resource": {"new"}}, "/p?resource=new&x=1"},
+		{"params add a parameter", "/p", url.Values{"resource": {"acct:a@b"}}, "/p?resource=acct%3Aa%40b"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests <- r.URL.RequestURI()
+			}))
+			t.Cleanup(srv.Close)
+			client := httpclient.NewClient(5*time.Second, 0, false, false)
+			t.Cleanup(client.CloseIdleConnections)
+
+			resp, err := client.Get(context.Background(), srv.URL+tt.path, tt.params)
+			if err != nil {
+				t.Fatalf("want: Client.Get(%q, %v) returns no error; got: %v", tt.path, tt.params, err)
+			}
+			if !resp.IsSuccess() {
+				t.Errorf("want: Client.Get(%q, %v) returns a 2xx status; got: %d", tt.path, tt.params, resp.StatusCode)
+			}
+			if got := <-requests; got != tt.want {
+				t.Errorf("want: Client.Get(%q, %v) requests %q; got: %q", tt.path, tt.params, tt.want, got)
+			}
+		})
+	}
+}
+
+func TestDoUserAgent(t *testing.T) {
+	userAgents := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userAgents <- r.UserAgent()
+	}))
+	t.Cleanup(srv.Close)
+	client := httpclient.NewClient(5*time.Second, 0, false, false)
+	t.Cleanup(client.CloseIdleConnections)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL, nil)
+	if err != nil {
+		t.Fatalf("want: http.NewRequestWithContext(%q) returns no error; got: %v", srv.URL, err)
+	}
+	req.Header.Set("User-Agent", "other")
+	if _, err := client.Do(req); err != nil {
+		t.Fatalf("want: Client.Do() returns no error; got: %v", err)
+	}
+	if got := <-userAgents; got != config.UserAgent {
+		t.Errorf("want: Client.Do() sends the User-Agent %q in place of the one of the request; got: %q", config.UserAgent, got)
 	}
 }
