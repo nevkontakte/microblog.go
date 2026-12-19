@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -366,6 +367,42 @@ func (r *Response) RaiseForStatus() error {
 		return &ClientError{Response: r}
 	}
 	return nil
+}
+
+// linkSeparator splits the Link header between links, as parse_header_links does.
+var linkSeparator = regexp.MustCompile(`, *<`)
+
+// Links is `Response.links`. It parses the Link header into links. Each link maps "url" and
+// its parameters, such as "rel", to their values. links holds each link under its rel, or
+// under its URL when the rel is missing or empty. keys holds the keys in the order of the
+// Python dict: a repeated key keeps the place of its first link and takes its last link.
+func (r *Response) Links() (keys []string, links map[string]map[string]string) {
+	links = map[string]map[string]string{}
+	// httpx joins repeated headers with ", ".
+	header := strings.Trim(strings.Join(r.Header.Values("Link"), ", "), ` '"`)
+	if header == "" {
+		return nil, links
+	}
+	for _, val := range linkSeparator.Split(header, -1) {
+		linkURL, params, _ := strings.Cut(val, ";")
+		link := map[string]string{"url": strings.Trim(linkURL, `<> '"`)}
+		for _, param := range strings.Split(params, ";") {
+			kv := strings.Split(param, "=")
+			if len(kv) != 2 {
+				break
+			}
+			link[strings.Trim(kv[0], ` '"`)] = strings.Trim(kv[1], ` '"`)
+		}
+		key := link["rel"]
+		if key == "" {
+			key = link["url"]
+		}
+		if _, ok := links[key]; !ok {
+			keys = append(keys, key)
+		}
+		links[key] = link
+	}
+	return keys, links
 }
 
 // decode gives the text of data in enc, with U+FFFD for the bytes that enc cannot decode.

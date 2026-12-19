@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
@@ -104,6 +105,92 @@ func TestResponseJSON(t *testing.T) {
 			}
 			if got["k"] != tt.want {
 				t.Errorf("want: Response.JSON() decodes k as %q; got: %q", tt.want, got["k"])
+			}
+		})
+	}
+}
+
+func TestResponseLinks(t *testing.T) {
+	// Probe: `list(httpx.Response(200, headers=[("Link", v) for v in header]).links.items())`,
+	// with httpx 0.23.0.
+	type links = map[string]map[string]string
+	tests := []struct {
+		name      string
+		header    []string
+		wantKeys  []string
+		wantLinks links
+	}{
+		{"no header", nil, nil, links{}},
+		{
+			"one link",
+			[]string{`<https://example.com/wm>; rel="webmention"`},
+			[]string{"webmention"},
+			links{"webmention": {"url": "https://example.com/wm", "rel": "webmention"}},
+		},
+		{
+			"two links, unquoted rel",
+			[]string{`<https://a/1>; rel="me", <https://a/2>; rel=webmention`},
+			[]string{"me", "webmention"},
+			links{"me": {"url": "https://a/1", "rel": "me"}, "webmention": {"url": "https://a/2", "rel": "webmention"}},
+		},
+		{
+			"repeated header",
+			[]string{`<https://a/1>; rel="me"`, `<https://a/2>; rel="webmention"`},
+			[]string{"me", "webmention"},
+			links{"me": {"url": "https://a/1", "rel": "me"}, "webmention": {"url": "https://a/2", "rel": "webmention"}},
+		},
+		{
+			"repeated rel keeps its place and takes the last link",
+			[]string{`<https://a/1>; rel="me", <https://a/2>; rel="other", <https://a/3>; rel="me"`},
+			[]string{"me", "other"},
+			links{"me": {"url": "https://a/3", "rel": "me"}, "other": {"url": "https://a/2", "rel": "other"}},
+		},
+		{
+			"no rel, keyed by URL",
+			[]string{`<https://a/1>; type="text/html"`},
+			[]string{"https://a/1"},
+			links{"https://a/1": {"url": "https://a/1", "type": "text/html"}},
+		},
+		{
+			"a parameter with two equals signs ends the parameters",
+			[]string{`<https://a/1>; rel="a=b"; title=x`},
+			[]string{"https://a/1"},
+			links{"https://a/1": {"url": "https://a/1"}},
+		},
+		{
+			"no space after the comma, no parameters",
+			[]string{`<https://a/1>,<https://a/2>; rel=webmention`},
+			[]string{"https://a/1", "webmention"},
+			links{"https://a/1": {"url": "https://a/1"}, "webmention": {"url": "https://a/2", "rel": "webmention"}},
+		},
+		{
+			"quotes around the header",
+			[]string{` '<https://a/1>; rel=webmention' `},
+			[]string{"webmention"},
+			links{"webmention": {"url": "https://a/1", "rel": "webmention"}},
+		},
+		{
+			"empty URL",
+			[]string{`<>; rel="webmention"`},
+			[]string{"webmention"},
+			links{"webmention": {"url": "", "rel": "webmention"}},
+		},
+		{
+			"empty rel, keyed by URL",
+			[]string{`<https://a/1>; rel=""`},
+			[]string{"https://a/1"},
+			links{"https://a/1": {"url": "https://a/1", "rel": ""}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &httpclient.Response{Header: http.Header{"Link": tt.header}}
+			keys, links := resp.Links()
+			if diff := cmp.Diff(tt.wantKeys, keys); diff != "" {
+				t.Errorf("Response.Links() returned keys diff (-want,+got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.wantLinks, links); diff != "" {
+				t.Errorf("Response.Links() returned links diff (-want,+got):\n%s", diff)
 			}
 		})
 	}
