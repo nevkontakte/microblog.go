@@ -47,7 +47,7 @@ func TestResponseText(t *testing.T) {
 				Body:   []byte(tt.body),
 			}
 			if got := resp.Text(); got != tt.want {
-				t.Errorf("Text() = %q, want %q", got, tt.want)
+				t.Errorf("want: Response.Text() returns %q; got: %q", tt.want, got)
 			}
 		})
 	}
@@ -85,7 +85,7 @@ func TestResponseJSON(t *testing.T) {
 			if tt.enc != nil {
 				var err error
 				if data, err = tt.enc.NewEncoder().Bytes(data); err != nil {
-					t.Fatal(err)
+					t.Fatalf("want: encoding the body of %q returns no error; got: %v", tt.name, err)
 				}
 			}
 			resp := &httpclient.Response{Header: http.Header{"Content-Type": {tt.contentType}}, Body: data}
@@ -93,15 +93,15 @@ func TestResponseJSON(t *testing.T) {
 			err := resp.JSON(&got)
 			if tt.wantErr {
 				if err == nil {
-					t.Fatalf("JSON() gave %q, want an error", got["k"])
+					t.Fatalf("want: Response.JSON() returns an error; got: no error, value %q", got["k"])
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("JSON() failed: %v", err)
+				t.Fatalf("want: Response.JSON() returns no error; got: %v", err)
 			}
 			if got["k"] != tt.want {
-				t.Errorf("JSON() gave %q, want %q", got["k"], tt.want)
+				t.Errorf("want: Response.JSON() decodes k as %q; got: %q", tt.want, got["k"])
 			}
 		})
 	}
@@ -134,15 +134,15 @@ func TestClientError(t *testing.T) {
 
 			httpResp, err := httpclient.NewClient(time.Second, 0, false, false).Get(target)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: Client.Get(%q) returns no error; got: %v", target, err)
 			}
 			resp, err := httpclient.NewResponse(httpResp)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: httpclient.NewResponse() returns no error; got: %v", err)
 			}
 			got := (&httpclient.ClientError{Response: resp}).Error()
 			if want := fmt.Sprintf(tt.want, target); got != want {
-				t.Errorf("Error() = %q, want %q", got, want)
+				t.Errorf("want: ClientError.Error() returns %q; got: %q", want, got)
 			}
 		})
 	}
@@ -165,7 +165,7 @@ func TestIsHTTPError(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := httpclient.IsHTTPError(tt.err); got != tt.want {
-				t.Errorf("IsHTTPError(%v) = %v, want %v", tt.err, got, tt.want)
+				t.Errorf("want: httpclient.IsHTTPError(%v) returns %v; got: %v", tt.err, tt.want, got)
 			}
 		})
 	}
@@ -200,17 +200,17 @@ func TestRedirects(t *testing.T) {
 			resp, err := httpclient.NewClient(time.Second, 0, tt.followRedirects, false).Get(srv.URL)
 			if tt.wantStatus == 0 {
 				if !httpclient.IsHTTPError(err) {
-					t.Fatalf("Get gave %v, want an HTTP error", err)
+					t.Fatalf("want: Client.Get() returns an HTTP error; got: %v", err)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: Client.Get() returns no error; got: %v", err)
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != tt.wantStatus || resp.Header.Get("Location") != tt.wantLocation {
-				t.Errorf("Get gave %d with the location %q, want %d with %q",
-					resp.StatusCode, resp.Header.Get("Location"), tt.wantStatus, tt.wantLocation)
+				t.Errorf("want: Client.Get() returns status %d with the location %q; got: %d with %q",
+					tt.wantStatus, tt.wantLocation, resp.StatusCode, resp.Header.Get("Location"))
 			}
 		})
 	}
@@ -245,24 +245,24 @@ func TestRedirectHeaders(t *testing.T) {
 
 			req, err := http.NewRequest("GET", srv.URL+"/0", nil)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: http.NewRequest() returns no error; got: %v", err)
 			}
 			for k, v := range tt.header {
 				req.Header[k] = v
 			}
 			resp, err := httpclient.NewClient(time.Second, 0, true, false).Do(req)
 			if err != nil {
-				t.Fatal(err)
+				t.Fatalf("want: Client.Do() returns no error; got: %v", err)
 			}
 			resp.Body.Close()
 
 			if len(got) != 3 {
-				t.Fatalf("the server saw %d requests, want 3", len(got))
+				t.Fatalf("want: Client.Do() follows 2 redirects, so the server sees 3 requests; got: %d", len(got))
 			}
 			for _, g := range got {
 				if g.accept != tt.wantAccept || g.referer != tt.wantReferer {
-					t.Errorf("%s: Accept %q and Referer %q, want %q and %q",
-						g.path, g.accept, g.referer, tt.wantAccept, tt.wantReferer)
+					t.Errorf("want: Client.Do() sends the request to %s with Accept %q and Referer %q; got: %q and %q",
+						g.path, tt.wantAccept, tt.wantReferer, g.accept, g.referer)
 				}
 			}
 		})
@@ -285,16 +285,16 @@ func TestBodyReadTimeout(t *testing.T) {
 
 	resp, err := httpclient.NewClient(200*time.Millisecond, 0, false, false).Get(srv.URL)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("want: Client.Get() returns no error; got: %v", err)
 	}
 	_, err = httpclient.NewResponse(resp)
 
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
-		t.Fatalf("NewResponse gave %v, want an error with Timeout() true", err)
+		t.Fatalf("want: httpclient.NewResponse() returns an error with Timeout() true; got: %v", err)
 	}
 	if !httpclient.IsHTTPError(err) {
-		t.Errorf("IsHTTPError(%v) = false, want true", err)
+		t.Errorf("want: httpclient.IsHTTPError(%v) returns true; got: false", err)
 	}
 }
 
@@ -311,7 +311,7 @@ func TestWriteTimeout(t *testing.T) {
 	// write blocks. httpx stops it with its write timeout.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("want: net.Listen() returns no error; got: %v", err)
 	}
 	defer ln.Close()
 	accepted := make(chan net.Conn, 1)
@@ -333,6 +333,6 @@ func TestWriteTimeout(t *testing.T) {
 
 	var netErr net.Error
 	if !errors.As(err, &netErr) || !netErr.Timeout() {
-		t.Fatalf("Post gave %v, want an error with Timeout() true", err)
+		t.Fatalf("want: Client.Post() returns an error with Timeout() true; got: %v", err)
 	}
 }

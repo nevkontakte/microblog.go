@@ -164,7 +164,7 @@ func TestMarkdown(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
 			if got := markdown.Markdown(tt.in); got != tt.want {
-				t.Errorf("Markdown(%q) = %q, want %q", tt.in, got, tt.want)
+				t.Errorf("want: markdown.Markdown(%q) returns %q; got: %q", tt.in, tt.want, got)
 			}
 		})
 	}

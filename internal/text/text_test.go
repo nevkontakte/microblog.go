@@ -29,7 +29,7 @@ func TestPyLower(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := text.PyLower(tt.in); got != tt.want {
-				t.Errorf("PyLower(%q) = %q, want %q", tt.in, got, tt.want)
+				t.Errorf("want: text.PyLower(%q) returns %q; got: %q", tt.in, tt.want, got)
 			}
 		})
 	}
@@ -59,7 +59,7 @@ func TestSlugify(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := text.Slugify(tt.in); got != tt.want {
-				t.Errorf("Slugify(%q) = %q, want %q", tt.in, got, tt.want)
+				t.Errorf("want: text.Slugify(%q) returns %q; got: %q", tt.in, tt.want, got)
 			}
 		})
 	}
