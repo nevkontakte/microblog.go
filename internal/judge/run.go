@@ -78,8 +78,10 @@ func Run(ctx context.Context, opts Options, scenarios []Scenario) []Result {
 	var progress sync.Mutex
 	var wg sync.WaitGroup
 	for n, sc := range scenarios {
+		// Take the slot before the goroutine starts, so that the scenarios
+		// start in their order.
+		slots <- struct{}{}
 		wg.Go(func() {
-			slots <- struct{}{}
 			defer func() { <-slots }()
 			results[n] = play(ctx, opts, filepath.Join(work, sc.Name), sc)
 			if opts.Progress != nil {
