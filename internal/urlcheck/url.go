@@ -5,7 +5,6 @@ package urlcheck
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -41,13 +40,14 @@ func MakeAbs(rawURL, parent string) (string, error) {
 	return base.ResolveReference(ref).String(), nil
 }
 
-func MustMakeAbs(rawURL, parent string) (string, error) {
+// MakeAbsNonEmpty is MakeAbs, but it also returns an error when the result is empty.
+func MakeAbsNonEmpty(rawURL, parent string) (string, error) {
 	absURL, err := MakeAbs(rawURL, parent)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("make a non-empty absolute URL: %w", err)
 	}
 	if absURL == "" {
-		return "", errors.New("missing URL")
+		return "", fmt.Errorf("missing URL: %q against %s gives an empty URL", rawURL, parent)
 	}
 	return absURL, nil
 }
@@ -58,6 +58,7 @@ type InvalidURLError struct {
 	Reason string
 }
 
+// Error gives the URL and the reason.
 func (e *InvalidURLError) Error() string {
 	return `"` + e.URL + `" is invalid: ` + e.Reason
 }
@@ -69,6 +70,8 @@ type addrKey struct {
 
 // The caches that @functools.lru_cache makes for _getaddrinfo and check_url, with the same
 // sizes.
+//
+// TODO(port): after parity, give the caches to the caller instead of keeping them global.
 var (
 	addrCache = lru.New[addrKey, netip.Addr](256)
 	urlCache  = lru.New[string, struct{}](512)
@@ -122,8 +125,10 @@ func containsAddr(prefixes []netip.Prefix, addr netip.Addr) bool {
 	return false
 }
 
-// getaddrinfo gives the address of hostname. It caches the result.
-func getaddrinfo(ctx context.Context, hostname string, port int) (netip.Addr, error) {
+// lookupAddr gives the first address of hostname, or hostname itself when it is an IP
+// address. port is only part of the cache key, as in _getaddrinfo: it does not change the
+// lookup. It caches the result.
+func lookupAddr(ctx context.Context, hostname string, port int) (netip.Addr, error) {
 	key := addrKey{hostname, port}
 	if cached, ok := addrCache.Get(key); ok {
 		return cached, nil
@@ -133,9 +138,10 @@ func getaddrinfo(ctx context.Context, hostname string, port int) (netip.Addr, er
 	if err != nil {
 		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, hostname)
 		if err != nil {
-			return netip.Addr{}, err
+			return netip.Addr{}, fmt.Errorf("resolve %s: %w", hostname, err)
 		}
-		// Python takes the first result of socket.getaddrinfo.
+		// Python takes the first result of socket.getaddrinfo. The resolver gives only IPs of 4
+		// or 16 bytes, so AddrFromSlice cannot fail.
 		addr, _ = netip.AddrFromSlice(addrs[0].IP)
 		addr = addr.Unmap().WithZone(addrs[0].Zone)
 		slog.DebugContext(ctx, fmt.Sprintf("DNS lookup: %s -> %s", hostname, addr))
@@ -145,9 +151,11 @@ func getaddrinfo(ctx context.Context, hostname string, port int) (netip.Addr, er
 	return addr, nil
 }
 
-// CheckURL implements basic SSRF protection. It returns an InvalidURLError when it refuses
-// rawURL, and another error when the port is out of range or the DNS lookup fails. It
-// caches the URLs that it accepts.
+// CheckURL is basic SSRF protection. It returns an InvalidURLError when rawURL does not
+// parse, its scheme is not http or https, or its host is missing, localhost, blocked
+// (IsHostnameBlocked), an onion service or a private address. When config.Debug is set, it
+// accepts every http or https URL. It returns another error when the port is out of range
+// or the DNS lookup fails. It caches the URLs that it accepts.
 func CheckURL(ctx context.Context, rawURL string) error {
 	if _, ok := urlCache.Get(rawURL); ok {
 		return nil
@@ -198,7 +206,7 @@ func CheckURL(ctx context.Context, rawURL string) error {
 			port = 80
 		}
 	}
-	addr, err := getaddrinfo(ctx, hostname, port)
+	addr, err := lookupAddr(ctx, hostname, port)
 	if err != nil {
 		return fmt.Errorf("check URL %q: %w", rawURL, err)
 	}
@@ -212,7 +220,7 @@ func CheckURL(ctx context.Context, rawURL string) error {
 }
 
 // IsHostnameBlocked tells whether hostname, or a domain that contains it, is in
-// config.BlockedServers.
+// config.BlockedServers. hostname must be in lower case, as urlparse gives it.
 func IsHostnameBlocked(hostname string) bool {
 	for {
 		if _, ok := config.BlockedServers[hostname]; ok {
@@ -226,4 +234,4 @@ func IsHostnameBlocked(hostname string) bool {
 	}
 }
 
-// PORT STATUS: confidence=medium todos=0
+// PORT STATUS: confidence=medium todos=1
