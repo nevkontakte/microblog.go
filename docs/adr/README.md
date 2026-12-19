@@ -51,3 +51,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0043](0043-highlight-code-with-the-styles-and-lexers-of-chroma.md) | Highlight code with the styles and lexers of chroma | Accepted |
 | [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) | Access SQLite through database/sql, with a transaction from the first write | Accepted |
 | [0045](0045-name-the-lexer-of-a-code-block-with-chroma-aliases.md) | Name the lexer of a code block with chroma's aliases | Accepted |
+| [0046](0046-skip-the-judge-for-documents-and-migration-records.md) | Skip the judge for documents and migration records | Accepted |

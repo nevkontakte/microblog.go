@@ -1,6 +1,7 @@
 package judge
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,17 @@ type Result struct {
 	Name     string
 	Passed   bool
 	Log      []string
-	Duration time.Duration
+	Duration time.Duration // the whole scenario
+	Phases   Phases
+}
+
+// Phases are the durations of the parts of a scenario. A part that didn't run
+// has the duration 0.
+type Phases struct {
+	Setup  time.Duration // start the pair, and wait until it is ready
+	Run    time.Duration // the body of the scenario
+	Settle time.Duration // wait until the instances finish their work
+	Finish time.Duration // stop the pair, and compare the wire
 }
 
 // Options configure a run.
@@ -33,6 +44,9 @@ type Options struct {
 	// default is 1. Each scenario has its own pair, proxy and directory, so
 	// scenarios don't share state.
 	Parallel int
+	// Progress, if not nil, gets the result of each scenario when the
+	// scenario ends. Two calls never run at the same time.
+	Progress func(Result)
 }
 
 // Run plays each scenario on a new pair. A scenario passes if its body passes
@@ -61,12 +75,20 @@ func Run(ctx context.Context, opts Options, scenarios []Scenario) []Result {
 	}
 	results := make([]Result, len(scenarios))
 	slots := make(chan struct{}, max(opts.Parallel, 1))
+	var progress sync.Mutex
 	var wg sync.WaitGroup
 	for n, sc := range scenarios {
+		// Take the slot before the goroutine starts, so that the scenarios
+		// start in their order.
+		slots <- struct{}{}
 		wg.Go(func() {
-			slots <- struct{}{}
 			defer func() { <-slots }()
 			results[n] = play(ctx, opts, filepath.Join(work, sc.Name), sc)
+			if opts.Progress != nil {
+				progress.Lock()
+				defer progress.Unlock()
+				opts.Progress(results[n])
+			}
 		})
 	}
 	wg.Wait()
@@ -76,15 +98,28 @@ func Run(ctx context.Context, opts Options, scenarios []Scenario) []Result {
 // play runs one scenario on a new pair in dir, and gives the result.
 func play(ctx context.Context, opts Options, dir string, sc Scenario) Result {
 	start := time.Now()
-	t, err := setUp(ctx, opts.A, opts.B, dir, sc)
-	if err != nil {
-		return Result{Name: sc.Name, Log: []string{"SETUP: " + err.Error()}}
+	var phases Phases
+	// phase sets *d to the time since the end of the previous phase.
+	last := start
+	phase := func(d *time.Duration) {
+		now := time.Now()
+		*d, last = now.Sub(last), now
 	}
-	passed := t.run(sc.Run) && t.run(func(t *T) { t.settle(sc.IncomingErrors) })
+	t, err := setUp(ctx, opts.A, opts.B, dir, sc)
+	phase(&phases.Setup)
+	if err != nil {
+		return Result{Name: sc.Name, Log: []string{"SETUP: " + err.Error()}, Duration: time.Since(start), Phases: phases}
+	}
+	passed := t.run(sc.Run)
+	phase(&phases.Run)
+	if passed {
+		passed = t.run(func(t *T) { t.settle(sc.IncomingErrors) })
+		phase(&phases.Settle)
+	}
 	var ea, eb error
 	var stopping sync.WaitGroup
-	stopping.Go(func() { ea = t.A.Stop() })
-	stopping.Go(func() { eb = t.B.Stop() })
+	stopping.Go(func() { ea = t.A.Kill() })
+	stopping.Go(func() { eb = t.B.Kill() })
 	stopping.Wait()
 	if err := errors.Join(ea, eb, t.Proxy.Close()); err != nil {
 		t.Errorf("stopping the pair: %v", err)
@@ -112,7 +147,8 @@ func play(ctx context.Context, opts Options, dir string, sc Scenario) Result {
 			passed = false
 		}
 	}
-	return Result{Name: sc.Name, Passed: passed, Log: t.Log(), Duration: time.Since(start)}
+	phase(&phases.Finish)
+	return Result{Name: sc.Name, Passed: passed, Log: t.Log(), Duration: time.Since(start), Phases: phases}
 }
 
 // checkWire compares a scenario's wire with the golden recording. With
@@ -176,7 +212,7 @@ func setUp(ctx context.Context, implA, implB Impl, dir string, sc Scenario) (_ *
 		if err != nil {
 			for _, i := range []Instance{t.A, t.B} {
 				if i != nil {
-					err = errors.Join(err, i.Stop())
+					err = errors.Join(err, i.Kill())
 				}
 			}
 			err = errors.Join(err, proxy.Close())
@@ -272,21 +308,45 @@ func writeLines(path string, lines []string) error {
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
-// Summary makes a text of results for the terminal.
+// Line makes the line of one result for the terminal: its status, its name,
+// and the durations of the scenario and of its phases.
+func Line(r Result) string {
+	status := "PASS"
+	if !r.Passed {
+		status = "FAIL"
+	}
+	p := r.Phases
+	return fmt.Sprintf("%s %s (%.1fs: setup %.1fs, run %.1fs, settle %.1fs, finish %.1fs)",
+		status, r.Name, r.Duration.Seconds(),
+		p.Setup.Seconds(), p.Run.Seconds(), p.Settle.Seconds(), p.Finish.Seconds())
+}
+
+// slowest is the number of the slowest scenarios that Summary names.
+const slowest = 10
+
+// Summary makes a text of results for the terminal: the failed scenarios with
+// their logs, the slowest scenarios, and the counts. It also reports whether
+// all scenarios passed.
 func Summary(results []Result) (string, bool) {
 	var b strings.Builder
-	ok := true
+	failed := 0
 	for _, r := range results {
-		status := "PASS"
-		if !r.Passed {
-			status, ok = "FAIL", false
+		if r.Passed {
+			continue
 		}
-		fmt.Fprintf(&b, "%s %s (%.1fs)\n", status, r.Name, r.Duration.Seconds())
-		if !r.Passed {
-			for _, l := range r.Log {
-				fmt.Fprintf(&b, "    %s\n", l)
-			}
+		failed++
+		fmt.Fprintln(&b, Line(r))
+		for _, l := range r.Log {
+			fmt.Fprintf(&b, "    %s\n", l)
 		}
 	}
-	return b.String(), ok
+	bySpeed := slices.SortedFunc(slices.Values(results), func(x, y Result) int {
+		return cmp.Compare(y.Duration, x.Duration)
+	})
+	fmt.Fprintln(&b, "The slowest scenarios:")
+	for _, r := range bySpeed[:min(slowest, len(bySpeed))] {
+		fmt.Fprintf(&b, "    %s\n", Line(r))
+	}
+	fmt.Fprintf(&b, "%d passed, %d failed\n", len(results)-failed, failed)
+	return b.String(), failed == 0
 }

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/judge"
 )
@@ -54,22 +55,32 @@ func main() {
 	if *patch != "" {
 		patches = append(patches, *patch)
 	}
+	start := time.Now()
 	py, err := judge.PreparePython(*reference, filepath.Join(*work, "python-app"), *venv, patches...)
 	if err != nil {
 		fatalf("preparing the Python original: %v", err)
 	}
+	fmt.Printf("Prepared the Python original in %.1fs\n", time.Since(start).Seconds())
 	var scenarios []judge.Scenario
 	for _, s := range judge.All() {
 		if filter.MatchString(s.Name) {
 			scenarios = append(scenarios, s)
 		}
 	}
+	fmt.Printf("Playing %d scenarios, %d at a time\n", len(scenarios), *parallel)
+	start = time.Now()
+	done := 0
 	results := judge.Run(ctx, judge.Options{
 		A: py, B: py, Work: filepath.Join(*work, "py-py"),
 		Golden: *golden, UpdateGolden: *update, Parallel: *parallel,
+		Progress: func(r judge.Result) {
+			done++
+			fmt.Printf("[%d/%d, %s] %s\n", done, len(scenarios), time.Since(start).Round(time.Second), judge.Line(r))
+		},
 	}, scenarios)
 	summary, ok := judge.Summary(results)
 	fmt.Print(summary)
+	fmt.Printf("Played %d scenarios in %s\n", len(results), time.Since(start).Round(time.Second))
 	if !ok {
 		os.Exit(1)
 	}

@@ -28,7 +28,12 @@ type Instance interface {
 	Name() string    // the instance's name, which is also the local actor's username
 	DataDir() string // the instance's data/ directory
 	Addr() string    // the address of the web server, where the proxy sends requests
+	// Stop stops the instance as its owner would: it lets the processes
+	// end their work. Use it before the judge starts the instance again.
 	Stop() error
+	// Kill stops the instance at once. Use it at the end of a scenario,
+	// when the judge doesn't start the instance again.
+	Kill() error
 	// Command runs the implementation's command-line tool on the instance's
 	// data, with stdin as input, and returns its combined output. The
 	// arguments are the original's arguments: `inv` task names and flags.
@@ -197,21 +202,24 @@ func startProcess(dir, logPath string, env []string, files []*os.File, name stri
 	return p, nil
 }
 
-// stop sends SIGTERM to the process group, then SIGKILL after a grace
-// period, and waits for the process to exit. If the process exited before
-// stop, stop returns an error, because instances must run until the judge
-// stops them. After stop, the exit status of the process doesn't matter.
-func (p *process) stop() error {
+// stop sends SIGTERM to the process group, then SIGKILL after grace, and
+// waits for the process to exit. With no grace, stop sends only SIGKILL. If
+// the process exited before stop, stop returns an error, because instances
+// must run until the judge stops them. After stop, the exit status of the
+// process doesn't matter.
+func (p *process) stop(grace time.Duration) error {
 	select {
 	case <-p.done:
 		return errors.Join(fmt.Errorf("%s exited by itself: %v", p.cmd, p.exitErr), p.logErr)
 	default:
 	}
 	pgid := -p.cmd.Process.Pid
-	if err := signalGroup(pgid, syscall.SIGTERM); err != nil {
-		return err
+	if grace > 0 {
+		if err := signalGroup(pgid, syscall.SIGTERM); err != nil {
+			return err
+		}
 	}
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	for deadline := time.Now().Add(grace); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		err := syscall.Kill(pgid, 0)
 		if errors.Is(err, syscall.ESRCH) {
 			break // no process of the group is left

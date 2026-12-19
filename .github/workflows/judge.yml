@@ -11,8 +11,71 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the run of its previous push.
+concurrency:
+  group: judge-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Finds if a pull request changes files that the code or the judge use
+  # (docs/adr/0046-skip-the-judge-for-documents-and-migration-records.md).
+  # Documents and migration records don't need the judge. A skipped judge job
+  # counts as passed for the required status check.
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0 # the history, to find where the previous push left the base
+
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result() { echo "code=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          [ "$EVENT" = pull_request ] || result true
+
+          # HEAD merges the pull request into its base: HEAD^1 is the base and
+          # HEAD^2 is the pushed commit. By default, the judge runs if the pull
+          # request changes code compared with its base.
+          git diff --name-only HEAD^1 HEAD > changed.txt
+
+          # On a new push, the result of the previous push stays valid if the
+          # judge passed there (or was skipped, so an earlier push passed), and
+          # if no code changed since then: neither in the push nor in the base.
+          if [ "$ACTION" = synchronize ]; then
+            previous=$(gh api "repos/$REPO/commits/$BEFORE/check-runs?check_name=judge" \
+              --jq '.check_runs[0].conclusion // "none"' || echo none)
+            echo "The judge on the previous push $BEFORE: $previous"
+            if { [ "$previous" = success ] || [ "$previous" = skipped ]; } &&
+              git fetch -q origin "$BEFORE"; then
+              {
+                git diff --name-only "$BEFORE" HEAD^2
+                git diff --name-only "$(git merge-base "$BEFORE" HEAD^1)" HEAD^1
+              } > changed.txt
+            fi
+          fi
+
+          echo "Changed files:"
+          cat changed.txt
+          if grep -qvE '\.md$|^(docs|migration|\.claude)/|^(migration-kit|LICENSE|\.prettierrc\.json)$' changed.txt; then
+            result true
+          fi
+          result false
+
   judge:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -23,6 +86,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # The cache is saved only when its key is new. The workflow is in the
+          # key, so that a change of the build commands, such as -race, saves
+          # their build results.
+          cache-dependency-path: |
+            go.sum
+            .github/workflows/judge.yml
 
       - uses: actions/setup-python@v5
         id: python
@@ -30,17 +99,21 @@ jobs:
           python-version: "3.11"
 
       - uses: actions/cache@v4
+        id: venv
         with:
           path: ~/.cache/pypoetry/virtualenvs
           key: poetry-${{ steps.python.outputs.python-version }}-${{ hashFiles('reference/microblog.pub/poetry.lock') }}
 
       - name: Install the original's dependencies
+        if: steps.venv.outputs.cache-hit != 'true'
         working-directory: reference/microblog.pub
         run: |
           pipx install poetry==2.4.3
           poetry env use "${{ steps.python.outputs.python-path }}"
           poetry install --no-root
-          echo "MICROBLOGPUB_VENV=$(poetry env info -p)" >> "$GITHUB_ENV"
+
+      - name: Find the original's virtualenv
+        run: echo "MICROBLOGPUB_VENV=$(echo ~/.cache/pypoetry/virtualenvs/microblogpub-*-py3.11)" >> "$GITHUB_ENV"
 
       - run: go vet ./...
 
@@ -48,9 +121,11 @@ jobs:
       - run: go test -race ./internal/...
 
       # Shared runners are slower than a laptop. The timeout is only the maximum
-      # time for a run that can't continue.
+      # time for a run that can't continue. A scenario spends most of its time
+      # while the workers of the original sleep, so two scenarios for each CPU
+      # keep the CPUs busy: on 4 CPUs, the judge takes about 17% less time.
       - name: Run the judge
-        run: go run ./cmd/judge -timeout 5m
+        run: go run ./cmd/judge -timeout 5m -parallel $((2 * $(nproc)))
 
       - name: Keep the recordings and logs of a failed run
         if: failure()

@@ -136,7 +136,8 @@ func (t *T) run(f func(*T)) bool {
 	return !t.Failed()
 }
 
-// All returns all scenarios, in a fixed order.
+// All returns all scenarios, the slowest first. The scenario files group
+// them by topic.
 func All() []Scenario {
 	var all []Scenario
 	for _, group := range [][]Scenario{
@@ -158,5 +159,6 @@ func All() []Scenario {
 	} {
 		all = append(all, group...)
 	}
+	sortSlowestFirst(all)
 	return all
 }

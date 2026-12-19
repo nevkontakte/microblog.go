@@ -66,7 +66,7 @@ func RecordMastodon(ctx context.Context, opts RecordOptions) (err error) {
 	defer func() {
 		err = errors.Join(err, writeJSON(filepath.Join(dir, "exchanges.json"), proxy.Exchanges()))
 		if t.A != nil {
-			err = errors.Join(err, t.A.Stop())
+			err = errors.Join(err, t.A.Kill())
 		}
 		if r.mastodon != nil {
 			err = errors.Join(err, r.mastodon.Stop())
