@@ -8,6 +8,8 @@ Accepted
 
 Amended by [0054](0054-stop-the-server-on-sighup.md)
 
+Amended by [0055](0055-restart-a-worker-whose-loop-fails.md)
+
 ## Context
 
 The original runs three processes under supervisord (`misc/supervisord.conf`):

@@ -24,7 +24,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0016](0016-define-the-port-scope-and-layout.md) | Define the port's scope and package layout | Accepted |
 | [0017](0017-access-sqlite-through-database-sql.md) | Access SQLite through database/sql | Superseded by [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) |
 | [0018](0018-serve-http-with-the-standard-library.md) | Serve HTTP with the standard library | Accepted |
-| [0019](0019-run-the-server-and-the-workers-in-one-process.md) | Run the server and the workers in one process | Accepted, amended by [0054](0054-stop-the-server-on-sighup.md) |
+| [0019](0019-run-the-server-and-the-workers-in-one-process.md) | Run the server and the workers in one process | Accepted, amended by [0054](0054-stop-the-server-on-sighup.md) and [0055](0055-restart-a-worker-whose-loop-fails.md) |
 | [0020](0020-adopt-the-go-dependency-set.md) | Adopt the Go dependency set | Accepted |
 | [0021](0021-render-markdown-with-goldmark.md) | Render Markdown with goldmark | Superseded by [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) |
 | [0022](0022-allow-lossy-image-re-encodes-to-differ.md) | Allow lossy image re-encodes to differ | Accepted |
@@ -60,3 +60,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0052](0052-return-a-typed-webfinger-document.md) | Return a typed WebFinger document | Accepted |
 | [0053](0053-amend-an-accepted-record-in-part.md) | Amend an accepted record in part | Accepted |
 | [0054](0054-stop-the-server-on-sighup.md) | Stop the server on SIGHUP | Accepted |
+| [0055](0055-restart-a-worker-whose-loop-fails.md) | Restart a worker whose loop fails | Accepted |
