@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/charmap"
 	"golang.org/x/text/encoding/unicode"
@@ -104,6 +105,110 @@ func TestResponseJSON(t *testing.T) {
 			}
 			if got["k"] != tt.want {
 				t.Errorf("want: Response.JSON() decodes k as %q; got: %q", tt.want, got["k"])
+			}
+		})
+	}
+}
+
+func TestResponseLinks(t *testing.T) {
+	// Probe: `list(httpx.Response(200, headers=[("Link", v) for v in header]).links.items())`,
+	// with httpx 0.23.0.
+	type params = map[string]string
+	tests := []struct {
+		name   string
+		header []string
+		want   []httpclient.Link
+	}{
+		{"no header", nil, nil},
+		{
+			"one link",
+			[]string{`<https://example.com/wm>; rel="webmention"`},
+			[]httpclient.Link{{Key: "webmention", URL: "https://example.com/wm", Params: params{"rel": "webmention"}}},
+		},
+		{
+			"two links, unquoted rel",
+			[]string{`<https://a/1>; rel="me", <https://a/2>; rel=webmention`},
+			[]httpclient.Link{
+				{Key: "me", URL: "https://a/1", Params: params{"rel": "me"}},
+				{Key: "webmention", URL: "https://a/2", Params: params{"rel": "webmention"}},
+			},
+		},
+		{
+			"repeated header",
+			[]string{`<https://a/1>; rel="me"`, `<https://a/2>; rel="webmention"`},
+			[]httpclient.Link{
+				{Key: "me", URL: "https://a/1", Params: params{"rel": "me"}},
+				{Key: "webmention", URL: "https://a/2", Params: params{"rel": "webmention"}},
+			},
+		},
+		{
+			"empty repeated header adds a link with an empty key",
+			[]string{"", `<https://a/2>; rel=webmention`},
+			[]httpclient.Link{
+				{Key: "", URL: "", Params: params{}},
+				{Key: "webmention", URL: "https://a/2", Params: params{"rel": "webmention"}},
+			},
+		},
+		{
+			"repeated rel keeps its place and takes the last link",
+			[]string{`<https://a/1>; rel="me", <https://a/2>; rel="other", <https://a/3>; rel="me"`},
+			[]httpclient.Link{
+				{Key: "me", URL: "https://a/3", Params: params{"rel": "me"}},
+				{Key: "other", URL: "https://a/2", Params: params{"rel": "other"}},
+			},
+		},
+		{
+			"no rel, keyed by URL",
+			[]string{`<https://a/1>; type="text/html"`},
+			[]httpclient.Link{{Key: "https://a/1", URL: "https://a/1", Params: params{"type": "text/html"}}},
+		},
+		{
+			"url parameter replaces the target",
+			[]string{`<https://a/1>; url=https://b; rel=me`},
+			[]httpclient.Link{{Key: "me", URL: "https://b", Params: params{"url": "https://b", "rel": "me"}}},
+		},
+		{
+			"a parameter with two equals signs ends the parameters",
+			[]string{`<https://a/1>; rel="a=b"; title=x`},
+			[]httpclient.Link{{Key: "https://a/1", URL: "https://a/1", Params: params{}}},
+		},
+		{
+			"comma and angle bracket in a quoted value split the link",
+			[]string{`<https://a/1>; title="x, <y>"`},
+			[]httpclient.Link{
+				{Key: "https://a/1", URL: "https://a/1", Params: params{"title": "x"}},
+				{Key: "y", URL: "y", Params: params{}},
+			},
+		},
+		{
+			"no space after the comma, no parameters",
+			[]string{`<https://a/1>,<https://a/2>; rel=webmention`},
+			[]httpclient.Link{
+				{Key: "https://a/1", URL: "https://a/1", Params: params{}},
+				{Key: "webmention", URL: "https://a/2", Params: params{"rel": "webmention"}},
+			},
+		},
+		{
+			"quotes around the header",
+			[]string{` '<https://a/1>; rel=webmention' `},
+			[]httpclient.Link{{Key: "webmention", URL: "https://a/1", Params: params{"rel": "webmention"}}},
+		},
+		{
+			"empty URL",
+			[]string{`<>; rel="webmention"`},
+			[]httpclient.Link{{Key: "webmention", URL: "", Params: params{"rel": "webmention"}}},
+		},
+		{
+			"empty rel, keyed by URL",
+			[]string{`<https://a/1>; rel=""`},
+			[]httpclient.Link{{Key: "https://a/1", URL: "https://a/1", Params: params{"rel": ""}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resp := &httpclient.Response{Header: http.Header{"Link": tt.header}}
+			if diff := cmp.Diff(tt.want, resp.Links()); diff != "" {
+				t.Errorf("Response.Links() returned diff (-want,+got):\n%s", diff)
 			}
 		})
 	}

@@ -8,6 +8,7 @@ package httpclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -368,6 +370,61 @@ func (r *Response) RaiseForStatus() error {
 	return nil
 }
 
+// linkSeparator splits the Link header between links, as parse_header_links does.
+var linkSeparator = regexp.MustCompile(`, *<`)
+
+// Link is one link of the Link header, as httpx's parse_header_links gives it.
+type Link struct {
+	// Key is the key of the link in the dict of `Response.links`: its rel, or its URL when
+	// the rel is missing or empty.
+	Key string
+	// URL is the target of the link, without the angle brackets. A parameter named "url"
+	// replaces it, as in httpx.
+	URL string
+	// Params maps the name of each parameter, such as "rel", to its value without quotes.
+	Params map[string]string
+}
+
+// Links is `Response.links`. It parses the Link header into links, in the order of the
+// Python dict: a repeated key keeps the place of its first link and takes its last link.
+// It returns nil when the response has no Link header.
+func (r *Response) Links() []Link {
+	// httpx parses the repeated headers joined with ", ", as RFC 9110 lets a recipient do.
+	// Parsing each header alone differs on bad input: an empty header adds a link with an
+	// empty key here.
+	//
+	// TODO(port): after parity, parse the header as RFC 8288 says, one header at a time.
+	// httpx also splits a link at ", <" in a quoted value.
+	header := strings.Trim(strings.Join(r.Header.Values("Link"), ", "), ` '"`)
+	if header == "" {
+		return nil
+	}
+	var links []Link
+	index := map[string]int{}
+	for _, val := range linkSeparator.Split(header, -1) {
+		target, params, _ := strings.Cut(val, ";")
+		link := Link{URL: strings.Trim(target, `<> '"`), Params: map[string]string{}}
+		for _, param := range strings.Split(params, ";") {
+			kv := strings.Split(param, "=")
+			if len(kv) != 2 {
+				break
+			}
+			link.Params[strings.Trim(kv[0], ` '"`)] = strings.Trim(kv[1], ` '"`)
+		}
+		if u, ok := link.Params["url"]; ok {
+			link.URL = u
+		}
+		link.Key = cmp.Or(link.Params["rel"], link.URL)
+		if i, ok := index[link.Key]; ok {
+			links[i] = link
+			continue
+		}
+		index[link.Key] = len(links)
+		links = append(links, link)
+	}
+	return links
+}
+
 // decode gives the text of data in enc, with U+FFFD for the bytes that enc cannot decode.
 func decode(enc encoding.Encoding, data []byte) string {
 	text, err := enc.NewDecoder().Bytes(data)
@@ -463,4 +520,4 @@ func IsHTTPError(err error) bool {
 	return errors.As(err, &clientErr) || errors.As(err, &urlErr)
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=3
