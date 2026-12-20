@@ -6,7 +6,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 
 | # | Decision | Status |
 |---|---|---|
-| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted, amended by [0053](0053-amend-an-accepted-record-in-part.md) |
 | [0002](0002-follow-the-migration-kit-process.md) | Follow the migration kit process | Accepted |
 | [0003](0003-keep-wire-and-disk-compatibility.md) | Keep wire and on-disk compatibility with microblog.pub | Accepted |
 | [0004](0004-drop-python-customization-hooks.md) | Drop Python customization hooks | Accepted |
@@ -41,7 +41,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0033](0033-put-the-server-error-in-its-own-package.md) | Put the server error in its own package | Accepted |
 | [0034](0034-use-the-standard-library-for-remote-input.md) | Use the standard library for remote input | Accepted |
 | [0035](0035-tolerate-another-encoding-of-json.md) | Tolerate another encoding of JSON | Accepted |
-| [0036](0036-translate-in-batches-of-packages.md) | Translate in batches of packages | Accepted |
+| [0036](0036-translate-in-batches-of-packages.md) | Translate in batches of packages | Accepted, amended by [0047](0047-write-unit-tests-for-each-package-in-its-batch.md) |
 | [0037](0037-test-library-ports-against-probes-of-the-original.md) | Test library ports against probes of the original | Accepted |
 | [0038](0038-tolerate-the-differences-of-the-batch-1-ports.md) | Tolerate the differences of the batch-1 ports | Accepted |
 | [0039](0039-tolerate-the-differences-of-the-batch-2-ports.md) | Tolerate the differences of the batch-2 ports | Accepted |
@@ -52,6 +52,10 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) | Access SQLite through database/sql, with a transaction from the first write | Accepted |
 | [0045](0045-name-the-lexer-of-a-code-block-with-chroma-aliases.md) | Name the lexer of a code block with chroma's aliases | Accepted |
 | [0046](0046-skip-the-judge-for-documents-and-migration-records.md) | Skip the judge for documents and migration records | Accepted |
+| [0047](0047-write-unit-tests-for-each-package-in-its-batch.md) | Write unit tests for each package in its batch | Accepted |
 | [0048](0048-resolve-a-relative-url-as-rfc-3986-says.md) | Resolve a relative URL as RFC 3986 says | Accepted |
 | [0049](0049-clean-up-each-batch-after-the-translation.md) | Clean up each batch after the translation | Accepted |
 | [0050](0050-keep-the-go-style-guide-in-style-md.md) | Keep the Go style guide in STYLE.md | Accepted |
+| [0051](0051-fix-the-defects-of-the-webfinger-lookup.md) | Fix the defects of the WebFinger lookup | Accepted |
+| [0052](0052-return-a-typed-webfinger-document.md) | Return a typed WebFinger document | Accepted |
+| [0053](0053-amend-an-accepted-record-in-part.md) | Amend an accepted record in part | Accepted |

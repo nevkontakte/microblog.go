@@ -365,8 +365,12 @@ against the original's Python gives this table.
   ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)). This is an error
   that our server sends to its client. The handler wrapper writes it (see "HTTP"). Headers
   go in its field `Header http.Header`.
-- **`resp.raise_for_status()`** → `return &httpclient.ClientError{Response: resp}` for a
-  status that is not 2xx. This is an error status that our client got from another server.
+- **`resp.raise_for_status()`** → `resp.RaiseForStatus()`, which returns an
+  `*httpclient.ClientError` for a status that is not 2xx. This is an error status that our
+  client got from another server.
+  - When the same function catches the error and tests its status, test
+    `resp.IsSuccess()` and `resp.StatusCode` instead. Do not make an error only to unwrap
+    it.
   - `except httpx.HTTPStatusError` matches it with `errors.As`.
   - When no translated `except` catches a `ClientError`, the recover layer gives a 500.
     The port never sends the remote status.
@@ -647,10 +651,13 @@ value (`?ap_id=`) is a value. A repeated key gives its last value, as Starlette'
 request's `context.Context`. A `slog.Handler` in `internal/web` adds the ID to each log
 line. Without an ID in the context, it adds `no_req_id` (see "Logging").
 
-**The client.** httpx calls become calls on a client from `internal/httpclient`. Make or
-reuse the client where the original makes or reuses its `httpx.AsyncClient`. Keep the
-timeouts, the redirect policy, the headers (the User-Agent comes from `config`), and the
-HTTP/2 use.
+**The client.** httpx calls become calls on an `*httpclient.Client`. Make or reuse the
+client where the original makes or reuses its `httpx.AsyncClient`. `Client.Do` gives an
+`*httpclient.Response` with the whole body, as an httpx call that does not stream.
+`client.get(url, params=params, headers={"User-Agent": config.USER_AGENT})` becomes
+`Client.Get(ctx, url, params)`. `Client.Do` sets the User-Agent from `config` on each
+request, as each request of the original does. Keep the timeouts, the redirect policy, the
+other headers, and the HTTP/2 use.
 
 - httpx applies its timeout to each phase. `http.Client.Timeout` limits the whole
   exchange, so it would stop the streamed body of the media proxy. Never set
@@ -745,6 +752,11 @@ with the class `chroma` on the `pre`
 site `BUG(port):` with one line that describes the defect. Also name the judge scenario
 that shows it, if one exists. The judge expects the defect. The port corrects the defect
 after parity, in a separate change (`migration-kit/prompts/06-post-parity.md`).
+
+The owner can decide, case by case, to fix a defect before parity when no test depends on
+it. An ADR records each such fix, for example
+[0051](../docs/adr/0051-fix-the-defects-of-the-webfinger-lookup.md). An agent never
+makes this decision. It applies the BUG rule and names the defect in its report.
 
 **The error-kind rule.** A Python function can fail in two ways. Go keeps them apart:
 
@@ -928,6 +940,8 @@ UNKNOWN rule, and continue.
   - Agents do not run `go test`. CI runs it. The reviewers read the tests as code.
   - A Python test file of the original still becomes its own `*_test.go` file (§4,
     "Tests").
+- **Test servers.** A test of a package that fetches a remote document gets the document
+  from `internal/testserver`. Do not write another local server for one package.
 
 ## 7. Deviation log
 

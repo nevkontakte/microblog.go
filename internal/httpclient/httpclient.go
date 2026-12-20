@@ -1,8 +1,9 @@
 // Translated from httpx 0.23.0 (no file of app/). See ADR 0028.
 
 // Package httpclient ports the behavior of httpx that the port keeps (rulebook §2, "HTTP",
-// "The client"). The callers set the User-Agent and the other headers. Like httpx, the
-// client adds `Accept: */*` to a request that has no Accept header.
+// "The client"). Client.Do sets the User-Agent of the server, as each request of the
+// original does. A caller of Client.Do sets the other headers. Like httpx, the client adds
+// `Accept: */*` to a request that has no Accept header.
 package httpclient
 
 import (
@@ -17,6 +18,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -26,6 +28,8 @@ import (
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/encoding/unicode/utf32"
+
+	"github.com/nevkontakte/microblog.go/internal/config"
 )
 
 // maxRedirects is httpx's DEFAULT_MAX_REDIRECTS.
@@ -34,6 +38,12 @@ const maxRedirects = 20
 // retriesBackoffFactor is httpcore's RETRIES_BACKOFF_FACTOR.
 const retriesBackoffFactor = 500 * time.Millisecond
 
+// Client is the port of httpx.AsyncClient. Its Do reads the whole response, as httpx does
+// for a request that is not streamed.
+type Client struct {
+	client *http.Client
+}
+
 // NewClient makes the port of httpx.AsyncClient(timeout=httpx.Timeout(timeout),
 // transport=httpx.AsyncHTTPTransport(retries=retries), follow_redirects=followRedirects).
 // The default of httpx is a timeout of 5 s, no retries and no redirects. httpx reads the
@@ -41,7 +51,10 @@ const retriesBackoffFactor = 500 * time.Millisecond
 // such a client, and false for the media proxy, which passes a transport.
 // httpx also reads ALL_PROXY, and ProxyFromEnvironment does not. No test of the port sets
 // it (ADR 0038).
-func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *http.Client {
+//
+// TODO(port): take an options struct after parity, so that a call names each value in place
+// of two booleans in a row.
+func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *Client {
 	dialer := &net.Dialer{Timeout: timeout}
 	// httpx uses HTTP/1.1 only. A custom DialContext and no ForceAttemptHTTP2 give the same.
 	// The default Accept-Encoding and its decoding stay (ADR 0027).
@@ -59,10 +72,11 @@ func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvP
 	if useEnvProxy {
 		transport.Proxy = http.ProxyFromEnvironment
 	}
-	// An httpx client keeps the cookies of its responses, redirects included.
+	// An httpx client keeps the cookies of its responses, redirects included. cookiejar.New
+	// fails only for bad options, and it gets none.
 	jar, _ := cookiejar.New(nil)
 	// Never set http.Client.Timeout: it limits the whole exchange, including the body.
-	return &http.Client{
+	return &Client{client: &http.Client{
 		Transport: &readTimeoutTransport{base: transport, timeout: timeout},
 		Jar:       jar,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -79,7 +93,49 @@ func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvP
 			}
 			return nil
 		},
+	}}
+}
+
+// Do sends req with the User-Agent of the server, and reads the whole body of the
+// response. It replaces a User-Agent that req has. An error while it reads the body is a
+// transport error (*url.Error), because httpx's ReadTimeout and ReadError are
+// httpx.HTTPError. Do does not check the status: see Response.IsSuccess.
+func (c *Client) Do(req *http.Request) (*Response, error) {
+	// Each request of the original sends config.USER_AGENT, also the media proxy, which
+	// replaces the User-Agent of its client.
+	req.Header.Set("User-Agent", config.UserAgent)
+	httpResp, err := c.client.Do(req)
+	if err != nil {
+		// http.Client.Do returns a *url.Error that names the method and the URL.
+		return nil, err
 	}
+	return newResponse(httpResp)
+}
+
+// Get is `client.get(rawURL, params=params, headers={"User-Agent": config.USER_AGENT})`.
+// It sends a GET request. Each parameter of params
+// replaces the parameter of rawURL with the same name, as in httpx. A nil params keeps the
+// query of rawURL as it is. Get does not check the status: see Response.IsSuccess. It
+// returns an error when rawURL does not parse, and the errors of Do.
+func (c *Client) Get(ctx context.Context, rawURL string, params url.Values) (*Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("make the GET request for %s: %w", rawURL, err)
+	}
+	if len(params) > 0 {
+		query := req.URL.Query()
+		for key, values := range params {
+			query[key] = values
+		}
+		req.URL.RawQuery = query.Encode()
+	}
+	return c.Do(req)
+}
+
+// CloseIdleConnections closes the connections that no request uses. The original closes
+// its client at the end of `async with`.
+func (c *Client) CloseIdleConnections() {
+	c.client.CloseIdleConnections()
 }
 
 // writeTimeoutConn ports httpx's write timeout: each write of the request must end within
@@ -91,7 +147,7 @@ type writeTimeoutConn struct {
 
 func (c *writeTimeoutConn) Write(p []byte) (int, error) {
 	if err := c.Conn.SetWriteDeadline(time.Now().Add(c.timeout)); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("set the write deadline: %w", err)
 	}
 	return c.Conn.Write(p)
 }
@@ -99,7 +155,7 @@ func (c *writeTimeoutConn) Write(p []byte) (int, error) {
 // dialWithRetries ports httpcore's retry loop: it tries a failed connection again
 // `retries` times. The delays are 0, 0.5 s, 1 s, 2 s, and so on.
 func dialWithRetries(ctx context.Context, dialer *net.Dialer, retries int, network, addr string) (net.Conn, error) {
-	delay := time.Duration(0)
+	var delay time.Duration
 	for left := retries; ; left-- {
 		conn, err := dialer.DialContext(ctx, network, addr)
 		if err == nil {
@@ -129,7 +185,8 @@ func (timeoutError) Error() string   { return "read timeout" }
 func (timeoutError) Timeout() bool   { return true }
 func (timeoutError) Temporary() bool { return true }
 
-// readTimeoutTransport wraps the body of each response in a readTimeoutBody.
+// readTimeoutTransport wraps the body of each response in a readTimeoutBody. It also adds
+// Accept: */* to a request that has no Accept header, as httpx does.
 type readTimeoutTransport struct {
 	base    http.RoundTripper
 	timeout time.Duration
@@ -183,11 +240,10 @@ func (b *readTimeoutBody) Read(p []byte) (int, error) {
 	if err == nil {
 		return n, nil
 	}
+	b.cancel()
 	if errors.Is(err, io.EOF) {
-		b.cancel()
 		return n, err
 	}
-	b.cancel()
 	if b.timedOut.Load() {
 		err = timeoutError{}
 	} else if b.req.Context().Err() != nil {
@@ -203,9 +259,10 @@ func (b *readTimeoutBody) Close() error {
 	return b.body.Close()
 }
 
-// Response is the port of the parts of httpx.Response that the callers use. NewResponse
-// reads the body once, so the message of an error can use it after the HTTP body is closed.
+// Response is the port of the parts of httpx.Response that the callers use. Client.Do reads
+// the body once, so the message of an error can use it after the HTTP body is closed.
 type Response struct {
+	// URL is the URL of the last request, after the redirects.
 	URL        string
 	StatusCode int
 	// Reason is the reason phrase of the status line.
@@ -215,15 +272,17 @@ type Response struct {
 	Body []byte
 }
 
-// NewResponse reads the whole body of resp, then closes it.
-func NewResponse(resp *http.Response) (*Response, error) {
+// newResponse reads the whole body of resp, then closes it.
+func newResponse(resp *http.Response) (*Response, error) {
+	// The body is read to its end, so an error of Close changes nothing.
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
+		// A failed read of the body is already a *url.Error or the context error
+		// (readTimeoutBody.Read), so the error goes back as it is.
 		return nil, err
 	}
-	reason := strings.TrimPrefix(resp.Status, fmt.Sprintf("%d", resp.StatusCode))
-	reason = strings.TrimSpace(reason)
+	reason := strings.TrimSpace(strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode)))
 	if reason == "" {
 		reason = http.StatusText(resp.StatusCode)
 	}
@@ -276,22 +335,44 @@ func (r *Response) JSON(v any) error {
 			// httpx decodes strictly here, so a bad byte is an error.
 			body, err := strictDecode(enc, r.Body)
 			if err != nil {
-				return err
+				return fmt.Errorf("decode the JSON body of %s: %w", r.URL, err)
 			}
 			if skipBOM {
 				body = bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
 			}
-			return json.Unmarshal(body, v)
+			if err := json.Unmarshal(body, v); err != nil {
+				return fmt.Errorf("parse the JSON body of %s: %w", r.URL, err)
+			}
+			return nil
 		}
 	}
-	return json.Unmarshal([]byte(r.Text()), v)
+	if err := json.Unmarshal([]byte(r.Text()), v); err != nil {
+		return fmt.Errorf("parse the JSON text of %s: %w", r.URL, err)
+	}
+	return nil
+}
+
+// IsSuccess is `Response.is_success`: true when the status is 2xx.
+func (r *Response) IsSuccess() bool {
+	return r.StatusCode >= 200 && r.StatusCode <= 299
+}
+
+// RaiseForStatus is `Response.raise_for_status`. It returns a ClientError when the status is
+// not 2xx.
+//
+// TODO(port): rename to ErrorForStatus after parity. Go does not raise.
+func (r *Response) RaiseForStatus() error {
+	if !r.IsSuccess() {
+		return &ClientError{Response: r}
+	}
+	return nil
 }
 
 // decode gives the text of data in enc, with U+FFFD for the bytes that enc cannot decode.
 func decode(enc encoding.Encoding, data []byte) string {
 	text, err := enc.NewDecoder().Bytes(data)
 	if err != nil {
-		return strings.ToValidUTF8(string(data), "�")
+		return strings.ToValidUTF8(string(data), "\uFFFD")
 	}
 	return string(text)
 }
@@ -309,7 +390,7 @@ func strictDecode(enc encoding.Encoding, data []byte) ([]byte, error) {
 // guessJSONUTF is `guess_json_utf` of httpx/_utils.py. JSON starts with two ASCII
 // characters, so the BOM, and the count and the place of the null bytes, give the
 // encoding. It gives nil when it detects none. skipBOM is true for "utf-8-sig", where the
-// decoder drops the BOM.
+// decoder drops the BOM. data must have at least 4 bytes.
 func guessJSONUTF(data []byte) (enc encoding.Encoding, skipBOM bool) {
 	sample := data[:4]
 	switch {
@@ -348,6 +429,8 @@ type ClientError struct {
 	Response *Response
 }
 
+// Error gives the message of httpx's HTTPStatusError: the kind of status, the status, the
+// URL, the redirect location if any, and a link to a description of the status.
 func (e *ClientError) Error() string {
 	resp := e.Response
 	errorType := "Invalid status code"
@@ -372,11 +455,12 @@ func (e *ClientError) Error() string {
 }
 
 // IsHTTPError is `except httpx.HTTPError`. It is true for a ClientError and for a
-// transport error.
+// transport error. It is also true when the context of the request is done, because
+// net/http wraps the context error in a *url.Error. Test ctx.Err() first to tell them apart.
 func IsHTTPError(err error) bool {
 	var clientErr *ClientError
 	var urlErr *url.Error
 	return errors.As(err, &clientErr) || errors.As(err, &urlErr)
 }
 
-// PORT STATUS: confidence=medium todos=0
+// PORT STATUS: confidence=medium todos=2

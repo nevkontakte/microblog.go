@@ -27,6 +27,10 @@ function.
 Python `logger.exception(...)` followed by `raise` becomes a `return` with context, and no
 log line.
 
+**1.5. Do not make an error only to unwrap it.** When a caller branches on a value, such
+as the status of a response, give it the value, and let it test the value. Make an error
+where the code returns or reports a failure.
+
 ## 2. Names and placement
 
 **2.1. Names are descriptive, unambiguous and short.** A reader understands what a
@@ -137,6 +141,10 @@ condition, not for a duration.
 
 **7.8. Leave nothing behind.** Use `t.TempDir()` and `t.Cleanup`. Two tests never share a
 directory.
+
+**7.9. Check the error apart from the result.** Test `err` first, with its own message.
+Call `t.Fatalf` when the result cannot be used. Then compare the result, a struct or a
+slice with `cmp.Diff` (rule 7.2).
 
 ## 8. Documents
 
