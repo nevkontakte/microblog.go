@@ -146,6 +146,10 @@ directory.
 Call `t.Fatalf` when the result cannot be used. Then compare the result, a struct or a
 slice with `cmp.Diff` (rule 7.2).
 
+**7.10. Subtests share no state.** Make each fixture that has state, such as a test
+server, in the subtest that uses it, or reset its state at the start of the subtest.
+Shared state makes a result depend on the order of the subtests.
+
 ## 8. Documents
 
 **8.1. Write prose in ASD-STE100:** reports, ADRs, the rulebook and PR descriptions. Do
