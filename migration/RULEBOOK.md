@@ -767,7 +767,9 @@ after parity, in a separate change (`migration-kit/prompts/06-post-parity.md`).
 The owner can decide, case by case, to fix a defect before parity when no test depends on
 it. An ADR records each such fix, for example
 [0051](../docs/adr/0051-fix-the-defects-of-the-webfinger-lookup.md). An agent never
-makes this decision. It applies the BUG rule and names the defect in its report.
+makes this decision. It applies the BUG rule, names the defect in its report, and asks the
+owner in a review comment on the line of the defect in the PR. This is not a general rule:
+the owner decides each defect.
 
 **The error-kind rule.** A Python function can fail in two ways. Go keeps them apart:
 
