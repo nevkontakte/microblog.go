@@ -362,6 +362,8 @@ func (s *Session) Close() error {
 	if s.conn == nil {
 		return nil
 	}
+	// The rollback must run also after a cancel, so it does not use a context that the
+	// caller can cancel (rulebook, "Each wait ends on a cancel").
 	s.Rollback(context.Background())
 	if s.conn == nil {
 		return nil // Rollback discarded it.

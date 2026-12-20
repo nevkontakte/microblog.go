@@ -429,6 +429,17 @@ retries a panic with backoff, as the original retries any error
 - The loops of the workers (`app/utils/workers.py`) become goroutines that the server
   starts ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)). Keep
   the sleeps of the original (0.5 s after a message, 2 s when idle) and its order of work.
+- **Each wait ends on a cancel**
+  ([0056](../docs/adr/0056-end-each-wait-of-a-worker-on-a-cancel.md)). When the server
+  stops, it cancels the context of the workers, and each worker must stop. So a function
+  that takes `ctx` gives it to each call that can wait: the methods of
+  `database.Session`, `httpclient` requests made with `http.NewRequestWithContext`, and
+  `exec.CommandContext` for a subprocess. A sleep or a wait on a channel is a `select` on
+  `ctx.Done()`. Such a function does not call `time.Sleep`, `context.Background()`,
+  `context.TODO()` or `context.WithoutCancel`. The one exception is a cleanup that must
+  run after a cancel, for example the rollback in `Session.Close`. It has a comment that
+  says why. No time limit applies: the worker must stop, but it can finish the current
+  call first.
 - FastAPI's `BackgroundTasks` has one use: it closes the HTTP client of the media proxy
   after the response. It becomes a `defer`.
 
