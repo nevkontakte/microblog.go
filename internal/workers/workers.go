@@ -61,14 +61,29 @@ func mainLoop[T any](ctx context.Context, w Worker[T], session *database.Session
 	return ctx.Err()
 }
 
+// task is a task of RunForever, by the name that the original logs.
+type task string
+
+const (
+	untilStopped task = "[until_stopped]"
+	mainLoopTask task = "[main_loop]"
+)
+
+// loopEnd is what the goroutine of RunForever sends when the loop ends.
+type loopEnd struct {
+	loopErr  error // The error of mainLoop. It is never nil.
+	closeErr error // The error of the close of the session, or nil.
+}
+
 // RunForever runs the worker w until ctx is done, or until the loop of the worker fails.
 // It calls Startup, then polls the queue in a goroutine. The worker has one session for all
-// its life.
+// its life. The goroutine closes the session when the loop ends.
 //
-// RunForever returns the error of Startup, or the error of the close of the session. Like
-// the original, it logs an error of the loop and does not return it. When the loop does
-// not stop within 15 s after the cancel, RunForever returns nil and does not close the
-// session.
+// RunForever returns the error of Startup, or the error of the close of the session. It
+// logs the error that ended the loop, also the cancellation, and does not return it, like
+// the original. When the loop does not stop within 15 s after the cancel, RunForever
+// returns nil. The session then stays open until the loop ends, and the goroutine does
+// not report the error of the close.
 func RunForever[T any](ctx context.Context, w Worker[T]) error {
 	session := database.NewSession()
 	loopCtx, cancel := context.WithCancel(ctx)
@@ -79,17 +94,22 @@ func RunForever[T any](ctx context.Context, w Worker[T]) error {
 	}
 	// A channel and not errgroup: the wait at the end has a timeout of 15 s, and
 	// errgroup.Wait has none.
-	loopResult := make(chan error, 1)
-	go func() { loopResult <- mainLoop(loopCtx, w, session) }()
+	// The goroutine closes the session after the loop, so that only one goroutine uses
+	// the session. The buffer lets the goroutine end when RunForever no longer waits.
+	loopResult := make(chan loopEnd, 1)
+	go func() {
+		loopErr := mainLoop(loopCtx, w, session)
+		loopResult <- loopEnd{loopErr: loopErr, closeErr: session.Close()}
+	}()
 
-	var loopErr error
+	var end loopEnd
 	loopEnded := false
-	done, pending := "[until_stopped]", "[main_loop]"
+	done, pending := untilStopped, mainLoopTask
 	select {
 	case <-ctx.Done():
-	case loopErr = <-loopResult:
+	case end = <-loopResult:
 		loopEnded = true
-		done, pending = "[main_loop]", "[until_stopped]"
+		done, pending = mainLoopTask, untilStopped
 	}
 	slog.InfoContext(ctx, fmt.Sprintf("Waiting for tasks to finish done=%v/pending=%v", done, pending))
 	// The original counts every task of the process. Only the pending task of the pair is
@@ -97,28 +117,30 @@ func RunForever[T any](ctx context.Context, w Worker[T]) error {
 	slog.InfoContext(ctx, "Cancelling 1 tasks")
 	cancel()
 
-	// TODO(port): the original closes the session before it waits for the cancelled tasks.
-	// A *database.Session is not safe for concurrent use, so the port waits first, and
-	// closes the session only when the loop has ended. When the loop does not end within 15 s,
-	// the port never closes the session (a leak), where the original always does.
+	// The original closes the session before it waits for the cancelled tasks. A
+	// *database.Session is not safe for concurrent use, so the goroutine closes it after the
+	// loop ends.
 	if !loopEnded {
 		select {
-		case loopErr = <-loopResult:
+		case end = <-loopResult:
 		case <-time.After(15 * time.Second):
 			slog.InfoContext(ctx, "Tasks failed to cancel")
 			slog.InfoContext(ctx, "stopping loop")
 			return nil
 		}
 	}
-	if loopErr != nil && !errors.Is(loopErr, context.Canceled) {
-		slog.ErrorContext(ctx, "main loop failed", "err", loopErr)
+	// The error tells why the loop ended. A cancellation is the normal stop.
+	if errors.Is(end.loopErr, context.Canceled) {
+		slog.InfoContext(ctx, "main loop ended", "err", end.loopErr)
+	} else {
+		slog.ErrorContext(ctx, "main loop failed", "err", end.loopErr)
 	}
 
 	slog.InfoContext(ctx, "stopping loop")
-	if err := session.Close(); err != nil {
-		return fmt.Errorf("close the session of the worker: %w", err)
+	if end.closeErr != nil {
+		return fmt.Errorf("close the session of the worker: %w", end.closeErr)
 	}
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
