@@ -6,6 +6,8 @@ Date: 2026-11-18
 
 Accepted
 
+Amended by [0053](0053-amend-an-accepted-record-in-part.md)
+
 ## Context
 
 This repository is a full rewrite of microblog.pub in Go, done in many steps and many
