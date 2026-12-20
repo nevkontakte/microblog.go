@@ -3,65 +3,15 @@ package webfinger_test
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
+	"github.com/nevkontakte/microblog.go/internal/testserver"
 	"github.com/nevkontakte/microblog.go/internal/webfinger"
 )
-
-// response is the answer of the test server for one path.
-type response struct {
-	status int
-	body   string
-}
-
-// server is a plain HTTP server that answers each path with its entry in responses, and
-// with 404 for any other path. It records the path and the query of each request.
-type server struct {
-	host string
-
-	mu       sync.Mutex
-	requests []string
-}
-
-func newServer(t *testing.T, responses map[string]response) *server {
-	t.Helper()
-	// urlcheck.CheckURL refuses the loopback address of the server, except in debug mode.
-	config.Debug = true
-	t.Cleanup(func() { config.Debug = false })
-
-	s := &server{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		s.requests = append(s.requests, r.URL.RequestURI())
-		s.mu.Unlock()
-		resp, ok := responses[r.URL.Path]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(resp.status)
-		w.Write([]byte(strings.ReplaceAll(resp.body, "HOST", s.host)))
-	}))
-	t.Cleanup(srv.Close)
-	s.host = strings.TrimPrefix(srv.URL, "http://")
-	return s
-}
-
-// seen gives the requests that the server got. The https requests fail at the TLS
-// handshake, so the server never sees them.
-func (s *server) seen() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.requests...)
-}
 
 const aliceDocument = `{
 	"subject": "acct:alice@HOST",
@@ -85,18 +35,18 @@ func TestGetActorURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newServer(t, map[string]response{"/.well-known/webfinger": {200, aliceDocument}})
-			resource := strings.ReplaceAll(tt.resource, "HOST", srv.host)
+			srv := testserver.New(t, map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: aliceDocument}})
+			resource := strings.ReplaceAll(tt.resource, "HOST", srv.Host)
 
 			got, err := webfinger.GetActorURL(context.Background(), resource)
 			if err != nil {
 				t.Fatalf("want: GetActorURL(%q) returns no error; got: %v", resource, err)
 			}
-			if want := "http://" + srv.host + "/users/alice"; got != want {
+			if want := "http://" + srv.Host + "/users/alice"; got != want {
 				t.Errorf("want: GetActorURL(%q) returns %q; got: %q", resource, want, got)
 			}
-			wantRequests := []string{"/.well-known/webfinger?resource=acct%3Aalice%40" + strings.ReplaceAll(srv.host, ":", "%3A")}
-			if diff := cmp.Diff(wantRequests, srv.seen()); diff != "" {
+			wantRequests := []string{"/.well-known/webfinger?resource=acct%3Aalice%40" + strings.ReplaceAll(srv.Host, ":", "%3A")}
+			if diff := cmp.Diff(wantRequests, srv.Requests()); diff != "" {
 				t.Errorf("GetActorURL(%q) sent requests with diff (-want,+got):\n%s", resource, diff)
 			}
 		})
@@ -104,14 +54,14 @@ func TestGetActorURL(t *testing.T) {
 }
 
 func TestGetRemoteFollowTemplate(t *testing.T) {
-	srv := newServer(t, map[string]response{"/.well-known/webfinger": {200, aliceDocument}})
-	resource := "@alice@" + srv.host
+	srv := testserver.New(t, map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: aliceDocument}})
+	resource := "@alice@" + srv.Host
 
 	got, err := webfinger.GetRemoteFollowTemplate(context.Background(), resource)
 	if err != nil {
 		t.Fatalf("want: GetRemoteFollowTemplate(%q) returns no error; got: %v", resource, err)
 	}
-	if want := "http://" + srv.host + "/authorize?uri={uri}"; got != want {
+	if want := "http://" + srv.Host + "/authorize?uri={uri}"; got != want {
 		t.Errorf("want: GetRemoteFollowTemplate(%q) returns %q; got: %q", resource, want, got)
 	}
 }
@@ -119,21 +69,21 @@ func TestGetRemoteFollowTemplate(t *testing.T) {
 func TestGetActorURLWithoutResult(t *testing.T) {
 	tests := []struct {
 		name      string
-		responses map[string]response
+		responses map[string]testserver.Response
 	}{
 		{"no WebFinger and no host-meta", nil},
-		{"410 Gone", map[string]response{"/.well-known/webfinger": {410, ""}}},
-		{"403 Forbidden", map[string]response{"/.well-known/webfinger": {403, ""}}},
-		{"document without links", map[string]response{"/.well-known/webfinger": {200, `{"subject": "acct:alice@HOST"}`}}},
-		{"null document", map[string]response{"/.well-known/webfinger": {200, `null`}}},
-		{"no self link", map[string]response{"/.well-known/webfinger": {200, `{"links": [{"rel": "self", "type": "text/html", "href": "http://HOST/@alice"}]}`}}},
-		{"host-meta without an lrdd link", map[string]response{"/.well-known/host-meta": {200, `<?xml version="1.0"?>
+		{"410 Gone", map[string]testserver.Response{"/.well-known/webfinger": {Status: 410, Body: ""}}},
+		{"403 Forbidden", map[string]testserver.Response{"/.well-known/webfinger": {Status: 403, Body: ""}}},
+		{"document without links", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: `{"subject": "acct:alice@HOST"}`}}},
+		{"null document", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: `null`}}},
+		{"no self link", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: `{"links": [{"rel": "self", "type": "text/html", "href": "http://HOST/@alice"}]}`}}},
+		{"host-meta without an lrdd link", map[string]testserver.Response{"/.well-known/host-meta": {Status: 200, Body: `<?xml version="1.0"?>
 <XRD xmlns="http://docs.oasis-open.org/ns/xri/xrd-1.0"><Link rel="other" template="http://HOST/x?resource={uri}"/></XRD>`}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newServer(t, tt.responses)
-			resource := "@alice@" + srv.host
+			srv := testserver.New(t, tt.responses)
+			resource := "@alice@" + srv.Host
 
 			got, err := webfinger.GetActorURL(context.Background(), resource)
 			if err != nil {
@@ -147,31 +97,31 @@ func TestGetActorURLWithoutResult(t *testing.T) {
 }
 
 func TestWebfingerViaHostMeta(t *testing.T) {
-	srv := newServer(t, map[string]response{
-		"/.well-known/host-meta": {200, `<?xml version="1.0" encoding="UTF-8"?>
+	srv := testserver.New(t, map[string]testserver.Response{
+		"/.well-known/host-meta": {Status: 200, Body: `<?xml version="1.0" encoding="UTF-8"?>
 <XRD xmlns="http://docs.oasis-open.org/ns/xri/xrd-1.0">
   <Link rel="lrdd" template="http://HOST/finger?resource={uri}"/>
 </XRD>`},
-		"/finger": {200, aliceDocument},
+		"/finger": {Status: 200, Body: aliceDocument},
 	})
-	resource := "@alice@" + srv.host
+	resource := "@alice@" + srv.Host
 
 	got, err := webfinger.GetActorURL(context.Background(), resource)
 	if err != nil {
 		t.Fatalf("want: GetActorURL(%q) returns no error; got: %v", resource, err)
 	}
-	if want := "http://" + srv.host + "/users/alice"; got != want {
+	if want := "http://" + srv.Host + "/users/alice"; got != want {
 		t.Errorf("want: GetActorURL(%q) returns %q; got: %q", resource, want, got)
 	}
 	// The resource of the request replaces the "{uri}" placeholder of the template, as httpx
 	// replaces a parameter of the URL that params also has.
-	host := strings.ReplaceAll(srv.host, ":", "%3A")
+	host := strings.ReplaceAll(srv.Host, ":", "%3A")
 	wantRequests := []string{
 		"/.well-known/webfinger?resource=acct%3Aalice%40" + host,
 		"/.well-known/host-meta",
 		"/finger?resource=acct%3Aalice%40" + host,
 	}
-	if diff := cmp.Diff(wantRequests, srv.seen()); diff != "" {
+	if diff := cmp.Diff(wantRequests, srv.Requests()); diff != "" {
 		t.Errorf("GetActorURL(%q) sent requests with diff (-want,+got):\n%s", resource, diff)
 	}
 }
@@ -186,42 +136,42 @@ func TestTemplateFromHostMeta(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newServer(t, map[string]response{"/.well-known/host-meta": {200, tt.declaration + `
+			srv := testserver.New(t, map[string]testserver.Response{"/.well-known/host-meta": {Status: 200, Body: tt.declaration + `
 <XRD xmlns="http://docs.oasis-open.org/ns/xri/xrd-1.0">
   <Link rel="other" template="http://HOST/other?resource={uri}"/>
   <Link rel="lrdd" template="http://HOST/finger?resource={uri}"/>
   <Link rel="lrdd" template="http://HOST/second?resource={uri}"/>
 </XRD>`}})
 
-			got, err := webfinger.TemplateFromHostMeta(context.Background(), srv.host)
+			got, err := webfinger.TemplateFromHostMeta(context.Background(), srv.Host)
 			if err != nil {
-				t.Fatalf("want: TemplateFromHostMeta(%q) returns no error; got: %v", srv.host, err)
+				t.Fatalf("want: TemplateFromHostMeta(%q) returns no error; got: %v", srv.Host, err)
 			}
-			if want := "http://" + srv.host + "/finger?resource={uri}"; got != want {
-				t.Errorf("want: TemplateFromHostMeta(%q) returns %q; got: %q", srv.host, want, got)
+			if want := "http://" + srv.Host + "/finger?resource={uri}"; got != want {
+				t.Errorf("want: TemplateFromHostMeta(%q) returns %q; got: %q", srv.Host, want, got)
 			}
 		})
 	}
 }
 
 func TestWebfingerURLResource(t *testing.T) {
-	srv := newServer(t, map[string]response{"/.well-known/webfinger": {200, aliceDocument}})
-	resource := "http://" + srv.host + "/users/alice"
+	srv := testserver.New(t, map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: aliceDocument}})
+	resource := "http://" + srv.Host + "/users/alice"
 
 	got, err := webfinger.Webfinger(context.Background(), resource)
 	if err != nil {
 		t.Fatalf("want: Webfinger(%q) returns no error; got: %v", resource, err)
 	}
 	want := &webfinger.Resource{Links: webfinger.Links{
-		{Rel: "http://webfinger.net/rel/profile-page", Type: "text/html", Href: "http://" + srv.host + "/@alice"},
-		{Rel: "self", Type: "application/activity+json", Href: "http://" + srv.host + "/users/alice"},
-		{Rel: "http://ostatus.org/schema/1.0/subscribe", Template: "http://" + srv.host + "/authorize?uri={uri}"},
+		{Rel: "http://webfinger.net/rel/profile-page", Type: "text/html", Href: "http://" + srv.Host + "/@alice"},
+		{Rel: "self", Type: "application/activity+json", Href: "http://" + srv.Host + "/users/alice"},
+		{Rel: "http://ostatus.org/schema/1.0/subscribe", Template: "http://" + srv.Host + "/authorize?uri={uri}"},
 	}}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("Webfinger(%q) returned diff (-want,+got):\n%s", resource, diff)
 	}
-	wantRequests := []string{"/.well-known/webfinger?resource=http%3A%2F%2F" + strings.ReplaceAll(srv.host, ":", "%3A") + "%2Fusers%2Falice"}
-	if diff := cmp.Diff(wantRequests, srv.seen()); diff != "" {
+	wantRequests := []string{"/.well-known/webfinger?resource=http%3A%2F%2F" + strings.ReplaceAll(srv.Host, ":", "%3A") + "%2Fusers%2Falice"}
+	if diff := cmp.Diff(wantRequests, srv.Requests()); diff != "" {
 		t.Errorf("Webfinger(%q) sent requests with diff (-want,+got):\n%s", resource, diff)
 	}
 }
@@ -279,21 +229,21 @@ func TestWebfingerErrors(t *testing.T) {
 	tests := []struct {
 		name      string
 		resource  string
-		responses map[string]response
+		responses map[string]testserver.Response
 		// clientErr is true when the error must be an *httpclient.ClientError.
 		clientErr bool
 	}{
 		{"no host in the resource", "alice", nil, false},
-		{"server error", "alice@HOST", map[string]response{"/.well-known/webfinger": {500, ""}}, true},
-		{"document that is not JSON", "alice@HOST", map[string]response{"/.well-known/webfinger": {200, "<html>"}}, false},
-		{"href that is not a string", "alice@HOST", map[string]response{"/.well-known/webfinger": {200, `{"links": [{"rel": "self", "href": 1}]}`}}, false},
-		{"links that is not a list", "alice@HOST", map[string]response{"/.well-known/webfinger": {200, `{"links": "none"}`}}, false},
-		{"host-meta that is not XML", "alice@HOST", map[string]response{"/.well-known/host-meta": {200, "{}"}}, false},
+		{"server error", "alice@HOST", map[string]testserver.Response{"/.well-known/webfinger": {Status: 500, Body: ""}}, true},
+		{"document that is not JSON", "alice@HOST", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: "<html>"}}, false},
+		{"href that is not a string", "alice@HOST", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: `{"links": [{"rel": "self", "href": 1}]}`}}, false},
+		{"links that is not a list", "alice@HOST", map[string]testserver.Response{"/.well-known/webfinger": {Status: 200, Body: `{"links": "none"}`}}, false},
+		{"host-meta that is not XML", "alice@HOST", map[string]testserver.Response{"/.well-known/host-meta": {Status: 200, Body: "{}"}}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := newServer(t, tt.responses)
-			resource := strings.ReplaceAll(tt.resource, "HOST", srv.host)
+			srv := testserver.New(t, tt.responses)
+			resource := strings.ReplaceAll(tt.resource, "HOST", srv.Host)
 
 			doc, err := webfinger.Webfinger(context.Background(), resource)
 			if err == nil {

@@ -940,6 +940,8 @@ UNKNOWN rule, and continue.
   - Agents do not run `go test`. CI runs it. The reviewers read the tests as code.
   - A Python test file of the original still becomes its own `*_test.go` file (§4,
     "Tests").
+- **Test servers.** A test of a package that fetches a remote document gets the document
+  from `internal/testserver`. Do not write another local server for one package.
 
 ## 7. Deviation log
 
