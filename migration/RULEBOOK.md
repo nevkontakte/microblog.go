@@ -886,11 +886,18 @@ table lists each collision:
 | `app/indieauth.py` `_check_access_token` | `checkAccessToken`   |
 | `app/actor.py` `Actor` (the base class)  | `BaseActor`          |
 | `app/models.py` `Actor` (the model)      | `Actor`              |
+| `app/models.py` `Actor.ap_id` (column)   | `APIDColumn`         |
+| `app/models.py` `Actor.ap_type` (column) | `APTypeColumn`       |
+| `app/models.py` `Actor.handle` (column)  | `HandleColumn`       |
 
 - `_send_follow` is exported because `cmd/microblogpub` calls it. It does not commit.
 - `BaseActor` is an interface. A parameter of type `Actor` or `Actor | None` becomes
   `BaseActor`, with a nil interface for `None`. Never use `*BaseActor`.
 - A parameter of type `models.Actor` becomes `*Actor`.
+- The three columns of the model `Actor` collide with the methods of `BaseActor`. The
+  methods `APID`, `APType` and `Handle` return them. The model embeds `ActorObject` as
+  its `ap_actor` column
+  ([0057](../docs/adr/0057-share-the-base-actor-properties-through-an-embedded-type.md)).
 
 **The home of each shared declaration:**
 
