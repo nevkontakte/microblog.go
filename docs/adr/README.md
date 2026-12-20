@@ -63,3 +63,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0055](0055-restart-a-worker-whose-loop-fails.md) | Restart a worker whose loop fails | Accepted |
 | [0056](0056-end-each-wait-of-a-worker-on-a-cancel.md) | End each wait of a worker on a cancel | Accepted |
 | [0057](0057-share-the-base-actor-properties-through-an-embedded-type.md) | Share the base actor properties through an embedded type | Accepted |
+| [0058](0058-share-the-base-object-properties-through-an-embedded-type.md) | Share the base object properties through an embedded type | Accepted |
