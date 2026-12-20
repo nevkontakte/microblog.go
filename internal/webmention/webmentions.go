@@ -99,8 +99,14 @@ func attr(n *html.Node, key string) (string, bool) {
 // gives "" when the URL has none. It returns a *urlcheck.InvalidURLError when url is
 // refused. It gives "" also when the endpoint is refused.
 //
-// The original says that it passes all the tests at https://webmention.rocks. The port
-// does not check this claim.
+// The port passes 22 of the 23 discovery tests of https://webmention.rocks. It fails test
+// 23: after a redirect, it resolves a relative endpoint against the URL before the
+// redirect, as the original does. The original also fails tests 15 and 22, which the port
+// passes (ADR 0048).
+//
+// TODO(port): after parity, resolve the endpoint against the URL after the redirects, to
+// pass test 23. First consider the security of that URL: CheckURL checks only the URL that
+// the caller gives, not the targets of the redirects.
 func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error) {
 	if err := urlcheck.CheckURL(ctx, url); err != nil {
 		return "", fmt.Errorf("discover webmention endpoint: %w", err)
@@ -241,4 +247,4 @@ func FromMicroformats(items []map[string]any, url string) (*Webmention, error) {
 	return nil, nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=3
