@@ -20,7 +20,8 @@ type entry[K comparable, V any] struct {
 	value V
 }
 
-// New makes a cache of size entries, as @lru_cache(maxsize=size) does.
+// New makes a cache of size entries, as @lru_cache(maxsize=size) does. A size of 0 or less
+// gives a cache that keeps nothing, as maxsize=0 does.
 func New[K comparable, V any](size int) *Cache[K, V] {
 	return &Cache[K, V]{size: size, entries: map[K]*list.Element{}, order: list.New()}
 }
