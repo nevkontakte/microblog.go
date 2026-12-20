@@ -6,6 +6,8 @@ Date: 2026-11-22
 
 Accepted
 
+Amended by [0054](0054-stop-the-server-on-sighup.md)
+
 ## Context
 
 The original runs three processes under supervisord (`misc/supervisord.conf`):

@@ -2,12 +2,9 @@
 
 // Package workers runs a worker that polls a database queue until its context is done.
 //
-// Signal handling (SIGHUP, SIGTERM and SIGINT) is not here. ADR 0019 says that the server
-// handles SIGTERM and SIGINT and stops the workers. The server cancels the context of
+// Signal handling is not here. As in the original, the server stops the workers on
+// SIGHUP, SIGTERM and SIGINT (ADR 0019 and ADR 0054): it cancels the context of
 // RunForever. This replaces the stop event of the original.
-//
-// TODO(port): the original also stops the worker on SIGHUP. ADR 0019 does not name SIGHUP.
-// Does the server cancel the context on SIGHUP too?
 package workers
 
 import (
@@ -124,4 +121,4 @@ func RunForever[T any](ctx context.Context, w Worker[T]) error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=1
