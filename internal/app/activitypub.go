@@ -27,6 +27,12 @@ import (
 
 // RawObject is an ActivityPub object as JSON decodes it: a JSON object whose values are
 // string, float64, bool, nil, []any or map[string]any.
+//
+// TODO(port): after parity, replace the dynamic access to RawObject with types: a type for
+// each kind of object (an actor, an activity and so on, as BaseActor does for the actors),
+// a type for a collection, and a type that holds an object or a reference to a remote
+// object. ParseCollection, GetID and GetObject then need no type assertions. See
+// migration/post-parity/activitypub-types.md.
 type RawObject map[string]any
 
 // Truthy returns the truth value that Python gives to o[key]. A missing key, nil, false,
@@ -141,6 +147,7 @@ func (e *ObjectUnavailableError) Unwrap() error {
 // FetchErrorTypeEnum is the kind of a failed fetch.
 type FetchErrorTypeEnum string
 
+// The kinds of a failed fetch.
 const (
 	FetchErrorTypeTimeout       FetchErrorTypeEnum = "TIMEOUT"
 	FetchErrorTypeNotFound      FetchErrorTypeEnum = "NOT_FOUND"
@@ -152,6 +159,7 @@ const (
 // of the original, which the database stores. Value gives the value of the member.
 type VisibilityEnum string
 
+// The audiences of an object.
 const (
 	VisibilityPublic        VisibilityEnum = "PUBLIC"
 	VisibilityUnlisted      VisibilityEnum = "UNLISTED"
@@ -237,8 +245,13 @@ func InitActivityPub() error {
 		"summary":           localActorSummary,
 		"endpoints": RawObject{
 			// For compat with servers expecting a sharedInbox...
+			// ActivityPub makes sharedInbox optional, and the original names no such server.
+			// The field is on the wire, and it is the same URL as inbox.
 			"sharedInbox": config.BaseURL + "/inbox",
 		},
+		// The trailing slash makes url equal to the href of a mention link as a browser
+		// serializes it. Mastodon's web client compares the two strings to link a mention to
+		// the profile (mastodon/mastodon#42335).
 		"url":                       config.ID + "/", // XXX: the path is important for Mastodon compat
 		"manuallyApprovesFollowers": config.Cfg.ManuallyApprovesFollowers,
 		"attachment":                localActorMetadata,
@@ -251,15 +264,8 @@ func InitActivityPub() error {
 	}
 
 	if config.Cfg.IconURL != nil && *config.Cfg.IconURL != "" {
-		// A URL that does not parse, or with an unknown extension, has no media type: nil.
-		var mediaType any
-		if u, err := url.Parse(*config.Cfg.IconURL); err == nil {
-			if t := mime.TypeByExtension(path.Ext(u.Path)); t != "" {
-				mediaType = t
-			}
-		}
 		Me["icon"] = RawObject{
-			"mediaType": mediaType,
+			"mediaType": guessMediaType(*config.Cfg.IconURL),
 			"type":      "Image",
 			"url":       *config.Cfg.IconURL,
 		}
@@ -274,19 +280,30 @@ func InitActivityPub() error {
 	}
 
 	if config.Cfg.ImageURL != nil && *config.Cfg.ImageURL != "" {
-		var mediaType any
-		if u, err := url.Parse(*config.Cfg.ImageURL); err == nil {
-			if t := mime.TypeByExtension(path.Ext(u.Path)); t != "" {
-				mediaType = t
-			}
-		}
 		Me["image"] = RawObject{
-			"mediaType": mediaType,
+			"mediaType": guessMediaType(*config.Cfg.ImageURL),
 			"type":      "Image",
 			"url":       *config.Cfg.ImageURL,
 		}
 	}
 	return nil
+}
+
+// guessMediaType is `mimetypes.guess_type(rawURL)[0]`: the media type that the extension
+// of the path of rawURL gives. It returns nil, the JSON null of the original, when rawURL
+// does not parse or the extension is unknown.
+//
+// TODO(port): after parity, move this to a helper package, for example internal/media.
+func guessMediaType(rawURL string) any {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil
+	}
+	mediaType := mime.TypeByExtension(path.Ext(u.Path))
+	if mediaType == "" {
+		return nil
+	}
+	return mediaType
 }
 
 // NotAnObjectError is the error of a fetch whose response is not an ActivityPub object.
@@ -308,16 +325,15 @@ func (e *NotAnObjectError) Error() string {
 // It returns an *ObjectIsGoneError for status 410, an *ObjectUnavailableError for 401 and
 // 403, an *ObjectNotFoundError for 404 and a *FetchError for any other status that is not
 // 2xx. All four match a *FetchError with errors.As. It returns a *NotAnObjectError when
-// the body is not a JSON object. It returns the error of urlcheck.CheckURL and the
-// transport errors as they are.
+// the body is not a JSON object. These errors are not wrapped.
+//
+// It wraps the other errors, so errors.As finds their type: the *urlcheck.InvalidURLError
+// of urlcheck.CheckURL when it refuses rawURL, and a transport error (*url.Error) when the
+// request fails. A transport error matches httpclient.IsHTTPError.
 func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTTPSig bool) (RawObject, error) {
-	paramsText := "None"
-	if params != nil {
-		paramsText = fmt.Sprint(params)
-	}
-	slog.InfoContext(ctx, fmt.Sprintf("Fetching %s (params=%s)", rawURL, paramsText))
+	slog.InfoContext(ctx, fmt.Sprintf("Fetching %s (params=%v)", rawURL, params))
 	if err := urlcheck.CheckURL(ctx, rawURL); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("check the URL to fetch: %w", err)
 	}
 
 	client := httpclient.NewClient(5*time.Second, 0, true, true)
@@ -326,6 +342,7 @@ func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTT
 	if err != nil {
 		return nil, fmt.Errorf("make the GET request for %s: %w", rawURL, err)
 	}
+	// The signature covers the User-Agent, and Client.Do sets it only after AuthFlow.
 	req.Header.Set("User-Agent", config.UserAgent)
 	req.Header.Set("Accept", config.APContentType)
 	if len(params) > 0 {
@@ -342,16 +359,16 @@ func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTT
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("send the GET request: %w", err)
 	}
 
 	// Special handling for deleted object
 	switch resp.StatusCode {
-	case 410:
+	case http.StatusGone:
 		return nil, &ObjectIsGoneError{&FetchError{URL: rawURL, Resp: resp}}
-	case 401, 403:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, &ObjectUnavailableError{&FetchError{URL: rawURL, Resp: resp}}
-	case 404:
+	case http.StatusNotFound:
 		return nil, &ObjectNotFoundError{&FetchError{URL: rawURL, Resp: resp}}
 	}
 
@@ -361,18 +378,15 @@ func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTT
 
 	var obj RawObject
 	if err := resp.JSON(&obj); err != nil {
-		var syntaxErr *json.SyntaxError
-		var typeErr *json.UnmarshalTypeError
-		if errors.As(err, &syntaxErr) || errors.As(err, &typeErr) {
+		if errors.As(err, new(*json.SyntaxError)) || errors.As(err, new(*json.UnmarshalTypeError)) {
 			return nil, &NotAnObjectError{URL: rawURL, Resp: resp}
 		}
 		// The body has bytes that its encoding does not allow. Python raises
 		// UnicodeDecodeError here, which is not a JSONDecodeError.
 		return nil, fmt.Errorf("decode the body of %s: %w", rawURL, err)
 	}
-	// TODO(port): valid JSON that is not an object (a list, a string, a number, null) is
-	// returned unchanged by the original, and fails later at the callers. RawObject cannot
-	// hold it, so it fails here, with NotAnObjectError. Is this earlier failure acceptable?
+	// The original returns valid JSON that is not an object, and its callers fail later.
+	// RawObject cannot hold such a value, so Fetch fails here. JSON null gives a nil map.
 	if obj == nil {
 		return nil, &NotAnObjectError{URL: rawURL, Resp: resp}
 	}
@@ -384,24 +398,25 @@ func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTT
 // is empty. limit stops the reading of pages when the items reach it: 0 means no limit.
 // level is the depth of the recursion, 0 for a call from outside.
 //
-// It returns an error when the recursion is too deep, when there is no payload or when it
-// is empty, when the type of the payload is missing or unexpected, and when a value that
-// the original reads as a list or as a string has another type.
+// It returns the errors of Fetch, wrapped, so errors.As finds their type. It returns an
+// error when the recursion is too deep, when there is no payload or when it is empty,
+// when the type of the payload is missing or unexpected, and when a value that the
+// original reads as a list or as a string has another type.
 //
-// TODO(port): an item can be an ID (a string) or an object, as GetID accepts both. So the
-// result is []any, not []RawObject. Is this the type that the callers need?
+// An item is an ID (a string) or an object, so the result is []any.
+//
+// TODO(port): after parity, return a collection type whose items hold an object or a
+// reference to a remote object (see RawObject). The control flow then gets simpler.
 func ParseCollection(ctx context.Context, rawURL string, payload RawObject, level, limit int) ([]any, error) {
 	if level > 3 {
 		return nil, errors.New("recursion limit exceeded")
 	}
 
-	// Go through all the pages
-	var out []any
 	if rawURL != "" {
 		var err error
 		payload, err = Fetch(ctx, rawURL, nil, false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("fetch the collection %s: %w", rawURL, err)
 		}
 	}
 	if len(payload) == 0 {
@@ -411,76 +426,56 @@ func ParseCollection(ctx context.Context, rawURL string, payload RawObject, leve
 	if !payload.Truthy("type") {
 		return nil, fmt.Errorf("Missing type: payload=%v", payload)
 	}
-	apType, _ := payload["type"].(string)
+	// A truthy type of another JSON type, such as a list, is not one of the types below.
+	// The original raises an error for it, at level 0 or in the loop.
+	apType, ok := payload["type"].(string)
+	if !ok {
+		return nil, fmt.Errorf("Unexpected type %v, not a string", payload["type"])
+	}
 
 	if level == 0 && apType != "Collection" && apType != "OrderedCollection" {
 		return nil, fmt.Errorf("Unexpected type %v", payload["type"])
 	}
 
+	// Go through all the pages
+	var out []any
 	if apType == "Collection" || apType == "OrderedCollection" {
-		if value, ok := payload["orderedItems"]; ok {
-			// TODO(port): the original returns a value that is not a list as it is, and
-			// []any cannot hold it, so this returns an error.
-			items, ok := value.([]any)
-			if !ok {
-				return nil, fmt.Errorf("orderedItems of the collection is not a list: %v", value)
+		// A collection gives its own items, from orderedItems or else from items. A page
+		// gives both (pageItems).
+		for _, key := range []string{"orderedItems", "items"} {
+			items, found, err := itemList(payload, key)
+			if err != nil {
+				return nil, fmt.Errorf("read the collection: %w", err)
 			}
-			return items, nil
-		}
-		if value, ok := payload["items"]; ok {
-			// TODO(port): the original returns a value that is not a list as it is, and
-			// []any cannot hold it, so this returns an error.
-			items, ok := value.([]any)
-			if !ok {
-				return nil, fmt.Errorf("items of the collection is not a list: %v", value)
+			if found {
+				return items, nil
 			}
-			return items, nil
 		}
 		if first, ok := payload["first"]; ok {
 			if firstURL, ok := first.(string); ok {
 				items, err := ParseCollection(ctx, firstURL, nil, level+1, limit)
 				if err != nil {
-					return nil, err
+					return nil, fmt.Errorf("parse the first page %s: %w", firstURL, err)
 				}
 				out = append(out, items...)
 			} else {
-				// BUG(port): the original raises a TypeError or an AttributeError when
-				// first is not an object, and a TypeError when its items are not
-				// iterable. It adds the characters of a string and the keys of an
-				// object as items.
-				var firstPage map[string]any
-				switch f := first.(type) {
-				case map[string]any:
-					firstPage = f
-				case RawObject:
-					firstPage = f
-				default:
+				firstPage, ok := asObject(first)
+				if !ok {
 					return nil, fmt.Errorf("first is not a URL or an object: %v", first)
 				}
-				if value, ok := firstPage["orderedItems"]; ok {
-					items, ok := value.([]any)
-					if !ok {
-						return nil, fmt.Errorf("orderedItems of first is not a list: %v", value)
-					}
-					out = append(out, items...)
+				items, err := pageItems(firstPage)
+				if err != nil {
+					return nil, fmt.Errorf("read the first page: %w", err)
 				}
-				if value, ok := firstPage["items"]; ok {
-					items, ok := value.([]any)
-					if !ok {
-						return nil, fmt.Errorf("items of first is not a list: %v", value)
-					}
-					out = append(out, items...)
-				}
-				if RawObject(firstPage).Truthy("next") {
-					// BUG(port): the original passes a next that is not a string to fetch,
-					// which fails later.
+				out = append(out, items...)
+				if firstPage.Truthy("next") {
 					next, ok := firstPage["next"].(string)
 					if !ok {
 						return nil, fmt.Errorf("next of first is not a URL: %v", firstPage["next"])
 					}
 					items, err := ParseCollection(ctx, next, nil, level+1, limit)
 					if err != nil {
-						return nil, err
+						return nil, fmt.Errorf("parse the next page %s of first: %w", next, err)
 					}
 					out = append(out, items...)
 				}
@@ -490,44 +485,75 @@ func ParseCollection(ctx context.Context, rawURL string, payload RawObject, leve
 	}
 
 	for len(payload) > 0 {
+		// BUG(port): the loop tests apType, the type of the first page, and not the type of
+		// the page that it fetched last. So it reads a next page of another type as a page.
 		if apType != "CollectionPage" && apType != "OrderedCollectionPage" {
 			return nil, fmt.Errorf("unexpected activity type %v", payload["type"])
 		}
-		if value, ok := payload["orderedItems"]; ok {
-			// BUG(port): the original raises a TypeError when the value is not
-			// iterable. It adds the characters of a string and the keys of an object
-			// as items.
-			items, ok := value.([]any)
-			if !ok {
-				return nil, fmt.Errorf("orderedItems of the page is not a list: %v", value)
-			}
-			out = append(out, items...)
+		items, err := pageItems(payload)
+		if err != nil {
+			return nil, fmt.Errorf("read the page: %w", err)
 		}
-		if value, ok := payload["items"]; ok {
-			items, ok := value.([]any)
-			if !ok {
-				return nil, fmt.Errorf("items of the page is not a list: %v", value)
-			}
-			out = append(out, items...)
-		}
+		out = append(out, items...)
 		next := payload["next"]
 		if next == nil || (limit > 0 && len(out) >= limit) {
 			break
 		}
-		// BUG(port): the original passes a next that is not a string to fetch, which fails
-		// later.
 		nextURL, ok := next.(string)
 		if !ok {
 			return nil, fmt.Errorf("next is not a URL: %v", next)
 		}
-		var err error
 		payload, err = Fetch(ctx, nextURL, nil, false)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("fetch the next page %s: %w", nextURL, err)
 		}
 	}
 
 	return out, nil
+}
+
+// pageItems returns the "orderedItems" and then the "items" of page, which can have both.
+// It returns an error when one of them is not a list.
+func pageItems(page RawObject) ([]any, error) {
+	var out []any
+	for _, key := range []string{"orderedItems", "items"} {
+		items, _, err := itemList(page, key)
+		if err != nil {
+			return nil, fmt.Errorf("read the items of a page: %w", err)
+		}
+		out = append(out, items...)
+	}
+	return out, nil
+}
+
+// itemList returns the list of items under key of obj ("orderedItems" or "items"), and
+// whether obj has key. It returns an error when the value is not a list.
+func itemList(obj RawObject, key string) (items []any, found bool, err error) {
+	value, found := obj[key]
+	if !found {
+		return nil, false, nil
+	}
+	// BUG(port): the spec allows one object or link in place of a list. The original
+	// returns such a value as it is from a collection, and adds its keys or characters as
+	// items from a page. The port returns an error. Read it as a list of one item.
+	items, ok := value.([]any)
+	if !ok {
+		return nil, true, fmt.Errorf("%s is not a list: %v", key, value)
+	}
+	return items, true, nil
+}
+
+// asObject returns v as a RawObject when v is a JSON object: a map[string]any, as JSON
+// decodes it, or a RawObject, as Go code builds it. It is Python's isinstance(v, dict).
+func asObject(v any) (RawObject, bool) {
+	switch o := v.(type) {
+	case map[string]any:
+		return o, true
+	case RawObject:
+		return o, true
+	default:
+		return nil, false
+	}
 }
 
 // AsList returns val when it is a list, and a list of one item, val, otherwise.
@@ -542,15 +568,7 @@ func AsList(val any) []any {
 // GetID returns val when it is a string, and its "id" when it is an object. It returns an
 // error when the result is not a string, and when the object has no "id".
 func GetID(val any) (string, error) {
-	var obj map[string]any
-	switch o := val.(type) {
-	case map[string]any:
-		obj = o
-	case RawObject:
-		obj = o
-	}
-	if obj != nil {
-		// BUG(port): the original raises a KeyError when the object has no id.
+	if obj, ok := asObject(val); ok {
 		id, ok := obj["id"]
 		if !ok {
 			return "", fmt.Errorf("No id in %v", obj)
@@ -578,6 +596,8 @@ func ObjectVisibility(apActivity RawObject, actor BaseActor) VisibilityEnum {
 		cc = AsList(value)
 	}
 	followers := actor.FollowersCollectionID()
+	// BUG(port): the spec also allows "as:Public" and "Public" for the public audience
+	// (ActivityPub, section 5.6). The original tests only the full IRI.
 	switch {
 	case slices.Contains(to, any(ASPublic)):
 		return VisibilityPublic
@@ -592,54 +612,68 @@ func ObjectVisibility(apActivity RawObject, actor BaseActor) VisibilityEnum {
 
 // GetActorID returns the ID of the first item of the "attributedTo" of activity, or of
 // its "actor" when it has no "attributedTo". It returns an error when "attributedTo" is
-// an empty list, when there is no "actor", and when GetID fails.
+// an empty list, when there is no "actor", and when GetID fails. The error of GetID is
+// wrapped.
 func GetActorID(activity RawObject) (string, error) {
 	if value, ok := activity["attributedTo"]; ok {
 		attributedTo := AsList(value)
-		// BUG(port): the original raises an IndexError for an empty list.
 		if len(attributedTo) == 0 {
 			return "", fmt.Errorf("No actor in the empty attributedTo of %v", activity)
 		}
-		return GetID(attributedTo[0])
+		id, err := GetID(attributedTo[0])
+		if err != nil {
+			return "", fmt.Errorf("get the ID of the attributedTo: %w", err)
+		}
+		return id, nil
 	}
-	// BUG(port): the original raises a KeyError when the activity has no actor.
 	actor, ok := activity["actor"]
 	if !ok {
 		return "", fmt.Errorf("No actor in %v", activity)
 	}
-	return GetID(actor)
+	id, err := GetID(actor)
+	if err != nil {
+		return "", fmt.Errorf("get the ID of the actor: %w", err)
+	}
+	return id, nil
 }
 
 // GetObject returns the "object" of activity: the object itself, or the object that its
 // ID gives, fetched. It returns an error when there is no "object" and when it is not an
-// object or a string. It returns the errors of Fetch as they are.
+// object or a string. It returns the errors of Fetch, wrapped, so errors.As finds their
+// type.
 func GetObject(ctx context.Context, activity RawObject) (RawObject, error) {
 	rawActivityObject, ok := activity["object"]
 	if !ok {
 		return nil, fmt.Errorf("No object in %v", activity)
 	}
 
-	switch o := rawActivityObject.(type) {
-	case map[string]any:
-		return o, nil
-	case RawObject:
-		return o, nil
-	case string:
-		return Fetch(ctx, o, nil, false)
-	default:
-		return nil, fmt.Errorf("Unexpected object %v", o)
+	if object, ok := asObject(rawActivityObject); ok {
+		return object, nil
 	}
+	objectID, ok := rawActivityObject.(string)
+	if !ok {
+		return nil, fmt.Errorf("Unexpected object %v", rawActivityObject)
+	}
+	object, err := Fetch(ctx, objectID, nil, false)
+	if err != nil {
+		return nil, fmt.Errorf("fetch the object of the activity: %w", err)
+	}
+	return object, nil
 }
 
 // GetObjectID returns the ID of the "object" of activity. It returns an error when there
-// is no "object", and when GetID fails.
+// is no "object", and when GetID fails. The error of GetID is wrapped.
 func GetObjectID(activity RawObject) (string, error) {
 	object, ok := activity["object"]
 	if !ok {
-		return "", fmt.Errorf("No object in %v", activity)
+		return "", fmt.Errorf("No object to get the ID of in %v", activity)
 	}
 
-	return GetID(object)
+	id, err := GetID(object)
+	if err != nil {
+		return "", fmt.Errorf("get the ID of the object: %w", err)
+	}
+	return id, nil
 }
 
 // WrapObject returns the Create activity of the local actor for the object activity: an
@@ -647,7 +681,6 @@ func GetObjectID(activity RawObject) (string, error) {
 // or no "published" (or no "updated", for an Update), and when "id" or "updated" is not a
 // string.
 func WrapObject(activity RawObject) (RawObject, error) {
-	// BUG(port): the original raises a KeyError or a TypeError for these values.
 	id, ok := activity["id"].(string)
 	if !ok {
 		return nil, fmt.Errorf("No string id in %v", activity)
@@ -665,7 +698,7 @@ func WrapObject(activity RawObject) (RawObject, error) {
 		cc = []any{}
 	}
 
-	// TODO(tsileo): improve Create VS Update with a `update=True` flag
+	// TODO(nevkontakte): improve Create VS Update with a `update=True` flag
 	if updatedValue, ok := activity["updated"]; ok {
 		updated, ok := updatedValue.(string)
 		if !ok {
@@ -697,15 +730,18 @@ func WrapObject(activity RawObject) (RawObject, error) {
 
 // WrapObjectIfNeeded returns WrapObject(rawObject) for a Note, an Article and a Question,
 // and rawObject for any other type. It returns an error when the object has no "type", and
-// when WrapObject fails.
+// when WrapObject fails. The error of WrapObject is wrapped.
 func WrapObjectIfNeeded(rawObject RawObject) (RawObject, error) {
-	// BUG(port): the original raises a KeyError when the object has no type.
 	apType, ok := rawObject["type"]
 	if !ok {
-		return nil, fmt.Errorf("No type in %v", rawObject)
+		return nil, fmt.Errorf("No type in the object to wrap %v", rawObject)
 	}
 	if apType == "Note" || apType == "Article" || apType == "Question" {
-		return WrapObject(rawObject)
+		activity, err := WrapObject(rawObject)
+		if err != nil {
+			return nil, fmt.Errorf("wrap the %v object: %w", apType, err)
+		}
+		return activity, nil
 	}
 
 	return rawObject, nil
@@ -714,43 +750,35 @@ func WrapObjectIfNeeded(rawObject RawObject) (RawObject, error) {
 // UnwrapActivity returns the "object" of a Create or an Update, and activity for any other
 // type. It returns an error when the activity has no "type", when the object is not a JSON
 // object, when the actor of the object is not the actor of the activity, and when
-// GetActorID fails.
+// GetActorID fails. The error of GetActorID is wrapped.
 func UnwrapActivity(activity RawObject) (RawObject, error) {
-	// FIXME(ts): deprecate this
-	// BUG(port): the original raises a KeyError when the activity has no type.
+	// FIXME(nevkontakte): deprecate this
 	apType, ok := activity["type"]
 	if !ok {
-		return nil, fmt.Errorf("No type in %v", activity)
+		return nil, fmt.Errorf("No type in the activity to unwrap %v", activity)
 	}
-	if apType == "Create" || apType == "Update" {
-		// BUG(port): the original raises a TypeError or a KeyError when the object is not
-		// a JSON object.
-		var unwrappedObject RawObject
-		switch o := activity["object"].(type) {
-		case map[string]any:
-			unwrappedObject = o
-		case RawObject:
-			unwrappedObject = o
-		default:
-			return nil, fmt.Errorf("Unwrapped object is not an object in %v", activity)
-		}
-
-		// Sanity check, ensure the wrapped object actor matches the activity
-		objectActorID, err := GetActorID(unwrappedObject)
-		if err != nil {
-			return nil, fmt.Errorf("get the actor of the unwrapped object of %v: %w", activity, err)
-		}
-		activityActorID, err := GetActorID(activity)
-		if err != nil {
-			return nil, fmt.Errorf("get the actor of the activity %v: %w", activity, err)
-		}
-		if objectActorID != activityActorID {
-			return nil, fmt.Errorf("Unwrapped object actor does not match activity: %v", activity)
-		}
-		return unwrappedObject, nil
+	if apType != "Create" && apType != "Update" {
+		return activity, nil
 	}
 
-	return activity, nil
+	unwrappedObject, ok := asObject(activity["object"])
+	if !ok {
+		return nil, fmt.Errorf("Unwrapped object is not an object in %v", activity)
+	}
+
+	// Sanity check, ensure the wrapped object actor matches the activity
+	objectActorID, err := GetActorID(unwrappedObject)
+	if err != nil {
+		return nil, fmt.Errorf("get the actor of the unwrapped object of %v: %w", activity, err)
+	}
+	activityActorID, err := GetActorID(activity)
+	if err != nil {
+		return nil, fmt.Errorf("get the actor of the activity %v: %w", activity, err)
+	}
+	if objectActorID != activityActorID {
+		return nil, fmt.Errorf("Unwrapped object actor does not match activity: %v", activity)
+	}
+	return unwrappedObject, nil
 }
 
 // RemoveContext returns rawObject without its "@context". It returns rawObject itself when
@@ -765,12 +793,16 @@ func RemoveContext(rawObject RawObject) RawObject {
 }
 
 // Post sends payload as JSON to rawURL, signed with the key of the local actor. It returns
-// the response. It returns the error of urlcheck.CheckURL and the transport errors as they
-// are, and an *httpclient.ClientError for a status that is not 2xx.
+// the response, which has a 2xx status.
+//
+// It wraps its errors, so errors.As finds their type: the *urlcheck.InvalidURLError of
+// urlcheck.CheckURL when it refuses rawURL, a transport error (*url.Error) when the request
+// fails, and an *httpclient.ClientError for a status that is not 2xx. The last two match
+// httpclient.IsHTTPError.
 func Post(ctx context.Context, rawURL string, payload RawObject) (*httpclient.Response, error) {
 	slog.InfoContext(ctx, fmt.Sprintf("Posting %s (payload=%v)", rawURL, payload))
 	if err := urlcheck.CheckURL(ctx, rawURL); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("check the URL to post to: %w", err)
 	}
 
 	// encoding/json writes the same values as Python's json.dumps in other bytes (ADR 0035).
@@ -789,6 +821,7 @@ func Post(ctx context.Context, rawURL string, payload RawObject) (*httpclient.Re
 	if err != nil {
 		return nil, fmt.Errorf("make the POST request for %s: %w", rawURL, err)
 	}
+	// The signature covers the User-Agent, and Client.Do sets it only after AuthFlow.
 	req.Header.Set("User-Agent", config.UserAgent)
 	req.Header.Set("Content-Type", config.APContentType)
 	if err := Auth.AuthFlow(req, body); err != nil {
@@ -796,12 +829,12 @@ func Post(ctx context.Context, rawURL string, payload RawObject) (*httpclient.Re
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("send the POST request: %w", err)
 	}
 	if err := resp.RaiseForStatus(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("check the status of the response from %s: %w", rawURL, err)
 	}
 	return resp, nil
 }
 
-// PORT STATUS: confidence=medium todos=5
+// PORT STATUS: confidence=medium todos=4
