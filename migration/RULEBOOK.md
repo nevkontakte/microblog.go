@@ -789,12 +789,19 @@ The port needs no `unsafe`. Dynamic data is the only escape hatch.
 - Use `any` only in these places: the values of a `RawObject`, the JSON-LD code, and
   `form.FieldError.Loc`.
 - A type assertion on such a value always uses two results (`v, ok := x.(string)`). When
-  the value has another type, take the path that the original takes.
+  the value has another type, take the path that the original takes. Decide with `ok`. A
+  truthiness test before the assertion does not replace it: a value of another type, such
+  as a list, is truthy too.
 - In Python, `==`, `!=` and `in` with a value of another type give `False`. They do not
   raise. For example, `5 in {"a"}` is `False`, and a query `ap_id == 5` finds no row. Take
   the not-equal or not-found path.
 - Take an error path only where Python raises an exception. Examples: an index on a
-  number, `.get` on a list, a string method on a number.
+  number, `.get` on a list, a string method on a number. This error is the translation,
+  not a defect, so it needs no `BUG(port):`.
+- A value from the network whose type the spec prohibits (ActivityStreams 2.0,
+  ActivityPub) → return an error, also when the original accepts the value. It needs no
+  marker. When the spec allows a type that the original does not handle, apply the BUG
+  rule.
 - Each deferred decision has a marker: `TODO(port):`, `PERF(port):` or `BUG(port):`. Write
   the marker exactly so, because later steps search for it.
 
