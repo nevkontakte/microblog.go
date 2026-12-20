@@ -5,13 +5,11 @@
 package highlight
 
 import (
-	"container/list"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/alecthomas/chroma/v3"
 	chromahtml "github.com/alecthomas/chroma/v3/formatters/html"
@@ -21,6 +19,7 @@ import (
 	"golang.org/x/net/html/atom"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
+	"github.com/nevkontakte/microblog.go/internal/lru"
 )
 
 // TODO(post-parity): keep the CSS, its hash and the cache in a value that Init gives, not
@@ -143,48 +142,11 @@ var normalizeNewlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 // highlightCacheSize is the size of the cache that @lru_cache(256) makes in the original.
 const highlightCacheSize = 256
 
-// lruCache is a cache of the results of Highlight. It keeps the most recent entries.
+// highlightCache keeps the results of Highlight.
 //
 // TODO(post-parity): store the rendered HTML of each object in the database, and remove
 // this cache (migration/post-parity/pre-rendered-html.md).
-type lruCache struct {
-	mu      sync.Mutex
-	entries map[string]*list.Element
-	order   *list.List // The front is the most recent entry.
-}
-
-type lruEntry struct {
-	key, value string
-}
-
-var highlightCache = &lruCache{entries: map[string]*list.Element{}, order: list.New()}
-
-func (c *lruCache) get(key string) (string, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok {
-		return "", false
-	}
-	c.order.MoveToFront(e)
-	return e.Value.(*lruEntry).value, true
-}
-
-func (c *lruCache) put(key, value string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e, ok := c.entries[key]; ok {
-		e.Value.(*lruEntry).value = value
-		c.order.MoveToFront(e)
-		return
-	}
-	c.entries[key] = c.order.PushFront(&lruEntry{key, value})
-	if c.order.Len() > highlightCacheSize {
-		oldest := c.order.Back()
-		c.order.Remove(oldest)
-		delete(c.entries, oldest.Value.(*lruEntry).key)
-	}
-}
+var highlightCache = lru.New[string, string](highlightCacheSize)
 
 // Highlight highlights the code blocks (a code element in a pre element) of the HTML content,
 // and it gives the HTML of the body. The cache keeps the last results.
@@ -192,14 +154,14 @@ func (c *lruCache) put(key, value string) {
 // TODO(post-parity): change a parsed tree in place of HTML text
 // (migration/post-parity/highlight.md, "One parse per post").
 func Highlight(content string) (string, error) {
-	if result, ok := highlightCache.get(content); ok {
+	if result, ok := highlightCache.Get(content); ok {
 		return result, nil
 	}
 	result, err := highlight(content)
 	if err != nil {
 		return "", err
 	}
-	highlightCache.put(content, result)
+	highlightCache.Put(content, result)
 	return result, nil
 }
 
