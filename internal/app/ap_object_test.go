@@ -24,6 +24,17 @@ func setMediaConfig(t testing.TB) {
 	config.BaseURL = mediaBaseURL
 }
 
+// idActor is a BaseActor that knows only its ID and its followers collection. The
+// embedded nil interface makes any other method panic.
+type idActor struct {
+	BaseActor
+	id        string
+	followers string
+}
+
+func (a idActor) APID() string                  { return a.id }
+func (a idActor) FollowersCollectionID() string { return a.followers }
+
 func TestObjectDataIsFrom(t *testing.T) {
 	o := ObjectData{}
 	if o.IsFromDB() || o.IsFromInbox() || o.IsFromOutbox() {
@@ -865,6 +876,93 @@ func TestObjectDataPollVotersCount(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewRemoteObject(t *testing.T) {
+	const actorID = "https://a.example/u"
+	tests := []struct {
+		name    string
+		obj     RawObject
+		actor   BaseActor
+		wantErr bool
+	}{
+		{"attributedTo matches the actor", RawObject{"id": "https://a.example/1", "attributedTo": actorID}, idActor{id: actorID}, false},
+		{"actor matches the actor", RawObject{"id": "https://a.example/1", "actor": actorID}, idActor{id: actorID}, false},
+		{"actor differs", RawObject{"id": "https://a.example/1", "attributedTo": actorID}, idActor{id: "https://evil.example/u"}, true},
+		{"object without an actor", RawObject{"id": "https://a.example/1"}, idActor{id: actorID}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewRemoteObject(tt.obj, tt.actor)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("want: NewRemoteObject(%v) returns an error: %v; got: %v", tt.obj, tt.wantErr, err)
+			}
+			if tt.wantErr {
+				return
+			}
+			if diff := cmp.Diff(tt.obj, got.APObject()); diff != "" {
+				t.Errorf("NewRemoteObject(%v).APObject() returned diff (-want,+got):\n%s", tt.obj, diff)
+			}
+			if got.Actor() != tt.actor {
+				t.Errorf("want: NewRemoteObject(%v).Actor() returns %v; got: %v", tt.obj, tt.actor, got.Actor())
+			}
+		})
+	}
+}
+
+func TestRemoteObjectProperties(t *testing.T) {
+	const followers = "https://a.example/u/followers"
+	actor := idActor{id: "https://a.example/u", followers: followers}
+	tests := []struct {
+		name           string
+		to             any
+		wantVisibility VisibilityEnum
+	}{
+		{"public", []any{ASPublic}, VisibilityPublic},
+		{"followers only", []any{followers}, VisibilityFollowersOnly},
+		{"direct", []any{"https://b.example/u"}, VisibilityDirect},
+	}
+	for _, tt := range tests {
+		t.Run("Visibility "+tt.name, func(t *testing.T) {
+			raw := RawObject{"id": "https://a.example/1", "type": "Note", "attributedTo": actor.id, "to": tt.to}
+			obj, err := NewRemoteObject(raw, actor)
+			if err != nil {
+				t.Fatalf("want: NewRemoteObject(%v) returns no error; got: %v", raw, err)
+			}
+			if got := obj.Visibility(); got != tt.wantVisibility {
+				t.Errorf("want: RemoteObject.Visibility() returns %q; got: %q", tt.wantVisibility, got)
+			}
+		})
+	}
+
+	t.Run("OGMeta is nil", func(t *testing.T) {
+		raw := RawObject{"id": "https://a.example/1", "attributedTo": actor.id}
+		obj, err := NewRemoteObject(raw, actor)
+		if err != nil {
+			t.Fatalf("want: NewRemoteObject(%v) returns no error; got: %v", raw, err)
+		}
+		if got := obj.OGMeta(); got != nil {
+			t.Errorf("want: RemoteObject.OGMeta() returns nil; got: %v", got)
+		}
+	})
+
+	t.Run("reads the properties of the object", func(t *testing.T) {
+		raw := RawObject{"id": "https://a.example/1", "type": "Note", "attributedTo": actor.id}
+		obj, err := NewRemoteObject(raw, actor)
+		if err != nil {
+			t.Fatalf("want: NewRemoteObject(%v) returns no error; got: %v", raw, err)
+		}
+		apType, err := obj.APType()
+		if err != nil {
+			t.Fatalf("want: RemoteObject.APType() returns no error; got: %v", err)
+		}
+		if apType != "Note" {
+			t.Errorf("want: RemoteObject.APType() returns %q; got: %q", "Note", apType)
+		}
+		if obj.IsFromDB() || obj.IsFromInbox() || obj.IsFromOutbox() {
+			t.Errorf("want: RemoteObject.IsFromDB, IsFromInbox and IsFromOutbox return false; got: %v, %v, %v", obj.IsFromDB(), obj.IsFromInbox(), obj.IsFromOutbox())
+		}
+	})
 }
 
 // RemoteObjectFromRawObject is not tested here. It compares the actor of the object with
