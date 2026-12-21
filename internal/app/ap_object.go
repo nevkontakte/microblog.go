@@ -3,6 +3,7 @@
 package app
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
@@ -862,6 +863,92 @@ func (a Attachment) Mimetype() string {
 	}
 
 	return mimetype[strings.LastIndex(mimetype, "/")+1:]
+}
+
+// RemoteObject is an object that the server knows only from its ActivityPub object.
+type RemoteObject struct {
+	ObjectData
+	actor BaseActor
+}
+
+var _ BaseObject = (*RemoteObject)(nil)
+
+// NewRemoteObject returns the object of the ActivityPub object rawObject, with its actor.
+// It returns an error when the ID of the actor of rawObject is not the ID of actor, and
+// the error of GetActorID.
+func NewRemoteObject(rawObject RawObject, actor BaseActor) (*RemoteObject, error) {
+	actorID, err := GetActorID(rawObject)
+	if err != nil {
+		return nil, fmt.Errorf("get the actor ID of the remote object: %w", err)
+	}
+	if actor.APID() != actorID {
+		return nil, fmt.Errorf("Invalid actor %s", actor.APID())
+	}
+	return &RemoteObject{ObjectData: ObjectData(rawObject), actor: actor}, nil
+}
+
+// RemoteObjectFromRawObject returns the object of the ActivityPub object rawObject. Its
+// actor is LocalActor when the object is from this server. Otherwise it is actor, when
+// actor is not nil, and else the actor that Fetch gives.
+//
+// It panics when actor is not nil, the object is from another server and the ID of
+// actor is not the ID of the actor of the object: it is a defect of the caller. It
+// returns the errors of GetActorID, Fetch, NewRemoteActor and NewRemoteObject.
+func RemoteObjectFromRawObject(ctx context.Context, rawObject RawObject, actor BaseActor) (*RemoteObject, error) {
+	// Pre-fetch the actor
+	actorID, err := GetActorID(rawObject)
+	if err != nil {
+		return nil, fmt.Errorf("get the actor ID of the object to pre-fetch its actor: %w", err)
+	}
+	var remoteObjectActor BaseActor
+	if actorID == LocalActor.APID() {
+		remoteObjectActor = LocalActor
+	} else if actor != nil {
+		if actor.APID() != actorID {
+			panic(fmt.Sprintf("Invalid actor, got %s, expected %s", actor.APID(), actorID))
+		}
+		remoteObjectActor = actor
+	} else {
+		fetchID, err := GetActorID(rawObject)
+		if err != nil {
+			return nil, fmt.Errorf("get the actor ID of the object to fetch its actor: %w", err)
+		}
+		apActor, err := Fetch(ctx, fetchID, nil, false)
+		if err != nil {
+			return nil, fmt.Errorf("fetch the actor of the object: %w", err)
+		}
+		remoteActor, err := NewRemoteActor(ctx, apActor, nil)
+		if err != nil {
+			return nil, fmt.Errorf("make the actor of the object: %w", err)
+		}
+		remoteObjectActor = remoteActor
+	}
+
+	remoteObject, err := NewRemoteObject(rawObject, remoteObjectActor)
+	if err != nil {
+		return nil, fmt.Errorf("make the remote object: %w", err)
+	}
+	return remoteObject, nil
+}
+
+// OGMeta implements BaseObject.OGMeta. A remote object has no Open Graph data.
+func (r *RemoteObject) OGMeta() []map[string]any {
+	return nil
+}
+
+// APObject implements BaseObject.APObject.
+func (r *RemoteObject) APObject() RawObject {
+	return RawObject(r.ObjectData)
+}
+
+// Actor implements BaseObject.Actor.
+func (r *RemoteObject) Actor() BaseActor {
+	return r.actor
+}
+
+// Visibility implements BaseObject.Visibility.
+func (r *RemoteObject) Visibility() VisibilityEnum {
+	return ObjectVisibility(r.APObject(), r.Actor())
 }
 
 // PORT STATUS: confidence=medium todos=0
