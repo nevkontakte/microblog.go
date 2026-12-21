@@ -5,7 +5,24 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/nevkontakte/microblog.go/internal/config"
+	"github.com/nevkontakte/microblog.go/internal/media"
 )
+
+// mediaBaseURL is the base URL of the server in the tests of the attachments. The media
+// proxy leaves a URL that starts with it as it is.
+const mediaBaseURL = "https://me.example"
+
+// setMediaConfig sets the configuration that the media proxy needs for the test, and
+// restores it when the test ends.
+func setMediaConfig(t testing.TB) {
+	t.Helper()
+	oldCfg, oldBase := config.Cfg, config.BaseURL
+	t.Cleanup(func() { config.Cfg, config.BaseURL = oldCfg, oldBase })
+	config.Cfg = &config.Config{Secret: "s3cret"}
+	config.BaseURL = mediaBaseURL
+}
 
 func TestObjectDataIsFrom(t *testing.T) {
 	o := ObjectData{}
@@ -417,6 +434,293 @@ func TestObjectDataHasLDSignature(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.obj.HasLDSignature(); got != tt.want {
 				t.Errorf("want: ObjectData(%v).HasLDSignature() returns %v; got: %v", tt.obj, tt.want, got)
+			}
+		})
+	}
+}
+
+func TestObjectDataInlinedImages(t *testing.T) {
+	tests := []struct {
+		name    string
+		obj     ObjectData
+		want    map[string]struct{}
+		wantErr bool
+	}{
+		{"no content", ObjectData{}, map[string]struct{}{}, false},
+		{"no image", ObjectData{"content": "<p>hi</p>"}, map[string]struct{}{}, false},
+		{
+			"two images",
+			ObjectData{"content": `<p><img src="https://a.example/1.png"></p><img src="https://a.example/2.png">`},
+			map[string]struct{}{"https://a.example/1.png": {}, "https://a.example/2.png": {}},
+			false,
+		},
+		{
+			"same image twice",
+			ObjectData{"content": `<img src="https://a.example/1.png"><img src="https://a.example/1.png">`},
+			map[string]struct{}{"https://a.example/1.png": {}},
+			false,
+		},
+		{"image without src", ObjectData{"content": `<img alt="x">`}, map[string]struct{}{}, false},
+		{"image with an empty src", ObjectData{"content": `<img src="">`}, map[string]struct{}{}, false},
+		{
+			"first of two src attributes",
+			ObjectData{"content": `<img src="https://a.example/1.png" src="https://a.example/2.png">`},
+			map[string]struct{}{"https://a.example/1.png": {}},
+			false,
+		},
+		{
+			"image in noscript",
+			ObjectData{"content": `<noscript><img src="https://a.example/n.png"></noscript>`},
+			map[string]struct{}{"https://a.example/n.png": {}},
+			false,
+		},
+		{
+			"image in markdown content",
+			ObjectData{"content": "![alt](https://a.example/m.png)", "mediaType": "text/markdown"},
+			map[string]struct{}{"https://a.example/m.png": {}},
+			false,
+		},
+		{"content is not a string", ObjectData{"content": 5.0}, nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.obj.InlinedImages()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("want: ObjectData(%v).InlinedImages() returns an error: %v; got: %v", tt.obj, tt.wantErr, err)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ObjectData(%v).InlinedImages() returned diff (-want,+got):\n%s", tt.obj, diff)
+			}
+		})
+	}
+}
+
+func TestObjectDataAttachments(t *testing.T) {
+	setMediaConfig(t)
+	const (
+		imageURL = mediaBaseURL + "/uploads/a.png"
+		pdfURL   = mediaBaseURL + "/uploads/a.pdf"
+		videoURL = mediaBaseURL + "/uploads/v.mp4"
+		hlsURL   = mediaBaseURL + "/uploads/v.m3u8"
+	)
+	note := func(attachment any) ObjectData {
+		return ObjectData{"type": "Note", "attachment": attachment}
+	}
+	tests := []struct {
+		name    string
+		obj     ObjectData
+		want    []Attachment
+		wantErr bool
+	}{
+		{"no attachment", ObjectData{"type": "Note"}, []Attachment{}, false},
+		{
+			"image",
+			note([]any{map[string]any{
+				"type": "Image", "mediaType": "image/png", "url": imageURL, "name": "alt text", "width": 10.0, "height": 20.0,
+			}}),
+			[]Attachment{{
+				Type: "Image", MediaType: new("image/png"), Name: new("alt text"), URL: imageURL,
+				ProxiedURL: new(imageURL), ResizedURL: new(imageURL + "/740"), Width: new(10), Height: new(20),
+			}},
+			false,
+		},
+		{
+			"document has no resized URL",
+			note(map[string]any{"type": "Document", "mediaType": "application/pdf", "url": pdfURL}),
+			[]Attachment{{Type: "Document", MediaType: new("application/pdf"), URL: pdfURL, ProxiedURL: new(pdfURL)}},
+			false,
+		},
+		{
+			"attachment without a media type has no resized URL",
+			note([]any{map[string]any{"type": "Image", "url": imageURL}}),
+			[]Attachment{{Type: "Image", URL: imageURL, ProxiedURL: new(imageURL)}},
+			false,
+		},
+		{
+			"PropertyValue is skipped",
+			note([]any{
+				map[string]any{"type": "PropertyValue", "name": "Website", "value": "x"},
+				map[string]any{"type": "Document", "mediaType": "application/pdf", "url": pdfURL},
+			}),
+			[]Attachment{{Type: "Document", MediaType: new("application/pdf"), URL: pdfURL, ProxiedURL: new(pdfURL)}},
+			false,
+		},
+		{
+			"link",
+			note([]any{map[string]any{"type": "Link", "href": "https://a.example/page"}}),
+			[]Attachment{{Type: "Link", URL: "https://a.example/page"}},
+			false,
+		},
+		{"link without an href", note([]any{map[string]any{"type": "Link"}}), nil, true},
+		{"attachment without a url", note([]any{map[string]any{"type": "Image"}}), nil, true},
+		{"attachment is a link string", note([]any{"https://a.example/1.png"}), nil, true},
+		{"object without a type", ObjectData{"attachment": []any{}}, nil, true},
+		{
+			"video links of a non-video are ignored",
+			ObjectData{"type": "Note", "url": []any{map[string]any{"type": "Link", "mediaType": "video/mp4", "href": videoURL}}},
+			[]Attachment{},
+			false,
+		},
+		{
+			"video link of a Video",
+			ObjectData{"type": "Video", "url": []any{
+				map[string]any{"type": "Link", "mediaType": "text/html", "href": "https://a.example/watch"},
+				"https://a.example/plain-string",
+				map[string]any{"type": "Link", "mediaType": "video/mp4", "href": videoURL},
+				map[string]any{"type": "Link", "mediaType": "video/webm", "href": mediaBaseURL + "/uploads/v.webm"},
+			}},
+			[]Attachment{{Type: "Video", MediaType: new("video/mp4"), URL: videoURL, ProxiedURL: new(videoURL)}},
+			false,
+		},
+		{
+			"HLS tag of a Video",
+			ObjectData{"type": "Video", "url": []any{
+				map[string]any{"type": "Link", "mediaType": "application/x-mpegURL", "href": hlsURL, "tag": []any{
+					map[string]any{"type": "Infohash", "name": "abc"},
+					map[string]any{"type": "Link", "mediaType": "video/mp4", "href": videoURL},
+				}},
+			}},
+			[]Attachment{{Type: "Video", MediaType: new("video/mp4"), URL: videoURL, ProxiedURL: new(videoURL)}},
+			false,
+		},
+		{
+			"HLS link without a video tag",
+			ObjectData{"type": "Video", "url": []any{
+				map[string]any{"type": "Link", "mediaType": "application/x-mpegURL", "href": hlsURL, "tag": []any{
+					map[string]any{"type": "Link", "mediaType": "image/jpeg", "href": mediaBaseURL + "/uploads/i.jpg"},
+				}},
+			}},
+			[]Attachment{},
+			false,
+		},
+		{
+			"attachments come before the video links",
+			ObjectData{
+				"type":       "Video",
+				"attachment": []any{map[string]any{"type": "Document", "mediaType": "application/pdf", "url": pdfURL}},
+				"url":        []any{map[string]any{"type": "Link", "mediaType": "video/mp4", "href": videoURL}},
+			},
+			[]Attachment{
+				{Type: "Document", MediaType: new("application/pdf"), URL: pdfURL, ProxiedURL: new(pdfURL)},
+				{Type: "Video", MediaType: new("video/mp4"), URL: videoURL, ProxiedURL: new(videoURL)},
+			},
+			false,
+		},
+		{
+			"video link without an href",
+			ObjectData{"type": "Video", "url": []any{map[string]any{"type": "Link", "mediaType": "video/mp4"}}},
+			nil,
+			true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.obj.Attachments()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("want: ObjectData(%v).Attachments() returns an error: %v; got: %v", tt.obj, tt.wantErr, err)
+			}
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf("ObjectData(%v).Attachments() returned diff (-want,+got):\n%s", tt.obj, diff)
+			}
+		})
+	}
+}
+
+func TestObjectDataAttachmentsProxiesRemoteURL(t *testing.T) {
+	setMediaConfig(t)
+	const remoteURL = "https://remote.example/a.png"
+	obj := ObjectData{"type": "Note", "attachment": []any{map[string]any{"type": "Image", "mediaType": "image/png", "url": remoteURL}}}
+
+	got, err := obj.Attachments()
+	if err != nil {
+		t.Fatalf("want: ObjectData(%v).Attachments() returns no error; got: %v", obj, err)
+	}
+
+	proxied := media.ProxiedMediaURL(remoteURL)
+	if proxied == remoteURL {
+		t.Fatalf("want: media.ProxiedMediaURL(%q) returns a proxy URL; got: the URL itself", remoteURL)
+	}
+	want := []Attachment{{
+		Type: "Image", MediaType: new("image/png"), URL: remoteURL,
+		ProxiedURL: new(proxied), ResizedURL: new(proxied + "/740"),
+	}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ObjectData(%v).Attachments() returned diff (-want,+got):\n%s", obj, diff)
+	}
+}
+
+func TestAttachmentMimetype(t *testing.T) {
+	tests := []struct {
+		name       string
+		attachment Attachment
+		want       string
+	}{
+		{"explicit media type", Attachment{MediaType: new("image/png"), URL: "https://a.example/x"}, "png"},
+		{"explicit media type keeps its parameters", Attachment{MediaType: new("text/html; charset=utf-8"), URL: "https://a.example/x"}, "html; charset=utf-8"},
+		{"guessed from the URL", Attachment{URL: "https://a.example/x.png"}, "png"},
+		{"guessed type has no charset", Attachment{URL: "https://a.example/x.html"}, "html"},
+		{"empty media type is guessed", Attachment{MediaType: new(""), URL: "https://a.example/x.png"}, "png"},
+		{"query is not part of the extension", Attachment{URL: "https://a.example/x.png?size=large"}, "png"},
+		{"unknown extension", Attachment{URL: "https://a.example/x.unknownext"}, "unknown"},
+		{"no extension", Attachment{URL: "https://a.example/x"}, "unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.attachment.Mimetype(); got != tt.want {
+				t.Errorf("want: Attachment(%+v).Mimetype() returns %q; got: %q", tt.attachment, tt.want, got)
+			}
+		})
+	}
+}
+
+func TestObjectDataURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		obj     ObjectData
+		want    string
+		wantErr bool
+	}{
+		{"string url", ObjectData{"id": "https://a.example/id", "url": "https://a.example/page"}, "https://a.example/page", false},
+		{
+			"link with a type Link",
+			ObjectData{"id": "https://a.example/id", "url": []any{map[string]any{"type": "Link", "href": "https://a.example/link"}}},
+			"https://a.example/link", false,
+		},
+		{
+			"single link object",
+			ObjectData{"id": "https://a.example/id", "url": map[string]any{"type": "Link", "href": "https://a.example/link"}},
+			"https://a.example/link", false,
+		},
+		{
+			"first text/html item",
+			ObjectData{"id": "https://a.example/id", "url": []any{
+				map[string]any{"mediaType": "image/png", "href": "https://a.example/image"},
+				map[string]any{"mediaType": "text/html", "href": "https://a.example/html"},
+			}},
+			"https://a.example/html", false,
+		},
+		{
+			"no usable item falls back to the ID",
+			ObjectData{"id": "https://a.example/id", "url": []any{map[string]any{"mediaType": "image/png", "href": "https://a.example/image"}}},
+			"https://a.example/id", false,
+		},
+		{"empty list falls back to the ID", ObjectData{"id": "https://a.example/id", "url": []any{}}, "https://a.example/id", false},
+		{"empty string falls back to the ID", ObjectData{"id": "https://a.example/id", "url": ""}, "https://a.example/id", false},
+		{"missing url falls back to the ID", ObjectData{"id": "https://a.example/id"}, "https://a.example/id", false},
+		{"item is a string", ObjectData{"id": "https://a.example/id", "url": []any{5.0}}, "", true},
+		{"item without a media type", ObjectData{"id": "https://a.example/id", "url": []any{map[string]any{"href": "https://a.example/x"}}}, "", true},
+		{"link without an href", ObjectData{"id": "https://a.example/id", "url": []any{map[string]any{"type": "Link"}}}, "", true},
+		{"html item without an href", ObjectData{"id": "https://a.example/id", "url": []any{map[string]any{"mediaType": "text/html"}}}, "", true},
+		{"no url and no ID", ObjectData{}, "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.obj.URL()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("want: ObjectData(%v).URL() returns an error: %v; got: %v", tt.obj, tt.wantErr, err)
+			}
+			if got != tt.want {
+				t.Errorf("want: ObjectData(%v).URL() returns %q; got: %q", tt.obj, tt.want, got)
 			}
 		})
 	}
