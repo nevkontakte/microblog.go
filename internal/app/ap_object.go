@@ -54,13 +54,16 @@ type BaseObject interface {
 	// error when a tag is not an object.
 	Tags() ([]RawObject, error)
 	// InlinedImages returns the "src" of each image in the content of the object. It
-	// returns the error of Content.
+	// returns the error of Content, and an error when the content cannot be parsed as
+	// HTML.
 	InlinedImages() (map[string]struct{}, error)
 	// Attachments returns the attachments of the object, and the video links of a
-	// Video. It returns an error when an attachment is not valid.
+	// Video. It returns an error when an attachment or a video link is not valid, and
+	// the error of APType.
 	Attachments() ([]Attachment, error)
 	// URL returns the "url" of the object, or its ID when it has no usable "url". It
-	// returns an error when an item of the "url" list is not valid.
+	// returns an error when an item of the "url" list is not valid, and the error of
+	// APID.
 	URL() (string, error)
 	// Content returns the content of the object, as HTML. A content with the media type
 	// "text/markdown" is converted. It returns nil when the object has no content, and
@@ -73,7 +76,7 @@ type BaseObject interface {
 	// when the name is not a string.
 	Name() (*string, error)
 	// PermalinkID returns the ID of the HTML element of the object, "permalink-" and the
-	// MD5 sum of the ID of the object.
+	// MD5 sum of the ID of the object. It returns the error of APID.
 	PermalinkID() (string, error)
 	// ActivityObjectAPID returns the ID of the "object" of an activity, or nil when
 	// there is no "object". It returns an error when GetID does.
@@ -82,15 +85,17 @@ type BaseObject interface {
 	// returns an error when the value is not a string.
 	InReplyTo() (*string, error)
 	// IsLocalReply reports whether the object replies to an object of this server and
-	// has a content (a vote of a poll has none).
+	// has a content (a vote of a poll has none). It returns the errors of InReplyTo and
+	// Content.
 	IsLocalReply() (bool, error)
 	// IsInReplyToFromInbox reports whether the object replies to an object of another
-	// server. It is false when the object replies to nothing.
+	// server. It is false when the object replies to nothing. It returns the error of
+	// InReplyTo.
 	IsInReplyToFromInbox() (bool, error)
 	// HasLDSignature reports whether the object has a JSON-LD signature.
 	HasLDSignature() bool
 	// IsPollEnded reports whether the end time of the poll is in the past. It is false
-	// for an object without an end time.
+	// for an object without an end time. It returns the error of PollEndTime.
 	IsPollEnded() (bool, error)
 	// PollItems returns the "oneOf" of the object, or its "anyOf" when the "oneOf" is
 	// empty. It returns an error when the value is not a list of objects.
@@ -98,8 +103,10 @@ type BaseObject interface {
 	// PollEndTime returns the end time of the poll, or nil when it has none. It returns
 	// an error when the value is not a valid date.
 	PollEndTime() (*time.Time, error)
-	// PollVotersCount returns the number of voters of the poll. It returns nil when the
-	// poll has no items.
+	// PollVotersCount returns the number of voters of the poll: its "votersCount", or
+	// else the sum of the "totalItems" of the replies of its items. It returns nil when
+	// the poll has no items. It returns an error when a value is not an integer, and the
+	// error of PollItems.
 	PollVotersCount() (*int, error)
 	// IsOneOfPoll reports whether a voter can choose one item only.
 	IsOneOfPoll() bool
@@ -113,8 +120,8 @@ type BaseObject interface {
 //
 // The properties that RemoteObject and the models define in another way are not here:
 // APObject, Actor, Visibility, OGMeta and, for the models, the columns. The models define
-// IsFromDB again to return true. A
-// method that reads a property that a model replaces reads it from the object (ADR 0058).
+// IsFromDB, and IsFromInbox or IsFromOutbox, again to return true. A method that reads a
+// property that a model replaces reads it from the object (ADR 0058).
 //
 // PERF(port): Python caches the result of a cached_property (APType, APPublishedAt,
 // InlinedImages, Attachments, URL, Content, PermalinkID, PollItems, PollEndTime,
@@ -162,7 +169,7 @@ func (o ObjectData) APID() (string, error) {
 	}
 	id, err := GetID(rawID)
 	if err != nil {
-		return "", fmt.Errorf("get the ID of the id of the object: %w", err)
+		return "", fmt.Errorf("get the ID from the id of the object: %w", err)
 	}
 	return id, nil
 }
@@ -229,10 +236,7 @@ func (o ObjectData) APContext() (*string, error) {
 
 // Sensitive implements BaseObject.Sensitive.
 func (o ObjectData) Sensitive() (bool, error) {
-	value, ok := o["sensitive"]
-	if !ok {
-		return false, nil
-	}
+	value := o["sensitive"]
 	if value == nil {
 		return false, nil
 	}
@@ -335,9 +339,8 @@ func (o ObjectData) InReplyTo() (*string, error) {
 	if value == nil {
 		return nil, nil
 	}
-	// TODO(port): the spec allows an object or a link as "inReplyTo". The original returns
-	// it, and fails later at startswith (a 500). Here the failure is at this call. Should
-	// the call fail at the same place as the original?
+	// BUG(port): the spec allows an object or a link as "inReplyTo". The original returns
+	// it, and fails later at startswith (a 500).
 	inReplyTo, ok := value.(string)
 	if !ok {
 		return nil, fmt.Errorf("read the inReplyTo of the object: %v is not a string", value)
@@ -349,7 +352,7 @@ func (o ObjectData) InReplyTo() (*string, error) {
 func (o ObjectData) IsLocalReply() (bool, error) {
 	inReplyTo, err := o.InReplyTo()
 	if err != nil {
-		return false, fmt.Errorf("read the reply for IsLocalReply: %w", err)
+		return false, fmt.Errorf("read the inReplyTo for a local reply: %w", err)
 	}
 	if inReplyTo == nil || *inReplyTo == "" {
 		return false, nil
@@ -358,10 +361,14 @@ func (o ObjectData) IsLocalReply() (bool, error) {
 	if !strings.HasPrefix(*inReplyTo, config.ID) {
 		return false, nil
 	}
-	// Hide votes from Question
+	// Hide votes from Question. A vote is a Note that replies to the Question, with the
+	// answer as its name and no content (send_vote in boxes.py).
+	//
+	// BUG(port): the test of the content is weaker than the test of the vote handler, which
+	// reads the name. See migration/post-parity/poll-votes.md.
 	content, err := o.Content()
 	if err != nil {
-		return false, fmt.Errorf("read the content for IsLocalReply: %w", err)
+		return false, fmt.Errorf("read the content of a local reply: %w", err)
 	}
 	return content != nil, nil
 }
@@ -370,7 +377,7 @@ func (o ObjectData) IsLocalReply() (bool, error) {
 func (o ObjectData) IsInReplyToFromInbox() (bool, error) {
 	inReplyTo, err := o.InReplyTo()
 	if err != nil {
-		return false, fmt.Errorf("read the reply for IsInReplyToFromInbox: %w", err)
+		return false, fmt.Errorf("read the inReplyTo for a reply to a remote object: %w", err)
 	}
 	if inReplyTo == nil || *inReplyTo == "" {
 		return false, nil
@@ -388,12 +395,12 @@ func (o ObjectData) HasLDSignature() bool {
 func (o ObjectData) IsPollEnded() (bool, error) {
 	endTime, err := o.PollEndTime()
 	if err != nil {
-		return false, fmt.Errorf("read the end time for IsPollEnded: %w", err)
+		return false, fmt.Errorf("read the end time to test if the poll ended: %w", err)
 	}
-	if endTime != nil {
-		return datetime.Now().After(*endTime), nil
+	if endTime == nil {
+		return false, nil
 	}
-	return false, nil
+	return datetime.Now().After(*endTime), nil
 }
 
 // PollItems implements BaseObject.PollItems.
@@ -478,20 +485,23 @@ func (o ObjectData) PollVotersCount() (*int, error) {
 	}
 	votersCount := 0
 	for _, item := range items {
-		replies := RawObject{}
-		if value, ok := item["replies"]; ok {
-			replies, ok = asObject(value)
-			if !ok {
-				return nil, fmt.Errorf("read the voters count of the object: replies %v is not an object", value)
-			}
+		rawReplies, ok := item["replies"]
+		if !ok {
+			continue
 		}
-		if value, ok := replies["totalItems"]; ok {
-			totalItems, ok := value.(float64)
-			if !ok || totalItems != math.Trunc(totalItems) {
-				return nil, fmt.Errorf("read the voters count of the object: totalItems %v is not an integer", value)
-			}
-			votersCount += int(totalItems)
+		replies, ok := asObject(rawReplies)
+		if !ok {
+			return nil, fmt.Errorf("read the voters count of the object: replies %v is not an object", rawReplies)
 		}
+		rawTotalItems, ok := replies["totalItems"]
+		if !ok {
+			continue
+		}
+		totalItems, ok := rawTotalItems.(float64)
+		if !ok || totalItems != math.Trunc(totalItems) {
+			return nil, fmt.Errorf("read the voters count of the object: totalItems %v is not an integer", rawTotalItems)
+		}
+		votersCount += int(totalItems)
 	}
 
 	return &votersCount, nil
@@ -509,8 +519,11 @@ type Attachment struct {
 	Type string `json:"type"`
 	// MediaType is the media type of the file, or nil when the attachment has none.
 	MediaType *string `json:"mediaType"`
-	Name      *string `json:"name"`
-	URL       string  `json:"url"`
+	// Name is the name of the attachment, often its alternative text, or nil when it has
+	// none.
+	Name *string `json:"name"`
+	// URL is the URL of the file, or the href of a link.
+	URL string `json:"url"`
 
 	// ProxiedURL and ResizedURL are for the templates, and only for media. ProxiedURL is
 	// the URL of the file through the media proxy. ResizedURL is the same URL for an
@@ -523,4 +536,4 @@ type Attachment struct {
 	Height *int `json:"height"`
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
