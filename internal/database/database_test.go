@@ -31,6 +31,13 @@ type note struct {
 
 func (*note) TableName() string { return "note" }
 
+// noID is a row without an id column.
+type noID struct {
+	Name string `db:"name"`
+}
+
+func (*noID) TableName() string { return "note" }
+
 var ctx = context.Background()
 
 // setup opens a new database with the table note, in WAL mode as in production.
@@ -147,14 +154,12 @@ func TestUpdate(t *testing.T) {
 	}
 	badColumns := []string{"nope", "id"}
 	for _, column := range badColumns {
-		func() {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("want: Session.Update() of the column %q panics; got: no panic", column)
-				}
-			}()
-			s.Update(ctx, n, column)
-		}()
+		if err := s.Update(ctx, n, column); err == nil {
+			t.Errorf("want: Session.Update() of the column %q returns an error; got: no error", column)
+		}
+	}
+	if err := s.Update(ctx, &noID{Name: "x"}, "name"); err == nil {
+		t.Errorf("want: Session.Update() of a row without an id column returns an error; got: no error")
 	}
 }
 
