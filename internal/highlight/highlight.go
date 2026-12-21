@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -170,7 +171,7 @@ func highlight(content string) (string, error) {
 	doc, err := html.ParseWithOptions(strings.NewReader(content), html.ParseOptionEnableScripting(false))
 	if err != nil {
 		// html.Parse fails only when its reader fails, and a strings.Reader does not.
-		panic(err)
+		return "", fmt.Errorf("parse the content as HTML: %w", err)
 	}
 
 	var body *html.Node
@@ -245,7 +246,7 @@ func highlight(content string) (string, error) {
 			if err != nil {
 				// html.ParseFragment fails only when its reader fails, and a strings.Reader
 				// does not.
-				panic(err)
+				return "", fmt.Errorf("parse the highlighted code as HTML: %w", err)
 			}
 			// BUG(port): a pre with two code elements that have a lexer crashes. bs4 raises
 			// ValueError for the second one, as the first one detached the pre.

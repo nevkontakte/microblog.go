@@ -284,9 +284,9 @@ func (s *Session) Insert(ctx context.Context, row Row) error {
 	return nil
 }
 
-// Update writes the named columns of the row, found by its id. The names are constants
-// of the caller, so a name that is not a column of the row, or the name id, is a
-// programming error: Update panics.
+// Update writes the named columns of the row, found by its id. It returns an error when a
+// name is not a column of the row, when a name is id, and when the row has no id column.
+// The names are constants of the caller, so these errors are defects of the caller.
 func (s *Session) Update(ctx context.Context, row Row, names ...string) error {
 	byName := map[string]column{}
 	for _, col := range columns(row) {
@@ -295,9 +295,12 @@ func (s *Session) Update(ctx context.Context, row Row, names ...string) error {
 	var sets []string
 	var args []any
 	for _, name := range names {
+		if name == "id" {
+			return fmt.Errorf("update %s: the id column cannot change", row.TableName())
+		}
 		col, ok := byName[name]
-		if !ok || name == "id" {
-			panic(fmt.Sprintf("update %s: unknown column %q", row.TableName(), name))
+		if !ok {
+			return fmt.Errorf("update %s: unknown column %q", row.TableName(), name)
 		}
 		sets = append(sets, name+" = ?")
 		args = append(args, col.field.Interface())
@@ -307,7 +310,7 @@ func (s *Session) Update(ctx context.Context, row Row, names ...string) error {
 	}
 	id, ok := byName["id"]
 	if !ok {
-		panic(fmt.Sprintf("update %s: no id column", row.TableName()))
+		return fmt.Errorf("update %s: no id column", row.TableName())
 	}
 	// The table and column names come from code: TableName and the struct tags.
 	query := fmt.Sprintf("UPDATE %s SET %s WHERE id = ?", row.TableName(), strings.Join(sets, ", "))
