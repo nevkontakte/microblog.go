@@ -12,8 +12,20 @@ it to all open PRs. Guidance that is not in this file is lost to the next sessio
 
 **1.1. Handle every error.** Do not discard an error with `_` unless a comment says why.
 
-**1.2. Panic only for a defect in the program.** Input from a user or from the network
-never causes a panic. It causes an error.
+**1.2. Return an error. Panic only for a failure that "never" happens.**
+
+- Return an error for a failure that can occur in normal execution. What is normal depends
+  on the context: it is a failure that is likely to occur. Examples are input from a user
+  or from the network, a file that does not exist, and a request that fails. A faulty CPU
+  is not normal, unless the program runs on so many machines that one is likely to have a
+  fault.
+- Also return an error for an unusual failure, by default. A panic is correct only when an
+  error result makes the API hard to use for a failure that "never" occurs. Such a failure
+  is usually a defect of the program. When the function already returns an error, return
+  an error also for this failure.
+- A panic is also correct when the program cannot continue at all. A panic is a crash, not
+  an exception. It does not always stop the process: a panic in the handler of an HTTP
+  request ends that request, and the server continues.
 
 **1.3. Add context when you return an error.** The context names the operation that failed
 and its subject: `fmt.Errorf("look up %s: %w", host, err)`. Name the function that failed,
