@@ -882,7 +882,7 @@ func NewRemoteObject(rawObject RawObject, actor BaseActor) (*RemoteObject, error
 		return nil, fmt.Errorf("get the actor ID of the remote object: %w", err)
 	}
 	if actor.APID() != actorID {
-		return nil, fmt.Errorf("Invalid actor %s", actor.APID())
+		return nil, fmt.Errorf("check the actor of the remote object: actor %s is not the actor %s of the object", actor.APID(), actorID)
 	}
 	return &RemoteObject{ObjectData: ObjectData(rawObject), actor: actor}, nil
 }
@@ -891,9 +891,9 @@ func NewRemoteObject(rawObject RawObject, actor BaseActor) (*RemoteObject, error
 // actor is LocalActor when the object is from this server. Otherwise it is actor, when
 // actor is not nil, and else the actor that Fetch gives.
 //
-// It panics when actor is not nil, the object is from another server and the ID of
-// actor is not the ID of the actor of the object: it is a defect of the caller. It
-// returns the errors of GetActorID, Fetch, NewRemoteActor and NewRemoteObject.
+// It returns an error when actor is not nil, the object is from another server and the
+// ID of actor is not the ID of the actor of the object. It also returns the errors of
+// GetActorID, Fetch, NewRemoteActor and NewRemoteObject.
 func RemoteObjectFromRawObject(ctx context.Context, rawObject RawObject, actor BaseActor) (*RemoteObject, error) {
 	// Pre-fetch the actor
 	actorID, err := GetActorID(rawObject)
@@ -901,14 +901,16 @@ func RemoteObjectFromRawObject(ctx context.Context, rawObject RawObject, actor B
 		return nil, fmt.Errorf("get the actor ID of the object to pre-fetch its actor: %w", err)
 	}
 	var remoteObjectActor BaseActor
-	if actorID == LocalActor.APID() {
+	switch {
+	case actorID == LocalActor.APID():
 		remoteObjectActor = LocalActor
-	} else if actor != nil {
+	case actor != nil:
 		if actor.APID() != actorID {
-			panic(fmt.Sprintf("Invalid actor, got %s, expected %s", actor.APID(), actorID))
+			// The object comes from the network, so a mismatch is invalid input.
+			return nil, fmt.Errorf("check the given actor of the object: got %s, expected %s", actor.APID(), actorID)
 		}
 		remoteObjectActor = actor
-	} else {
+	default:
 		fetchID, err := GetActorID(rawObject)
 		if err != nil {
 			return nil, fmt.Errorf("get the actor ID of the object to fetch its actor: %w", err)
