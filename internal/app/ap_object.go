@@ -272,20 +272,20 @@ func (o ObjectData) Tags() ([]RawObject, error) {
 
 // InlinedImages implements BaseObject.InlinedImages.
 func (o ObjectData) InlinedImages() (map[string]struct{}, error) {
-	imageURLs := map[string]struct{}{}
 	content, err := o.Content()
 	if err != nil {
 		return nil, fmt.Errorf("read the content for the inlined images: %w", err)
 	}
 	if content == nil {
-		return imageURLs, nil
+		return map[string]struct{}{}, nil
 	}
 
 	doc, err := html.ParseWithOptions(strings.NewReader(*content), html.ParseOptionEnableScripting(false))
 	if err != nil {
-		return nil, fmt.Errorf("html.Parse the content of the object: %w", err)
+		return nil, fmt.Errorf("parse the content of the object as HTML: %w", err)
 	}
 
+	imageURLs := map[string]struct{}{}
 	for node := range doc.Descendants() {
 		if node.Type != html.ElementNode || node.Data != "img" {
 			continue
@@ -348,12 +348,9 @@ func (o ObjectData) Attachments() ([]Attachment, error) {
 			return nil, fmt.Errorf("read the attachments of the object: url of %v is missing or not a string", obj)
 		}
 		proxiedURL := media.ProxiedMediaURL(attachmentURL)
-		mediaType := ""
-		if value, ok := obj["mediaType"]; ok {
-			mediaType, ok = value.(string)
-			if !ok {
-				return nil, fmt.Errorf("read the attachments of the object: mediaType of %v is not a string", obj)
-			}
+		mediaType, err := optionalString(obj, "mediaType")
+		if err != nil {
+			return nil, fmt.Errorf("read the attachments of the object: %v: %w", obj, err)
 		}
 		var resizedURL any
 		if strings.HasPrefix(mediaType, "image") {
@@ -389,12 +386,9 @@ func (o ObjectData) Attachments() ([]Attachment, error) {
 		if linkType, _ := link["type"].(string); linkType != "Link" {
 			continue
 		}
-		linkMediaType := ""
-		if value, ok := link["mediaType"]; ok {
-			linkMediaType, ok = value.(string)
-			if !ok {
-				return nil, fmt.Errorf("read the video links of the object: mediaType of %v is not a string", link)
-			}
+		linkMediaType, err := optionalString(link, "mediaType")
+		if err != nil {
+			return nil, fmt.Errorf("read the video links of the object: %v: %w", link, err)
 		}
 		if strings.HasPrefix(linkMediaType, "video") {
 			href, ok := link["href"].(string)
@@ -413,52 +407,68 @@ func (o ObjectData) Attachments() ([]Attachment, error) {
 			}
 			attachments = append(attachments, *attachment)
 			break
-		} else if linkMediaType == "application/x-mpegURL" {
-			rawTags := []any{}
-			if value, ok := link["tag"]; ok {
-				rawTags = AsList(value)
+		}
+		if linkMediaType != "application/x-mpegURL" {
+			continue
+		}
+		rawTags := []any{}
+		if value, ok := link["tag"]; ok {
+			rawTags = AsList(value)
+		}
+		for _, rawTag := range rawTags {
+			tag, ok := asObject(rawTag)
+			if !ok {
+				return nil, fmt.Errorf("read the video links of the object: tag %v is not an object", rawTag)
 			}
-			for _, rawTag := range rawTags {
-				tag, ok := asObject(rawTag)
-				if !ok {
-					return nil, fmt.Errorf("read the video links of the object: tag %v is not an object", rawTag)
-				}
-				tagMediaType := ""
-				if value, ok := tag["mediaType"]; ok {
-					tagMediaType, ok = value.(string)
-					if !ok {
-						return nil, fmt.Errorf("read the video links of the object: mediaType of the tag %v is not a string", tag)
-					}
-				}
-				if strings.HasPrefix(tagMediaType, "video") {
-					href, ok := tag["href"].(string)
-					if !ok {
-						return nil, fmt.Errorf("read the video links of the object: href of the tag %v is missing or not a string", tag)
-					}
-					proxiedURL := media.ProxiedMediaURL(href)
-					attachment, err := ParseAttachment(RawObject{
-						"type":       "Video",
-						"mediaType":  tagMediaType,
-						"url":        href,
-						"proxiedUrl": proxiedURL,
-					})
-					if err != nil {
-						return nil, fmt.Errorf("parse the video tag attachment of the object: %w", err)
-					}
-					attachments = append(attachments, *attachment)
-					break
-				}
+			tagMediaType, err := optionalString(tag, "mediaType")
+			if err != nil {
+				return nil, fmt.Errorf("read the video links of the object: tag %v: %w", tag, err)
 			}
+			if !strings.HasPrefix(tagMediaType, "video") {
+				continue
+			}
+			href, ok := tag["href"].(string)
+			if !ok {
+				return nil, fmt.Errorf("read the video links of the object: href of the tag %v is missing or not a string", tag)
+			}
+			proxiedURL := media.ProxiedMediaURL(href)
+			attachment, err := ParseAttachment(RawObject{
+				"type":       "Video",
+				"mediaType":  tagMediaType,
+				"url":        href,
+				"proxiedUrl": proxiedURL,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("parse the video tag attachment of the object: %w", err)
+			}
+			attachments = append(attachments, *attachment)
+			break
 		}
 	}
 	return attachments, nil
+}
+
+// optionalString returns the string under key of obj, as Python's obj.get(key, "") does.
+// It returns "" when obj has no key, and an error when the value is not a string, also
+// when it is nil.
+func optionalString(obj RawObject, key string) (string, error) {
+	value, ok := obj[key]
+	if !ok {
+		return "", nil
+	}
+	s, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("%s %v is not a string", key, value)
+	}
+	return s, nil
 }
 
 // URL implements BaseObject.URL.
 func (o ObjectData) URL() (string, error) {
 	if objURL, ok := o["url"].(string); ok && objURL != "" {
 		return objURL, nil
-	} else if RawObject(o).Truthy("url") {
+	}
+	if RawObject(o).Truthy("url") {
 		for _, rawURL := range AsList(o["url"]) {
 			// BUG(port): the spec allows a link as a "url", and a link can be an IRI string.
 			// The original fails when it reads such an item.
@@ -474,7 +484,8 @@ func (o ObjectData) URL() (string, error) {
 				return href, nil
 			}
 
-			// BUG(port): the original raises a KeyError when the item has no mediaType.
+			// BUG(port): the spec makes "mediaType" optional, and the original raises a
+			// KeyError when an item that is not a Link has none.
 			mediaType, ok := u["mediaType"]
 			if !ok {
 				return "", fmt.Errorf("read the url of the object: item %v has no mediaType", u)
@@ -840,8 +851,9 @@ func (a Attachment) Mimetype() string {
 	}
 	if mimetype == "" {
 		mimetype, _ = guessMediaType(a.URL).(string)
-		// Go's media type of an extension can have a parameter, "text/html; charset=utf-8".
-		// A media type of a remote object keeps its parameter, as in the original.
+		// Go's media type of an extension can have a parameter, "text/html; charset=utf-8",
+		// and Python's has none. A media type from the object keeps its parameter, as in
+		// the original.
 		mimetype, _, _ = strings.Cut(mimetype, ";")
 	}
 
