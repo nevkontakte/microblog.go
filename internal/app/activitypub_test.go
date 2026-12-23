@@ -64,44 +64,32 @@ func TestRawObjectTruthy(t *testing.T) {
 	}
 }
 
-func TestVisibilityEnum(t *testing.T) {
+func TestVisibilityEnumGetDisplayName(t *testing.T) {
 	tests := []struct {
-		v           VisibilityEnum
-		wantValue   string
-		wantDisplay string
+		v    VisibilityEnum
+		want string
 	}{
-		{VisibilityPublic, "public", "Public - sent to followers and visible on the homepage"},
-		{VisibilityUnlisted, "unlisted", "Unlisted - like public, but hidden from the homepage"},
-		{VisibilityFollowersOnly, "followers-only", "Followers only"},
-		{VisibilityDirect, "direct", "Direct - only visible for mentioned actors"},
+		{VisibilityPublic, "Public - sent to followers and visible on the homepage"},
+		{VisibilityUnlisted, "Unlisted - like public, but hidden from the homepage"},
+		{VisibilityFollowersOnly, "Followers only"},
+		{VisibilityDirect, "Direct - only visible for mentioned actors"},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.v), func(t *testing.T) {
-			if got := tt.v.Value(); got != tt.wantValue {
-				t.Errorf("want: VisibilityEnum(%q).Value() returns %q; got: %q", tt.v, tt.wantValue, got)
-			}
-			if got := tt.v.GetDisplayName(); got != tt.wantDisplay {
-				t.Errorf("want: VisibilityEnum(%q).GetDisplayName() returns %q; got: %q", tt.v, tt.wantDisplay, got)
+			if got := tt.v.GetDisplayName(); got != tt.want {
+				t.Errorf("want: VisibilityEnum(%q).GetDisplayName() returns %q; got: %q", tt.v, tt.want, got)
 			}
 		})
 	}
 }
 
-func TestVisibilityEnumUnknownPanics(t *testing.T) {
-	methods := map[string]func(VisibilityEnum) string{
-		"Value":          VisibilityEnum.Value,
-		"GetDisplayName": VisibilityEnum.GetDisplayName,
-	}
-	for name, method := range methods {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				if recover() == nil {
-					t.Errorf("want: VisibilityEnum(%q).%s() panics; got: no panic", "NOPE", name)
-				}
-			}()
-			method("NOPE")
-		})
-	}
+func TestVisibilityEnumGetDisplayNameUnknownPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Errorf("want: VisibilityEnum(%q).GetDisplayName() panics; got: no panic", "NOPE")
+		}
+	}()
+	VisibilityEnum("NOPE").GetDisplayName()
 }
 
 func TestAsList(t *testing.T) {

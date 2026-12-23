@@ -260,7 +260,9 @@ reviewer who finds a construct that this section does not list reports it as an 
 - **`enum.Enum`** → `type X string` with constants (names in §4).
   - The value of a constant is the Python member's name (`"PUBLIC"`), because SQLAlchemy
     stores names ([0003](../docs/adr/0003-keep-wire-and-disk-compatibility.md)).
-  - Where the original uses `.value`, a method gives it.
+  - The enum has no method for the member's value. Where the original uses `.value`, the
+    port converts the name at that place. The one use is `notification_type.value` in
+    `boxes.py:59`, which becomes `strings.ToLower(string(t))` (review of #82).
 - **`int`** → `int64` for columns and IDs, `int` for all other values.
 - **`float`** → `float64`.
 - **The truth value of a typed value (`if x:`)** → an explicit test that the type gives:
