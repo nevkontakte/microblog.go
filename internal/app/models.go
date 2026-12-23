@@ -8,12 +8,14 @@ package app
 
 import (
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/text"
+	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
 
 // ObjectRevision is an earlier version of an object of the outbox.
@@ -77,7 +79,8 @@ func (a *Actor) Handle() string {
 func (a *Actor) Server() string {
 	u, err := url.Parse(a.APIDColumn)
 	if err != nil {
-		// The rulebook takes the path of a URL without a host (urlparse(u).hostname).
+		// BUG(port): urlparse raises ValueError here, but BaseActor.Server has no error
+		// result. The ID of a saved actor is the URL that the server fetched, so it parses.
 		return ""
 	}
 	return text.PyLower(u.Hostname())
@@ -261,8 +264,7 @@ type OutboxObject struct {
 	// Revisions holds the earlier versions of the object. Each has the keys "ap_object"
 	// (the object), "source" (a string or null) and "updated" (the "updated", else the
 	// "published" value of that object). This is not the form of ObjectRevision, which
-	// the original does not use. SQL NULL and JSON null scan to nil, and [] to an empty
-	// slice.
+	// the original does not use. nil is NULL.
 	Revisions           []map[string]any `db:"revisions"`
 	APPublishedAtColumn time.Time        `db:"ap_published_at,default=now"`
 	VisibilityColumn    VisibilityEnum   `db:"visibility"`
@@ -434,16 +436,147 @@ func (o *OutboxObject) OGMeta() []map[string]any {
 func (o *OutboxObject) URL() (string, error) {
 	// XXX: rewrite old URL here for compat
 	if o.APTypeColumn == "Article" && o.Slug != nil && *o.Slug != "" && o.PublicID != "" {
-		// public_id[:7] gives a shorter ID whole. The server writes 32 characters, so only a
-		// row of another writer is shorter.
-		publicID := o.PublicID[:min(7, len(o.PublicID))]
-		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, publicID, *o.Slug), nil
+		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, o.PublicID[:7], *o.Slug), nil
 	}
 	objectURL, err := o.ObjectData.URL()
 	if err != nil {
 		return "", fmt.Errorf("read the URL of the outbox object %s: %w", o.APIDColumn, err)
 	}
 	return objectURL, nil
+}
+
+// Follower is an actor that follows the local actor.
+type Follower struct {
+	ID            int64     `db:"id"`
+	CreatedAt     time.Time `db:"created_at,default=now"`
+	UpdatedAt     time.Time `db:"updated_at,default=now"`
+	ActorID       int64     `db:"actor_id"`
+	InboxObjectID int64     `db:"inbox_object_id"`
+	APActorID     string    `db:"ap_actor_id"`
+
+	// Actor is the actor of ActorID, or nil when the query does not load it.
+	Actor *Actor
+	// InboxObject is the object of InboxObjectID, or nil when the query does not load it.
+	InboxObject *InboxObject
+}
+
+// TableName implements database.Row.
+func (m *Follower) TableName() string {
+	return "follower"
+}
+
+// Following is an actor that the local actor follows.
+type Following struct {
+	ID             int64     `db:"id"`
+	CreatedAt      time.Time `db:"created_at,default=now"`
+	UpdatedAt      time.Time `db:"updated_at,default=now"`
+	ActorID        int64     `db:"actor_id"`
+	OutboxObjectID int64     `db:"outbox_object_id"`
+	APActorID      string    `db:"ap_actor_id"`
+
+	// Actor is the actor of ActorID, or nil when the query does not load it.
+	Actor *Actor
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+}
+
+// TableName implements database.Row.
+func (m *Following) TableName() string {
+	return "following"
+}
+
+// IncomingActivity is a received activity in the queue of the incoming worker.
+type IncomingActivity struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	// An incoming activity can be a webmention.
+	WebmentionSource *string `db:"webmention_source"`
+	// Or an ActivityPub object.
+	SentByAPActorID *string `db:"sent_by_ap_actor_id"`
+	APID            *string `db:"ap_id"`
+	// APObject is the received object. nil is NULL.
+	APObject RawObject `db:"ap_object"`
+	Tries    int64     `db:"tries"`
+	// NextTry is nil when there is no other try.
+	NextTry     *time.Time `db:"next_try,default=now"`
+	LastTry     *time.Time `db:"last_try"`
+	IsProcessed bool       `db:"is_processed"`
+	IsErrored   bool       `db:"is_errored"`
+	// Error is the text of the last error.
+	Error *string `db:"error"`
+}
+
+// TableName implements database.Row.
+func (m *IncomingActivity) TableName() string {
+	return "incoming_activity"
+}
+
+// OutgoingActivity is a delivery in the queue of the outgoing worker.
+type OutgoingActivity struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	// Recipient is the URL that receives the delivery.
+	Recipient      string `db:"recipient"`
+	OutboxObjectID *int64 `db:"outbox_object_id"`
+	// Can also reference an inbox object if it needs to be forwarded.
+	InboxObjectID *int64 `db:"inbox_object_id"`
+	// The source will be the outbox object URL.
+	WebmentionTarget *string `db:"webmention_target"`
+	Tries            int64   `db:"tries"`
+	// NextTry is nil when there is no other try.
+	NextTry        *time.Time `db:"next_try,default=now"`
+	LastTry        *time.Time `db:"last_try"`
+	LastStatusCode *int64     `db:"last_status_code"`
+	LastResponse   *string    `db:"last_response"`
+	IsSent         bool       `db:"is_sent"`
+	IsErrored      bool       `db:"is_errored"`
+	// Error is the text of the last error.
+	Error *string `db:"error"`
+
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+	// InboxObject is the object of InboxObjectID, or nil when the query does not load it.
+	InboxObject *InboxObject
+}
+
+// TableName implements database.Row.
+func (m *OutgoingActivity) TableName() string {
+	return "outgoing_activity"
+}
+
+// AnyboxObject returns the object to deliver: OutboxObject, or else InboxObject. It
+// returns nil when the query did not load the object. It panics when the row has neither
+// ID, which the server never writes.
+func (m *OutgoingActivity) AnyboxObject() AnyboxObject {
+	switch {
+	case m.OutboxObjectID != nil:
+		if m.OutboxObject == nil {
+			return nil
+		}
+		return m.OutboxObject
+	case m.InboxObjectID != nil:
+		if m.InboxObject == nil {
+			return nil
+		}
+		return m.InboxObject
+	default:
+		panic("Should never happen")
+	}
+}
+
+// TaggedOutboxObject is a hashtag of an object of the outbox.
+type TaggedOutboxObject struct {
+	ID             int64  `db:"id"`
+	OutboxObjectID int64  `db:"outbox_object_id"`
+	Tag            string `db:"tag"`
+
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+}
+
+// TableName implements database.Row.
+func (m *TaggedOutboxObject) TableName() string {
+	return "tagged_outbox_object"
 }
 
 // Upload is an uploaded file.
@@ -489,6 +622,221 @@ type OutboxObjectAttachment struct {
 // TableName implements database.Row.
 func (m *OutboxObjectAttachment) TableName() string {
 	return "outbox_object_attachment"
+}
+
+// IndieAuthAuthorizationRequest is an IndieAuth authorization that the user accepted.
+type IndieAuthAuthorizationRequest struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	Code      string    `db:"code"`
+	// Scope is a list of scopes, separated by spaces.
+	Scope               string  `db:"scope"`
+	RedirectURI         string  `db:"redirect_uri"`
+	ClientID            string  `db:"client_id"`
+	CodeChallenge       *string `db:"code_challenge"`
+	CodeChallengeMethod *string `db:"code_challenge_method"`
+	IsUsed              bool    `db:"is_used"`
+}
+
+// TableName implements database.Row.
+func (m *IndieAuthAuthorizationRequest) TableName() string {
+	return "indieauth_authorization_request"
+}
+
+// IndieAuthAccessToken is an access token.
+type IndieAuthAccessToken struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	// Will be null for personal access tokens.
+	IndieAuthAuthorizationRequestID *int64  `db:"indieauth_authorization_request_id"`
+	AccessToken                     string  `db:"access_token"`
+	RefreshToken                    *string `db:"refresh_token"`
+	// ExpiresIn is the lifetime of the token in seconds, from CreatedAt.
+	ExpiresIn int64 `db:"expires_in"`
+	// Scope is a list of scopes, separated by spaces.
+	Scope        string `db:"scope"`
+	IsRevoked    bool   `db:"is_revoked"`
+	WasRefreshed bool   `db:"was_refreshed"`
+
+	// IndieAuthAuthorizationRequest is the request of IndieAuthAuthorizationRequestID, or
+	// nil when the ID is nil or the query does not load it.
+	IndieAuthAuthorizationRequest *IndieAuthAuthorizationRequest
+}
+
+// TableName implements database.Row.
+func (m *IndieAuthAccessToken) TableName() string {
+	return "indieauth_access_token"
+}
+
+// OAuthClient is a registered OAuth client.
+type OAuthClient struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	// ClientName to RedirectURIs, and ClientURI to Scope, come from the request.
+	ClientName   string    `db:"client_name"`
+	RedirectURIs *[]string `db:"redirect_uris"`
+	// Optional in the request.
+	ClientURI *string `db:"client_uri"`
+	LogoURI   *string `db:"logo_uri"`
+	Scope     *string `db:"scope"`
+	// ClientID and ClientSecret are the response.
+	ClientID     string `db:"client_id"`
+	ClientSecret string `db:"client_secret"`
+}
+
+// TableName implements database.Row.
+func (m *OAuthClient) TableName() string {
+	return "oauth_client"
+}
+
+// WebmentionType is the kind of a Webmention. Its constants hold the names of the members
+// of the original, which the database stores.
+type WebmentionType string
+
+// The members of WebmentionType.
+const (
+	WebmentionTypeUnknown WebmentionType = "UNKNOWN"
+	WebmentionTypeLike    WebmentionType = "LIKE"
+	WebmentionTypeReply   WebmentionType = "REPLY"
+	WebmentionTypeRepost  WebmentionType = "REPOST"
+)
+
+// Webmention is a received Webmention.
+type Webmention struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	IsDeleted bool      `db:"is_deleted"`
+	// Source is the URL of the page that mentions Target.
+	Source string `db:"source"`
+	// SourceMicroformats is the parsed microformats2 data of the source page. nil is NULL.
+	SourceMicroformats map[string]any `db:"source_microformats"`
+	Target             string         `db:"target"`
+	OutboxObjectID     int64          `db:"outbox_object_id"`
+	// WebmentionType is nil for rows of an old version of the original.
+	WebmentionType *WebmentionType `db:"webmention_type"`
+
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+}
+
+// TableName implements database.Row.
+func (m *Webmention) TableName() string {
+	return "webmention"
+}
+
+// AsFacepileItem returns the author of the Webmention, from SourceMicroformats. It
+// returns nil when there are no microformats or no author, and also when the data does
+// not have the expected form. In the last case, it logs a warning.
+func (m *Webmention) AsFacepileItem() *webmention.Webmention {
+	if len(m.SourceMicroformats) == 0 {
+		return nil
+	}
+	// TODO: return a facepile with the unknown image
+	failed := fmt.Sprintf("Failed to generate facefile item for Webmention id=%d", m.ID)
+	rawItems, ok := m.SourceMicroformats["items"].([]any)
+	if !ok {
+		slog.Warn(failed)
+		return nil
+	}
+	items := []map[string]any{}
+	for _, rawItem := range rawItems {
+		// An item that is not an object stays as a nil map. FromMicroformats fails only
+		// when it reaches it, as the original does.
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			item = nil
+		}
+		items = append(items, item)
+	}
+	face, err := webmention.FromMicroformats(items, m.Source)
+	if err != nil {
+		slog.Warn(failed)
+		return nil
+	}
+	return face
+}
+
+// PollAnswer is a vote of an actor in a poll of the local actor.
+type PollAnswer struct {
+	ID             int64     `db:"id"`
+	CreatedAt      time.Time `db:"created_at,default=now"`
+	OutboxObjectID int64     `db:"outbox_object_id"`
+	// oneOf|anyOf
+	PollType      string `db:"poll_type"`
+	InboxObjectID int64  `db:"inbox_object_id"`
+	ActorID       int64  `db:"actor_id"`
+	// Name is the name of the chosen poll item.
+	Name string `db:"name"`
+
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+	// InboxObject is the object of InboxObjectID, or nil when the query does not load it.
+	InboxObject *InboxObject
+	// Actor is the actor of ActorID, or nil when the query does not load it.
+	Actor *Actor
+}
+
+// TableName implements database.Row.
+func (m *PollAnswer) TableName() string {
+	return "poll_answer"
+}
+
+// NotificationType is the kind of a notification. Its constants hold the names of the
+// members of the original, which the database stores.
+type NotificationType string
+
+// The members of NotificationType.
+const (
+	NotificationTypeNewFollower             NotificationType = "NEW_FOLLOWER"
+	NotificationTypePendingIncomingFollower NotificationType = "PENDING_INCOMING_FOLLOWER"
+	NotificationTypeRejectedFollower        NotificationType = "REJECTED_FOLLOWER"
+	NotificationTypeUnfollow                NotificationType = "UNFOLLOW"
+	NotificationTypeFollowRequestAccepted   NotificationType = "FOLLOW_REQUEST_ACCEPTED"
+	NotificationTypeFollowRequestRejected   NotificationType = "FOLLOW_REQUEST_REJECTED"
+	NotificationTypeMove                    NotificationType = "MOVE"
+	NotificationTypeLike                    NotificationType = "LIKE"
+	NotificationTypeUndoLike                NotificationType = "UNDO_LIKE"
+	NotificationTypeAnnounce                NotificationType = "ANNOUNCE"
+	NotificationTypeUndoAnnounce            NotificationType = "UNDO_ANNOUNCE"
+	NotificationTypeMention                 NotificationType = "MENTION"
+	NotificationTypeNewWebmention           NotificationType = "NEW_WEBMENTION"
+	NotificationTypeUpdatedWebmention       NotificationType = "UPDATED_WEBMENTION"
+	NotificationTypeDeletedWebmention       NotificationType = "DELETED_WEBMENTION"
+	// incoming
+	NotificationTypeBlocked   NotificationType = "BLOCKED"
+	NotificationTypeUnblocked NotificationType = "UNBLOCKED"
+	// outgoing
+	NotificationTypeBlock   NotificationType = "BLOCK"
+	NotificationTypeUnblock NotificationType = "UNBLOCK"
+)
+
+// Notification is a notification for the user.
+type Notification struct {
+	ID               int64             `db:"id"`
+	CreatedAt        time.Time         `db:"created_at,default=now"`
+	NotificationType *NotificationType `db:"notification_type"`
+	IsNew            bool              `db:"is_new,default=true"`
+	ActorID          *int64            `db:"actor_id"`
+	OutboxObjectID   *int64            `db:"outbox_object_id"`
+	InboxObjectID    *int64            `db:"inbox_object_id"`
+	WebmentionID     *int64            `db:"webmention_id"`
+	// IsAccepted and IsRejected are nil until the user answers a follow request.
+	IsAccepted *bool `db:"is_accepted"`
+	IsRejected *bool `db:"is_rejected"`
+
+	// Actor is the actor of ActorID, or nil when the query does not load it.
+	Actor *Actor
+	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
+	OutboxObject *OutboxObject
+	// InboxObject is the object of InboxObjectID, or nil when the query does not load it.
+	InboxObject *InboxObject
+	// Webmention is the Webmention of WebmentionID, or nil when the query does not load it.
+	Webmention *Webmention
+}
+
+// TableName implements database.Row.
+func (m *Notification) TableName() string {
+	return "notifications"
 }
 
 // PORT STATUS: confidence=high todos=0
