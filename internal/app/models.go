@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
+	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/text"
 	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
@@ -79,8 +80,7 @@ func (a *Actor) Handle() string {
 func (a *Actor) Server() string {
 	u, err := url.Parse(a.APIDColumn)
 	if err != nil {
-		// BUG(port): urlparse raises ValueError here, but BaseActor.Server has no error
-		// result. The ID of a saved actor is the URL that the server fetched, so it parses.
+		// The rulebook takes the path of a URL without a host (urlparse(u).hostname).
 		return ""
 	}
 	return text.PyLower(u.Hostname())
@@ -264,7 +264,8 @@ type OutboxObject struct {
 	// Revisions holds the earlier versions of the object. Each has the keys "ap_object"
 	// (the object), "source" (a string or null) and "updated" (the "updated", else the
 	// "published" value of that object). This is not the form of ObjectRevision, which
-	// the original does not use. nil is NULL.
+	// the original does not use. SQL NULL and JSON null scan to nil, and [] to an empty
+	// slice.
 	Revisions           []map[string]any `db:"revisions"`
 	APPublishedAtColumn time.Time        `db:"ap_published_at,default=now"`
 	VisibilityColumn    VisibilityEnum   `db:"visibility"`
@@ -436,7 +437,10 @@ func (o *OutboxObject) OGMeta() []map[string]any {
 func (o *OutboxObject) URL() (string, error) {
 	// XXX: rewrite old URL here for compat
 	if o.APTypeColumn == "Article" && o.Slug != nil && *o.Slug != "" && o.PublicID != "" {
-		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, o.PublicID[:7], *o.Slug), nil
+		// public_id[:7] gives a shorter ID whole. The server writes 32 characters, so only a
+		// row of another writer is shorter.
+		publicID := o.PublicID[:min(7, len(o.PublicID))]
+		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, publicID, *o.Slug), nil
 	}
 	objectURL, err := o.ObjectData.URL()
 	if err != nil {
@@ -566,9 +570,10 @@ func (m *OutgoingActivity) AnyboxObject() AnyboxObject {
 
 // TaggedOutboxObject is a hashtag of an object of the outbox.
 type TaggedOutboxObject struct {
-	ID             int64  `db:"id"`
-	OutboxObjectID int64  `db:"outbox_object_id"`
-	Tag            string `db:"tag"`
+	ID             int64 `db:"id"`
+	OutboxObjectID int64 `db:"outbox_object_id"`
+	// Tag is the name of the hashtag, without the "#", in lower case.
+	Tag string `db:"tag"`
 
 	// OutboxObject is the object of OutboxObjectID, or nil when the query does not load it.
 	OutboxObject *OutboxObject
@@ -651,8 +656,8 @@ type IndieAuthAccessToken struct {
 	IndieAuthAuthorizationRequestID *int64  `db:"indieauth_authorization_request_id"`
 	AccessToken                     string  `db:"access_token"`
 	RefreshToken                    *string `db:"refresh_token"`
-	// ExpiresIn is the lifetime of the token in seconds, from CreatedAt.
-	ExpiresIn int64 `db:"expires_in"`
+	// ExpiresIn is the lifetime of the token, from CreatedAt.
+	ExpiresIn database.Duration[config.Seconds] `db:"expires_in"`
 	// Scope is a list of scopes, separated by spaces.
 	Scope        string `db:"scope"`
 	IsRevoked    bool   `db:"is_revoked"`
@@ -673,8 +678,8 @@ type OAuthClient struct {
 	ID        int64     `db:"id"`
 	CreatedAt time.Time `db:"created_at,default=now"`
 	// ClientName to RedirectURIs, and ClientURI to Scope, come from the request.
-	ClientName   string    `db:"client_name"`
-	RedirectURIs *[]string `db:"redirect_uris"`
+	ClientName   string   `db:"client_name"`
+	RedirectURIs []string `db:"redirect_uris"`
 	// Optional in the request.
 	ClientURI *string `db:"client_uri"`
 	LogoURI   *string `db:"logo_uri"`
@@ -732,39 +737,45 @@ func (m *Webmention) AsFacepileItem() *webmention.Webmention {
 		return nil
 	}
 	// TODO: return a facepile with the unknown image
-	failed := fmt.Sprintf("Failed to generate facefile item for Webmention id=%d", m.ID)
+	warning := fmt.Sprintf("Failed to generate facefile item for Webmention id=%d", m.ID)
 	rawItems, ok := m.SourceMicroformats["items"].([]any)
 	if !ok {
-		slog.Warn(failed)
+		slog.Warn(warning)
 		return nil
 	}
 	items := []map[string]any{}
 	for _, rawItem := range rawItems {
-		// An item that is not an object stays as a nil map. FromMicroformats fails only
+		// An item that is not an object becomes a nil map. FromMicroformats fails only
 		// when it reaches it, as the original does.
-		item, ok := rawItem.(map[string]any)
-		if !ok {
-			item = nil
-		}
+		item, _ := rawItem.(map[string]any)
 		items = append(items, item)
 	}
 	face, err := webmention.FromMicroformats(items, m.Source)
 	if err != nil {
-		slog.Warn(failed)
+		slog.Warn(warning)
 		return nil
 	}
 	return face
 }
+
+// PollType is the kind of a poll, as the property of a Question names its items. The
+// database stores the value of the constant.
+type PollType string
+
+// The kinds of a poll.
+const (
+	PollTypeOneOf PollType = "oneOf"
+	PollTypeAnyOf PollType = "anyOf"
+)
 
 // PollAnswer is a vote of an actor in a poll of the local actor.
 type PollAnswer struct {
 	ID             int64     `db:"id"`
 	CreatedAt      time.Time `db:"created_at,default=now"`
 	OutboxObjectID int64     `db:"outbox_object_id"`
-	// oneOf|anyOf
-	PollType      string `db:"poll_type"`
-	InboxObjectID int64  `db:"inbox_object_id"`
-	ActorID       int64  `db:"actor_id"`
+	PollType       PollType  `db:"poll_type"`
+	InboxObjectID  int64     `db:"inbox_object_id"`
+	ActorID        int64     `db:"actor_id"`
 	// Name is the name of the chosen poll item.
 	Name string `db:"name"`
 
