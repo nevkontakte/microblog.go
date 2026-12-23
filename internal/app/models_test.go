@@ -18,6 +18,7 @@ import (
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
+	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
 
 // openOriginalDB opens a new database with the rows of testdata/models.sql, which the
@@ -490,6 +491,44 @@ func TestRelatesToAnyboxObject(t *testing.T) {
 	}
 }
 
+func TestOutgoingActivityAnyboxObject(t *testing.T) {
+	id := int64(1)
+	inbox, outbox := &InboxObject{ID: id}, &OutboxObject{ID: id}
+
+	tests := []struct {
+		name     string
+		activity OutgoingActivity
+		want     AnyboxObject
+	}{
+		{"outbox object", OutgoingActivity{OutboxObjectID: &id, OutboxObject: outbox}, outbox},
+		{"inbox object", OutgoingActivity{InboxObjectID: &id, InboxObject: inbox}, inbox},
+		{
+			"outbox ID comes first",
+			OutgoingActivity{OutboxObjectID: &id, OutboxObject: outbox, InboxObjectID: &id, InboxObject: inbox},
+			outbox,
+		},
+		{"outbox object not loaded", OutgoingActivity{OutboxObjectID: &id}, nil},
+		{"inbox object not loaded", OutgoingActivity{InboxObjectID: &id}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.activity.AnyboxObject(); got != tt.want {
+				t.Errorf("want: OutgoingActivity.AnyboxObject() returns %T(%p); got: %T(%p)",
+					tt.want, tt.want, got, got)
+			}
+		})
+	}
+}
+
+func TestOutgoingActivityAnyboxObjectWithoutIDPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("want: OutgoingActivity.AnyboxObject() panics without an ID; got: no panic")
+		}
+	}()
+	(&OutgoingActivity{}).AnyboxObject()
+}
+
 func TestUploadIsImage(t *testing.T) {
 	tests := []struct {
 		contentType string
@@ -506,6 +545,57 @@ func TestUploadIsImage(t *testing.T) {
 			upload := &Upload{ContentType: tt.contentType}
 			if got := upload.IsImage(); got != tt.want {
 				t.Errorf("want: Upload{ContentType: %q}.IsImage() returns %v; got: %v", tt.contentType, tt.want, got)
+			}
+		})
+	}
+}
+
+func TestWebmentionAsFacepileItem(t *testing.T) {
+	const (
+		source = "https://blog.example/post"
+		photo  = "https://blog.example/me.png"
+	)
+	author := map[string]any{
+		"type": []any{"h-card"},
+		"properties": map[string]any{
+			"name":  []any{"Ann"},
+			"photo": []any{photo},
+		},
+	}
+	entry := map[string]any{
+		"type":       []any{"h-entry"},
+		"properties": map[string]any{"author": []any{author}},
+	}
+	face := &webmention.Webmention{ActorIconURL: photo, ActorName: "Ann", URL: source}
+
+	tests := []struct {
+		name         string
+		microformats map[string]any
+		want         *webmention.Webmention
+	}{
+		{"nil microformats", nil, nil},
+		{"empty microformats", map[string]any{}, nil},
+		{"no items", map[string]any{"rels": map[string]any{}}, nil},
+		{"items is not a list", map[string]any{"items": "x"}, nil},
+		{"item is not an object", map[string]any{"items": []any{"x"}}, nil},
+		{
+			"h-entry without author",
+			map[string]any{"items": []any{map[string]any{
+				"type":       []any{"h-entry"},
+				"properties": map[string]any{},
+			}}},
+			nil,
+		},
+		{"h-entry", map[string]any{"items": []any{entry}}, face},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &Webmention{ID: 1, Source: source, SourceMicroformats: tt.microformats}
+			got := m.AsFacepileItem()
+			// ReceivedAt is the time of the call.
+			ignore := cmpopts.IgnoreFields(webmention.Webmention{}, "ReceivedAt")
+			if diff := cmp.Diff(tt.want, got, ignore); diff != "" {
+				t.Errorf("Webmention.AsFacepileItem() returned diff (-want,+got):\n%s", diff)
 			}
 		})
 	}
