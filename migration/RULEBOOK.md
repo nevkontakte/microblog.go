@@ -905,6 +905,14 @@ table lists each collision:
   methods `APID`, `APType` and `Handle` return them. The model embeds `ActorObject` as
   its `ap_actor` column
   ([0057](../docs/adr/0057-share-the-base-actor-properties-through-an-embedded-type.md)).
+- The models `InboxObject` and `OutboxObject` embed `ObjectData` as their `ap_object`
+  column
+  ([0058](../docs/adr/0058-share-the-base-object-properties-through-an-embedded-type.md)).
+  Their columns that collide with a method of `BaseObject` get the suffix `Column`:
+  `APTypeColumn`, `APIDColumn`, `APActorIDColumn` (inbox only), `APContextColumn`,
+  `APPublishedAtColumn`, `ActivityObjectAPIDColumn`, `VisibilityColumn` and
+  `OGMetaColumn`. The relation `actor` of `InboxObject` gets the suffix `Relation`:
+  `ActorRelation`. The methods of `BaseObject` return these fields.
 
 **The home of each shared declaration:**
 
