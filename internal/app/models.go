@@ -72,11 +72,12 @@ func (a *Actor) Handle() string {
 	return *a.HandleColumn
 }
 
-// Server implements BaseActor.Server. It returns "" when the ID has no host.
+// Server implements BaseActor.Server. It returns "" when the ID has no host or does not
+// parse.
 func (a *Actor) Server() string {
 	u, err := url.Parse(a.APIDColumn)
 	if err != nil {
-		// The original takes a URL that does not parse as a URL without a host.
+		// The rulebook takes the path of a URL without a host (urlparse(u).hostname).
 		return ""
 	}
 	return text.PyLower(u.Hostname())
@@ -113,8 +114,9 @@ type InboxObject struct {
 	// Only set for activities.
 	ActivityObjectAPIDColumn *string        `db:"activity_object_ap_id"`
 	VisibilityColumn         VisibilityEnum `db:"visibility"`
-	Conversation             *string        `db:"conversation"`
-	HasLocalMention          bool           `db:"has_local_mention"`
+	// Conversation is the ID of the first object of the thread, or nil.
+	Conversation    *string `db:"conversation"`
+	HasLocalMention bool    `db:"has_local_mention"`
 	// Used for Like, Announce and Undo activities.
 	RelatesToInboxObjectID  *int64 `db:"relates_to_inbox_object_id"`
 	RelatesToOutboxObjectID *int64 `db:"relates_to_outbox_object_id"`
@@ -259,15 +261,17 @@ type OutboxObject struct {
 	// Revisions holds the earlier versions of the object. Each has the keys "ap_object"
 	// (the object), "source" (a string or null) and "updated" (the "updated", else the
 	// "published" value of that object). This is not the form of ObjectRevision, which
-	// the original does not use. nil is NULL.
+	// the original does not use. SQL NULL and JSON null scan to nil, and [] to an empty
+	// slice.
 	Revisions           []map[string]any `db:"revisions"`
 	APPublishedAtColumn time.Time        `db:"ap_published_at,default=now"`
 	VisibilityColumn    VisibilityEnum   `db:"visibility"`
-	Conversation        *string          `db:"conversation"`
-	LikesCount          int64            `db:"likes_count"`
-	AnnouncesCount      int64            `db:"announces_count"`
-	RepliesCount        int64            `db:"replies_count"`
-	WebmentionsCount    int64            `db:"webmentions_count"`
+	// Conversation is the ID of the first object of the thread, or nil.
+	Conversation     *string `db:"conversation"`
+	LikesCount       int64   `db:"likes_count"`
+	AnnouncesCount   int64   `db:"announces_count"`
+	RepliesCount     int64   `db:"replies_count"`
+	WebmentionsCount int64   `db:"webmentions_count"`
 	// OGMetaColumn is the Open Graph data of the links of the object. nil is NULL.
 	OGMetaColumn []map[string]any `db:"og_meta"`
 	// For the featured collection.
@@ -312,12 +316,14 @@ func (o *OutboxObject) Actor() BaseActor {
 func (o *OutboxObject) Attachments() ([]Attachment, error) {
 	out := []Attachment{}
 	for _, attachment := range o.OutboxObjectAttachments {
-		url := config.BaseURL +
-			fmt.Sprintf("/attachments/%s/%s", attachment.Upload.ContentHash, attachment.Filename)
+		attachmentURL := fmt.Sprintf("%s/attachments/%s/%s",
+			config.BaseURL, attachment.Upload.ContentHash, attachment.Filename)
 		name := attachment.Filename
 		if attachment.Alt != nil && *attachment.Alt != "" {
 			name = *attachment.Alt
 		}
+		// ParseAttachment reads decoded JSON: a number is a float64, and nil is a missing
+		// value.
 		var width, height, resizedURL any
 		if attachment.Upload.Width != nil {
 			width = float64(*attachment.Upload.Width)
@@ -326,21 +332,22 @@ func (o *OutboxObject) Attachments() ([]Attachment, error) {
 			height = float64(*attachment.Upload.Height)
 		}
 		if attachment.Upload.HasThumbnail {
-			resizedURL = config.BaseURL +
-				fmt.Sprintf("/attachments/thumbnails/%s/%s", attachment.Upload.ContentHash, attachment.Filename)
+			resizedURL = fmt.Sprintf("%s/attachments/thumbnails/%s/%s",
+				config.BaseURL, attachment.Upload.ContentHash, attachment.Filename)
 		}
 		parsed, err := ParseAttachment(RawObject{
 			"type":       "Document",
 			"mediaType":  attachment.Upload.ContentType,
 			"name":       name,
-			"url":        url,
+			"url":        attachmentURL,
 			"width":      width,
 			"height":     height,
-			"proxiedUrl": url,
+			"proxiedUrl": attachmentURL,
 			"resizedUrl": resizedURL,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("parse the attachment %s of the outbox object %s: %w", attachment.Filename, o.APIDColumn, err)
+			return nil, fmt.Errorf("parse the attachment %s of the outbox object %s: %w",
+				attachment.Filename, o.APIDColumn, err)
 		}
 		out = append(out, *parsed)
 	}
@@ -427,7 +434,10 @@ func (o *OutboxObject) OGMeta() []map[string]any {
 func (o *OutboxObject) URL() (string, error) {
 	// XXX: rewrite old URL here for compat
 	if o.APTypeColumn == "Article" && o.Slug != nil && *o.Slug != "" && o.PublicID != "" {
-		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, o.PublicID[:7], *o.Slug), nil
+		// public_id[:7] gives a shorter ID whole. The server writes 32 characters, so only a
+		// row of another writer is shorter.
+		publicID := o.PublicID[:min(7, len(o.PublicID))]
+		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, publicID, *o.Slug), nil
 	}
 	objectURL, err := o.ObjectData.URL()
 	if err != nil {
@@ -441,7 +451,8 @@ type Upload struct {
 	ID        int64     `db:"id"`
 	CreatedAt time.Time `db:"created_at,default=now"`
 	// ContentType is the media type of the file.
-	ContentType  string `db:"content_type"`
+	ContentType string `db:"content_type"`
+	// ContentHash is the BLAKE2b-256 hash of the file, in hexadecimal.
 	ContentHash  string `db:"content_hash"`
 	HasThumbnail bool   `db:"has_thumbnail"`
 	// Only set for images.
