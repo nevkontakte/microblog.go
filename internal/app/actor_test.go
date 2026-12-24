@@ -35,15 +35,9 @@ const (
 	webfingerRoute    = "remote.test/.well-known/webfinger"
 )
 
-// setHTTPSig sets Auth for a test that fetches with a signature, and skips the test
-// until then.
-//
-// TODO(port): delete the Skip in the batch that translates app/httpsig.py. Until then,
-// AuthFlow and InitHTTPSig are declarations that panic.
+// setHTTPSig sets Auth for a test that fetches with a signature.
 func setHTTPSig(t testing.TB) {
 	t.Helper()
-	t.Skip("app/httpsig.py is not translated: HTTPXSigAuth.AuthFlow panics")
-
 	oldPath, oldAuth := config.KeyPath, Auth
 	t.Cleanup(func() { config.KeyPath, Auth = oldPath, oldAuth })
 	config.KeyPath = filepath.Join(t.TempDir(), "key.pem")
