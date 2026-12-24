@@ -44,9 +44,12 @@ func handleOf(ctx context.Context, rawActor RawObject) (string, error) {
 		return "", fmt.Errorf("Invalid actor ID %s", apID)
 	}
 
+	// TODO(port): the original formats any value of preferredUsername (None gives
+	// "@None@host"), and fails only when the key is missing. Must the port do the same?
 	username, ok := rawActor["preferredUsername"].(string)
 	if !ok {
-		return "", fmt.Errorf("actor %s: preferredUsername is not a string: %v", apID, rawActor["preferredUsername"])
+		return "", fmt.Errorf("actor %s: preferredUsername is not a string: %v",
+			apID, rawActor["preferredUsername"])
 	}
 	handle := "@" + username + "@" + host
 
@@ -55,6 +58,8 @@ func handleOf(ctx context.Context, rawActor RawObject) (string, error) {
 	var resp *httpclient.Response
 	client := httpclient.NewClient(5*time.Second, 0, true, true)
 	defer client.CloseIdleConnections()
+	// The original iterates over a set, whose order changes from one process to the
+	// next. The port always tries HTTPS first.
 	// BUG(port): the URLs come from the ID of a remote actor, and nothing checks them as
 	// urlcheck.CheckURL does, so the server can be made to send requests to private hosts.
 	for _, webfingerURL := range []string{
@@ -62,46 +67,61 @@ func handleOf(ctx context.Context, rawActor RawObject) (string, error) {
 		"http://" + host + "/.well-known/webfinger",
 	} {
 		slog.InfoContext(ctx, "Webfinger "+handle+" at "+webfingerURL)
-		r, err := client.Get(ctx, webfingerURL, url.Values{"resource": {"acct:" + handle[1:]}})
-		if err == nil {
-			// As in the original, a response with an error status stays in resp.
-			resp = r
-			err = r.RaiseForStatus()
-		}
+		params := url.Values{"resource": {"acct:" + handle[1:]}}
+		r, err := client.Get(ctx, webfingerURL, params)
 		if err != nil {
+			// A done ctx ends the lookup. The original calls a synchronous httpx.get,
+			// which a cancellation cannot stop, so the port differs only in when it stops.
 			if ctx.Err() != nil {
-				return "", err
+				return "", fmt.Errorf("webfinger %s at %s: %w", handle, webfingerURL, err)
 			}
+			slog.ErrorContext(ctx, "Failed to webfinger "+handle, "error", err)
+			continue
+		}
+		// As in the original, a response with an error status stays in resp.
+		resp = r
+		if err := r.RaiseForStatus(); err != nil {
 			slog.ErrorContext(ctx, "Failed to webfinger "+handle, "error", err)
 			continue
 		}
 		break
 	}
 
-	if resp != nil {
-		var jsonResp any
-		err := resp.JSON(&jsonResp)
-		if err == nil {
-			obj, isObject := jsonResp.(map[string]any)
-			value, hasSubject := obj["subject"]
-			subject, isString := value.(string)
-			switch {
-			case !isObject:
-				err = fmt.Errorf("the response is not a JSON object: %v", jsonResp)
-			case hasSubject && !isString:
-				err = fmt.Errorf("the subject is not a string: %v", value)
-			case strings.HasPrefix(subject, "acct:"):
-				return "@" + strings.TrimPrefix(subject, "acct:"), nil
-			}
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", err
-			}
-			slog.ErrorContext(ctx, "Failed to parse webfinger response for "+handle, "error", err)
-		}
+	if resp == nil {
+		return handle, nil
+	}
+	subject, err := webfingerSubject(resp)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to parse webfinger response for "+handle, "error", err)
+		return handle, nil
+	}
+	if strings.HasPrefix(subject, "acct:") {
+		return "@" + strings.TrimPrefix(subject, "acct:"), nil
 	}
 	return handle, nil
+}
+
+// webfingerSubject returns the subject of the WebFinger document in resp, or "" when the
+// document has none. It returns an error when the body is not a JSON object, or when the
+// subject is not a string.
+func webfingerSubject(resp *httpclient.Response) (string, error) {
+	var document any
+	if err := resp.JSON(&document); err != nil {
+		return "", fmt.Errorf("decode the webfinger response: %w", err)
+	}
+	object, ok := document.(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("the webfinger response is not a JSON object: %v", document)
+	}
+	value, found := object["subject"]
+	if !found {
+		return "", nil
+	}
+	subject, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("the webfinger subject is not a string: %v", value)
+	}
+	return subject, nil
 }
 
 // BaseActor is an actor: the local actor, a remote actor (RemoteActor) or a saved actor
@@ -272,7 +292,8 @@ func (o ActorObject) IconURL() (string, error) {
 	icon, ok := asObject(o["icon"])
 	if !ok {
 		// BUG(port): a truthy "icon" that is not an object gives a 500.
-		return "", fmt.Errorf("read the url of the icon: icon is not an object: %v", o["icon"])
+		return "", fmt.Errorf("read the url of the icon: icon is not an object: %v",
+			o["icon"])
 	}
 	value, _ := icon["url"].(string)
 	return value, nil
@@ -286,7 +307,8 @@ func (o ActorObject) IconMediaType() (string, error) {
 	icon, ok := asObject(o["icon"])
 	if !ok {
 		// BUG(port): a truthy "icon" that is not an object gives a 500.
-		return "", fmt.Errorf("read the mediaType of the icon: icon is not an object: %v", o["icon"])
+		return "", fmt.Errorf("read the mediaType of the icon: icon is not an object: %v",
+			o["icon"])
 	}
 	value, _ := icon["mediaType"].(string)
 	return value, nil
@@ -300,7 +322,8 @@ func (o ActorObject) ImageURL() (string, error) {
 	image, ok := asObject(o["image"])
 	if !ok {
 		// BUG(port): a truthy "image" that is not an object gives a 500.
-		return "", fmt.Errorf("read the url of the image: image is not an object: %v", o["image"])
+		return "", fmt.Errorf("read the url of the image: image is not an object: %v",
+			o["image"])
 	}
 	value, _ := image["url"].(string)
 	return value, nil
@@ -414,14 +437,14 @@ var _ BaseActor = (*RemoteActor)(nil)
 // handle is the handle of the actor, in the form "@user@host". When handle is nil,
 // NewRemoteActor looks up the handle with WebFinger on the server of the actor. The
 // lookup never fails: on an error, the handle comes from the ID and the user name.
-func NewRemoteActor(ctx context.Context, apActor RawObject, handle *string) (*RemoteActor, error) {
+func NewRemoteActor(
+	ctx context.Context, apActor RawObject, handle *string,
+) (*RemoteActor, error) {
 	// BUG(port): an actor whose "type" is a list, which ActivityStreams allows, is refused.
 	apType, ok := apActor["type"].(string)
 	if !ok || !slices.Contains(ActorTypes, apType) {
 		return nil, fmt.Errorf("Unexpected actor type: %v", apActor["type"])
 	}
-
-	actor := &RemoteActor{ActorObject: ActorObject(apActor), apType: apType}
 
 	if handle == nil {
 		h, err := handleOf(ctx, apActor)
@@ -431,7 +454,7 @@ func NewRemoteActor(ctx context.Context, apActor RawObject, handle *string) (*Re
 		handle = &h
 	}
 
-	actor.handle = *handle
+	actor := &RemoteActor{ActorObject: ActorObject(apActor), apType: apType, handle: *handle}
 	return actor, nil
 }
 
@@ -498,7 +521,9 @@ func InitActor(ctx context.Context) error {
 //
 // It returns an error when the type of the object is not one of ActorTypes, and the
 // errors of handleOf and of the database.
-func SaveActor(ctx context.Context, dbSession *database.Session, apActor RawObject) (*Actor, error) {
+func SaveActor(
+	ctx context.Context, dbSession *database.Session, apActor RawObject,
+) (*Actor, error) {
 	// BUG(port): an actor whose "type" is a list, which ActivityStreams allows, is refused.
 	apType, ok := apActor["type"].(string)
 	if !ok || !slices.Contains(ActorTypes, apType) {
@@ -548,7 +573,9 @@ func SaveActor(ctx context.Context, dbSession *database.Session, apActor RawObje
 // It returns an *ObjectNotFoundError when the saved actor is deleted, or when the actor
 // is not saved and saveIfNotFound is false. It returns an error for the ID of the local
 // actor, and the errors of Fetch, NewRemoteActor, SaveActor and the database, wrapped.
-func FetchActor(ctx context.Context, dbSession *database.Session, actorID string, saveIfNotFound bool) (*Actor, error) {
+func FetchActor(
+	ctx context.Context, dbSession *database.Session, actorID string, saveIfNotFound bool,
+) (*Actor, error) {
 	if actorID == LocalActor.APID() {
 		return nil, errors.New("local actor should not be fetched")
 	}
@@ -577,18 +604,12 @@ func FetchActor(ctx context.Context, dbSession *database.Session, actorID string
 		if datetime.Now().Sub(datetime.AsUTC(existingActor.UpdatedAt)) <= 24*time.Hour {
 			return existingActor, nil
 		}
-		slog.InfoContext(ctx, fmt.Sprintf("Refreshing actor_id=%q last updated %v", actorID, existingActor.UpdatedAt))
-		apActor, err := Fetch(ctx, actorID, nil, false)
-		var ra *RemoteActor
-		if err == nil {
-			ra, err = NewRemoteActor(ctx, apActor, nil)
-		}
-		if err == nil {
-			err = UpdateActorIfNeeded(ctx, dbSession, existingActor, ra)
-		}
-		if err != nil {
+		slog.InfoContext(ctx, fmt.Sprintf("Refreshing actor_id=%q last updated %v",
+			actorID, existingActor.UpdatedAt))
+		if err := refreshActor(ctx, dbSession, existingActor, actorID); err != nil {
+			// The original stops on a cancellation, which is not an Exception.
 			if ctx.Err() != nil {
-				return nil, err
+				return nil, fmt.Errorf("refresh the actor %s: %w", actorID, err)
 			}
 			// If we fail to refresh the actor, return the cached one
 			slog.ErrorContext(ctx, "Failed to refresh "+actorID, "error", err)
@@ -645,11 +666,32 @@ func FetchActor(ctx context.Context, dbSession *database.Session, actorID string
 	return actor, nil
 }
 
+// refreshActor fetches the actor actorID again, and updates actorInDB with it. It is the
+// body of the try block in fetch_actor of the original.
+func refreshActor(
+	ctx context.Context, dbSession *database.Session, actorInDB *Actor, actorID string,
+) error {
+	apActor, err := Fetch(ctx, actorID, nil, false)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s again: %w", actorID, err)
+	}
+	ra, err := NewRemoteActor(ctx, apActor, nil)
+	if err != nil {
+		return fmt.Errorf("make the refreshed actor %s: %w", actorID, err)
+	}
+	if err := UpdateActorIfNeeded(ctx, dbSession, actorInDB, ra); err != nil {
+		return fmt.Errorf("update the refreshed actor %s: %w", actorID, err)
+	}
+	return nil
+}
+
 // UpdateActorIfNeeded copies the object, the handle and the type of ra to actorInDB when
 // ActorHash differs, and always sets the update time of actorInDB to now. It writes the
 // changed columns, and does not commit. It returns the errors of ActorHash and of the
 // database.
-func UpdateActorIfNeeded(ctx context.Context, dbSession *database.Session, actorInDB *Actor, ra *RemoteActor) error {
+func UpdateActorIfNeeded(
+	ctx context.Context, dbSession *database.Session, actorInDB *Actor, ra *RemoteActor,
+) error {
 	// Check if we actually need to udpte the actor in DB
 	raHash, err := ActorHash(ra)
 	if err != nil {
@@ -705,7 +747,9 @@ type ActorsMetadata map[string]ActorMetadata
 // GetActorsMetadata returns the metadata of each of actors. It returns an error when a
 // database query fails, and the context error when ctx is done. It panics when an actor
 // has an empty ID.
-func GetActorsMetadata(ctx context.Context, dbSession *database.Session, actors []BaseActor) (ActorsMetadata, error) {
+func GetActorsMetadata(
+	ctx context.Context, dbSession *database.Session, actors []BaseActor,
+) (ActorsMetadata, error) {
 	apActorIDs := []string{}
 	for _, actor := range actors {
 		apActorIDs = append(apActorIDs, actor.APID())
@@ -770,7 +814,8 @@ func GetActorsMetadata(ctx context.Context, dbSession *database.Session, actors 
 		}
 		object, ok := apObject["object"].(string)
 		if !ok {
-			return nil, fmt.Errorf("read the sent follow request %s: object is not a string: %v", apID, apObject["object"])
+			return nil, fmt.Errorf("read the sent follow request %s: object is not a string: %v",
+				apID, apObject["object"])
 		}
 		sentFollowRequests[object] = apID
 	}
@@ -831,11 +876,17 @@ func GetActorsMetadata(ctx context.Context, dbSession *database.Session, actors 
 		if actor.MovedTo() != "" {
 			movedTo, err = FetchActor(ctx, dbSession, actor.MovedTo(), false)
 			var notFound *ObjectNotFoundError
-			if err != nil && !errors.As(err, &notFound) {
-				if ctx.Err() != nil {
-					return nil, err
-				}
-				slog.ErrorContext(ctx, fmt.Sprintf("Failed to fetch actor.moved_to=%q", actor.MovedTo()), "error", err)
+			switch {
+			case err == nil, errors.As(err, &notFound):
+				// When the actor is deleted or not saved, movedTo stays nil and nothing
+				// is logged, as in the original.
+			case ctx.Err() != nil:
+				// The original stops on a cancellation, which is not an Exception.
+				return nil, fmt.Errorf("fetch the actor %s that %s moved to: %w",
+					actor.MovedTo(), apID, err)
+			default:
+				slog.ErrorContext(ctx, fmt.Sprintf("Failed to fetch actor.moved_to=%q",
+					actor.MovedTo()), "error", err)
 			}
 		}
 
@@ -866,17 +917,24 @@ func GetActorsMetadata(ctx context.Context, dbSession *database.Session, actors 
 // ActorHash is used to detect when an actor is updated. It returns the BLAKE2b-256 hash
 // of the parts of actor that the server shows or uses.
 //
-// It returns an error when the icon, the image or an attachment is not an object; when the
-// name, the summary, the URL, movedTo, or the URL of the icon or the image is set and is
-// not a string; and when the object has no public key, no name and no user name, no URL
-// and no string ID, or a PropertyValue attachment without a string name and value.
+// It returns an error when actor is a saved actor without a handle; when the icon, the
+// image or an attachment is not an object; when the name, the summary, the URL, movedTo,
+// or the URL of the icon or the image is set and is not a string; and when the object
+// has no public key, no name and no user name, no URL and no string ID, or a
+// PropertyValue attachment without a string name and value.
 func ActorHash(actor BaseActor) ([]byte, error) {
 	h, err := blake2b.New256(nil)
 	if err != nil {
 		// New256 fails only for a key that is too long, and it gets none.
 		panic(fmt.Sprintf("make the BLAKE2b hash: %v", err))
 	}
+	// The Write of a hash.Hash never returns an error.
 	h.Write([]byte(actor.APID()))
+	// Handle panics for a saved actor without a handle, and the original raises an error,
+	// which FetchActor catches.
+	if saved, ok := actor.(*Actor); ok && saved.HandleColumn == nil {
+		return nil, fmt.Errorf("actor %s has no handle", saved.APIDColumn)
+	}
 	h.Write([]byte(actor.Handle()))
 
 	if actor.Name() != "" {
@@ -895,7 +953,8 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	// value is never refreshed.
 	for _, key := range []string{"name", "summary", "url", "movedTo"} {
 		if _, ok := apActor[key].(string); !ok && apActor.Truthy(key) {
-			return nil, fmt.Errorf("actor %s: %q is not a string: %v", actor.APID(), key, apActor[key])
+			return nil, fmt.Errorf("actor %s: %q is not a string: %v",
+				actor.APID(), key, apActor[key])
 		}
 	}
 	if _, ok := apActor["id"].(string); !ok && !apActor.Truthy("url") {
@@ -917,7 +976,8 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	}
 	icon, _ := asObject(apActor["icon"])
 	if _, ok := icon["url"].(string); !ok && icon.Truthy("url") {
-		return nil, fmt.Errorf("actor %s: the url of the icon is not a string: %v", actor.APID(), icon["url"])
+		return nil, fmt.Errorf("actor %s: the url of the icon is not a string: %v",
+			actor.APID(), icon["url"])
 	}
 	if iconURL != "" {
 		h.Write([]byte(iconURL))
@@ -929,7 +989,8 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	}
 	image, _ := asObject(apActor["image"])
 	if _, ok := image["url"].(string); !ok && image.Truthy("url") {
-		return nil, fmt.Errorf("actor %s: the url of the image is not a string: %v", actor.APID(), image["url"])
+		return nil, fmt.Errorf("actor %s: the url of the image is not a string: %v",
+			actor.APID(), image["url"])
 	}
 	if imageURL != "" {
 		h.Write([]byte(imageURL))
@@ -939,21 +1000,24 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	// them.
 	if attachments, found := apActor["attachment"]; found {
 		for _, item := range AsList(attachments) {
-			a, ok := asObject(item)
+			attachment, ok := asObject(item)
 			if !ok {
-				return nil, fmt.Errorf("actor %s: an attachment is not an object: %v", actor.APID(), item)
+				return nil, fmt.Errorf("actor %s: an attachment is not an object: %v",
+					actor.APID(), item)
 			}
-			if a["type"] != "PropertyValue" {
+			if attachment["type"] != "PropertyValue" {
 				continue
 			}
 
-			name, ok := a["name"].(string)
+			name, ok := attachment["name"].(string)
 			if !ok {
-				return nil, fmt.Errorf("actor %s: the name of an attachment is not a string: %v", actor.APID(), a["name"])
+				return nil, fmt.Errorf("actor %s: the name of an attachment is not a string: %v",
+					actor.APID(), attachment["name"])
 			}
-			value, ok := a["value"].(string)
+			value, ok := attachment["value"].(string)
 			if !ok {
-				return nil, fmt.Errorf("actor %s: the value of an attachment is not a string: %v", actor.APID(), a["value"])
+				return nil, fmt.Errorf("actor %s: the value of an attachment is not a string: %v",
+					actor.APID(), attachment["value"])
 			}
 			h.Write([]byte(name))
 			h.Write([]byte(value))
@@ -964,7 +1028,8 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	_, hasID := publicKey["id"].(string)
 	_, hasPEM := publicKey["publicKeyPem"].(string)
 	if !hasID || !hasPEM {
-		return nil, fmt.Errorf("actor %s has no public key: %v", actor.APID(), apActor["publicKey"])
+		return nil, fmt.Errorf("actor %s has no public key: %v",
+			actor.APID(), apActor["publicKey"])
 	}
 	h.Write([]byte(actor.PublicKeyID()))
 	h.Write([]byte(actor.PublicKeyAsPEM()))
@@ -976,4 +1041,4 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// PORT STATUS: confidence=medium todos=5
+// PORT STATUS: confidence=medium todos=6
