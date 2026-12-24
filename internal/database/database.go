@@ -22,6 +22,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"reflect"
@@ -385,6 +386,42 @@ func ExecNoTx(ctx context.Context, query sqlConstant, args ...any) error {
 	logQuery(ctx, query, args)
 	_, err = DB.ExecContext(ctx, string(query), args...)
 	return err
+}
+
+// sessionKey is the key of the database session of a request in its context.
+type sessionKey struct{}
+
+// SessionMiddleware gives each HTTP request one session, as get_db_session gives one
+// session to all the FastAPI dependencies and the handler of a request. It puts the
+// session in the request context, where SessionFromContext finds it, and closes the
+// session after the response.
+//
+// The request context is the only value that all the middleware of a request and its
+// handler share, so the session goes there and not into an argument.
+func SessionMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		s := NewSession()
+		defer func() {
+			// The response is already written, so a log line is the only report left.
+			if err := s.Close(); err != nil {
+				slog.ErrorContext(ctx, "close the database session of the request",
+					"path", r.URL.Path, "error", err)
+			}
+		}()
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, sessionKey{}, s)))
+	})
+}
+
+// SessionFromContext returns the session that SessionMiddleware put in ctx. It panics
+// when ctx has none: a handler that needs a session must run inside SessionMiddleware.
+func SessionFromContext(ctx context.Context) *Session {
+	s, ok := ctx.Value(sessionKey{}).(*Session)
+	if !ok {
+		panic("database.SessionFromContext: no session in the context; " +
+			"wrap the handler in database.SessionMiddleware")
+	}
+	return s
 }
 
 // PORT STATUS: confidence=high todos=0

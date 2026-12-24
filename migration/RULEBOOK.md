@@ -131,7 +131,7 @@ a module that this table does not name. To use another module, ask for an amendm
 | html2text, emoji                     | hand-written                                 |
 | humanize                             | `github.com/dustin/go-humanize`              |
 | python-dateutil                      | `time`                                       |
-| cachetools                           | hand-written                                 |
+| cachetools                           | `internal/lfu`; `TTLCache` by hand           |
 | Pebble                               | `context.WithTimeout` and a goroutine        |
 | loguru                               | `log/slog`                                   |
 | invoke                               | `flag` and subcommands in `cmd/microblogpub` |
@@ -197,8 +197,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **humanize.** Only the templates and `stats` use it.
 - **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
   `Date` header of a signed request, see `dateutil.parser.parse` in §2.
-- **cachetools.** Use a map with a mutex, in the package that uses it. Keep the size and
-  the TTL of the original.
+- **cachetools.** Keep the size and the TTL of the original. `LFUCache` becomes
+  `internal/lfu`, as `functools.lru_cache` becomes `internal/lru`. For `TTLCache`, use a
+  map with a mutex, in the package that uses it.
 - **invoke** ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
   A subcommand has the name of its `inv` task. The two worker tasks become flags of
   `serve`.
@@ -462,9 +463,10 @@ gives the reasons for these rules.
     rollback starts the next transaction. For example, the outgoing worker keeps one
     session for all its life.
   - An HTTP request has one session, as FastAPI gives the same `get_db_session` session to
-    all the dependencies and the handler of a request. The first middleware that needs it
-    opens the session and puts it in the request context. The session closes after the
-    response.
+    all the dependencies and the handler of a request. `database.SessionMiddleware` opens
+    the session, puts it in the request context and closes it after the response. A
+    middleware or a handler gets it with `database.SessionFromContext`, which panics when
+    the request has no session: that is a defect of the routes.
 - **A failed write.** In SQLAlchemy, a failed flush sets the session to "pending
   rollback". Then every flush, query and commit fails until a rollback. SQLite keeps the
   transaction usable after a failed statement. So the Go session keeps the failed state

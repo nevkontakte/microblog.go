@@ -1,4 +1,8 @@
 // Translated from app/httpsig.py.
+//
+// TODO(port): after parity, move the code that signs and verifies (buildSignedString,
+// parseSigHeader, verifyH, bodyDigest and the signing in AuthFlow) to a package of its
+// own, and fix its differences from draft-cavage-http-signatures-12 there.
 
 package app
 
@@ -21,17 +25,16 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/net/http/httpguts"
-	"golang.org/x/text/encoding/charmap"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/datetime"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
 	"github.com/nevkontakte/microblog.go/internal/key"
+	"github.com/nevkontakte/microblog.go/internal/lfu"
 	"github.com/nevkontakte/microblog.go/internal/text"
 	"github.com/nevkontakte/microblog.go/internal/urlcheck"
 )
@@ -39,73 +42,15 @@ import (
 // keyCache holds the public keys of remote actors, by key ID.
 //
 // TODO(port): global state from the original (_KEY_CACHE), for a change after parity.
-var keyCache = &lfuKeyCache{entries: map[string]*keyCacheEntry{}}
-
-// keyCacheSize is the number of keys that an lfuKeyCache holds.
-const keyCacheSize = 256
-
-// lfuKeyCache is the cachetools.LFUCache of the original, for public keys by key ID. A
-// Put of a new key into a full cache removes the least frequently used key, and of equal
-// ones the oldest. It is safe for concurrent use.
-type lfuKeyCache struct {
-	mu      sync.Mutex
-	entries map[string]*keyCacheEntry
-	added   int // The number of keys ever added.
-}
-
-type keyCacheEntry struct {
-	value *key.Key
-	uses  int // The number of Get and Put calls.
-	added int // The position of the key in the order of addition.
-}
-
-// Get returns the key with the ID keyID, and false when the cache does not have it.
-func (c *lfuKeyCache) Get(keyID string) (*key.Key, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[keyID]
-	if !ok {
-		return nil, false
-	}
-	e.uses++
-	return e.value, true
-}
-
-// Put sets k as the key with the ID keyID.
-func (c *lfuKeyCache) Put(keyID string, k *key.Key) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if e, ok := c.entries[keyID]; ok {
-		e.value = k
-		e.uses++
-		return
-	}
-	if len(c.entries) >= keyCacheSize {
-		c.evict()
-	}
-	c.added++
-	c.entries[keyID] = &keyCacheEntry{value: k, uses: 1, added: c.added}
-}
-
-// evict removes the least frequently used key. The caller holds c.mu.
-func (c *lfuKeyCache) evict() {
-	var victimID string
-	var victim *keyCacheEntry
-	for keyID, e := range c.entries {
-		if victim == nil || e.uses < victim.uses ||
-			e.uses == victim.uses && e.added < victim.added {
-			victimID, victim = keyID, e
-		}
-	}
-	delete(c.entries, victimID)
-}
+var keyCache = lfu.New[string, *key.Key](256)
 
 // buildSignedString returns the text that an HTTP signature signs, and the date of the
 // signature.
 //
 // signedHeaders is the list of the signed headers, separated by spaces, as the parameter
-// "headers" of the Signature header has it. header gives the value of a header of the
-// request, and false when the request does not have it. bodyDigest is the value of the
+// "headers" of the Signature header has it. header holds the headers of the request,
+// with the Host header, which net/http keeps apart in http.Request.Host. A signed header
+// gives its first value. bodyDigest is the value of the
 // Digest header of the body, or "" when the request has no body. sigData holds the
 // parameters of the Signature header: "(created)" and "(expires)" read it.
 //
@@ -113,7 +58,7 @@ func (c *lfuKeyCache) evict() {
 // error when a signed header or parameter is missing, and when the date does not parse.
 func buildSignedString(
 	signedHeaders, method, path string,
-	header func(name string) (string, bool),
+	header http.Header,
 	bodyDigest string,
 	sigData map[string]string,
 ) (string, *time.Time, error) {
@@ -140,10 +85,11 @@ func buildSignedString(
 				local.Minute(), local.Second(), 0, time.UTC)
 			signatureDate = &date
 		case "date":
-			value, ok := header("date")
-			if !ok {
+			values := header.Values("date")
+			if len(values) == 0 {
 				return "", nil, errors.New("read the date of the signature: no date header")
 			}
+			value := values[0]
 			date, err := http.ParseTime(value)
 			if err != nil {
 				date, err = time.Parse(time.RFC1123Z, value)
@@ -156,7 +102,8 @@ func buildSignedString(
 
 		switch {
 		case signedHeader == "(request-target)":
-			// BUG(port): the request target has no query, and its path is decoded.
+			// BUG(port): the original signs a request target without the query, and with
+			// the path decoded.
 			out = append(out, "(request-target): "+strings.ToLower(method)+" "+path)
 		case signedHeader == "digest" && bodyDigest != "":
 			out = append(out, "digest: "+bodyDigest)
@@ -168,43 +115,15 @@ func buildSignedString(
 			}
 			out = append(out, signedHeader+": "+value)
 		default:
-			value, ok := header(signedHeader)
-			if !ok {
+			values := header.Values(signedHeader)
+			if len(values) == 0 {
 				return "", nil, fmt.Errorf("sign the header %q: the request does not have it",
 					signedHeader)
 			}
-			out = append(out, signedHeader+": "+value)
+			out = append(out, signedHeader+": "+values[0])
 		}
 	}
 	return strings.Join(out, "\n"), signatureDate, nil
-}
-
-// requestHeader returns the header lookup of r for buildSignedString. The lookup ignores
-// the case of the name and gives the first value. It also gives "host", which net/http
-// does not keep in r.Header.
-func requestHeader(r *http.Request) func(name string) (string, bool) {
-	return func(name string) (string, bool) {
-		if strings.EqualFold(name, "host") {
-			// An incoming request has r.Host. An outgoing request can have only r.URL.Host.
-			if r.Host != "" {
-				return r.Host, true
-			}
-			return r.URL.Host, r.URL.Host != ""
-		}
-		values := r.Header.Values(name)
-		if len(values) == 0 {
-			return "", false
-		}
-		return values[0], true
-	}
-}
-
-// latin1 returns the header value s with each byte decoded as latin-1, as Starlette
-// decodes the headers of an incoming request.
-func latin1(s string) string {
-	// Each byte is a latin-1 character, so the decoder cannot fail.
-	decoded, _ := charmap.ISO8859_1.NewDecoder().String(s)
-	return decoded
 }
 
 // parseSigHeader returns the parameters of the value val of a Signature header, without
@@ -218,11 +137,11 @@ func parseSigHeader(val string) (map[string]string, error) {
 	for _, data := range strings.Split(val, ",") {
 		k, v, found := strings.Cut(data, "=")
 		if !found {
-			// BUG(port): as in the original, a bad Signature header gives a 500.
-			return nil, fmt.Errorf("no \"=\" in %q", data)
+			// BUG(port): the original gives a 500 for a bad Signature header.
+			return nil, fmt.Errorf(`no "=" in %q`, data)
 		}
-		// BUG(port): a value without quotes, such as "created=1", loses its first and last
-		// characters.
+		// BUG(port): the original removes the first and last characters of each value,
+		// also of a value without quotes, such as "created=1".
 		if len(v) >= 2 {
 			out[k] = v[1 : len(v)-1]
 		} else {
@@ -233,23 +152,11 @@ func parseSigHeader(val string) (map[string]string, error) {
 }
 
 // verifyH reports whether signature is the RSA PKCS#1 v1.5 SHA-256 signature of
-// signedString that the private key of pubkey made. The DigestInfo of the signature can
-// have the NULL parameters of SHA-256 or omit them.
+// signedString that the private key of pubkey made. The original also accepts a DigestInfo
+// without the NULL parameters of SHA-256; the port does not (ADR 0062).
 func verifyH(signedString string, signature []byte, pubkey *rsa.PublicKey) bool {
 	digest := sha256.Sum256([]byte(signedString))
-	// pkcs1_15.py of pycryptodome accepts both DER prefixes of the DigestInfo, with and
-	// without NULL. rsa accepts only the first one with crypto.SHA256, so give it the
-	// whole DigestInfo with crypto.Hash(0).
-	for _, prefix := range []string{
-		"\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20",
-		"\x30\x2f\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x04\x20",
-	} {
-		digestInfo := append([]byte(prefix), digest[:]...)
-		if rsa.VerifyPKCS1v15(pubkey, crypto.Hash(0), digestInfo, signature) == nil {
-			return true
-		}
-	}
-	return false
+	return rsa.VerifyPKCS1v15(pubkey, crypto.SHA256, digest[:], signature) == nil
 }
 
 // bodyDigest returns the value of the Digest header of body: "SHA-256=" and the hash in
@@ -325,83 +232,72 @@ func getPublicKey(
 
 	// Without signing the request as if it's the first contact, the 2 servers
 	// might race to fetch each other key
-	actor, err := Fetch(ctx, keyID, nil, true)
+	// The key ID usually names a fragment of the actor document, so the document holds
+	// the key in publicKey. Some servers serve the key as a separate Key document.
+	document, err := Fetch(ctx, keyID, nil, true)
 	var unavailable *ObjectUnavailableError
 	if errors.As(err, &unavailable) {
-		actor, err = Fetch(ctx, keyID, nil, false)
+		document, err = Fetch(ctx, keyID, nil, false)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("fetch the key %s: %w", keyID, err)
 	}
 
-	apType, ok := actor["type"]
+	apType, ok := document["type"]
 	if !ok {
 		return nil, fmt.Errorf("no type in the document of the key %s", keyID)
 	}
-	var k *key.Key
-	if apType == "Key" {
+	isKey := apType == "Key"
+	var owner any
+	keyObject := document
+	if isKey {
 		// The Key is not embedded in the Person
-		owner, ok := actor["owner"].(string)
-		if !ok {
-			return nil, fmt.Errorf("key %s: owner is not a string: %v", keyID, actor["owner"])
-		}
-		// A null id is not an error: KeyID then gives the owner and "#main-key".
-		rawID, ok := actor["id"]
-		id, isString := rawID.(string)
-		if !ok || rawID != nil && !isString {
-			return nil, fmt.Errorf("key %s: id is not a string: %v", keyID, rawID)
-		}
-		k = key.NewKey(owner, id)
-		publicKeyPEM, ok := actor["publicKeyPem"].(string)
-		if !ok {
-			return nil, fmt.Errorf("key %s: publicKeyPem is not a string: %v",
-				keyID, actor["publicKeyPem"])
-		}
-		if err := k.LoadPub(publicKeyPEM); err != nil {
-			return nil, fmt.Errorf("load the public key of the Key %s: %w", keyID, err)
-		}
+		owner = document["owner"]
 	} else {
-		owner, ok := actor["id"].(string)
+		owner = document["id"]
+		keyObject, ok = asObject(document["publicKey"])
 		if !ok {
-			return nil, fmt.Errorf("actor of the key %s: id is not a string: %v",
-				keyID, actor["id"])
+			return nil, fmt.Errorf("document of the key %s: publicKey is not an object: %v",
+				keyID, document["publicKey"])
 		}
-		publicKey, ok := asObject(actor["publicKey"])
-		if !ok {
-			return nil, fmt.Errorf("actor of the key %s: publicKey is not an object: %v",
-				keyID, actor["publicKey"])
-		}
-		// A null id is not an error: KeyID then gives the owner and "#main-key".
-		rawID, ok := publicKey["id"]
-		id, isString := rawID.(string)
-		if !ok || rawID != nil && !isString {
-			return nil, fmt.Errorf("actor of the key %s: publicKey.id is not a string: %v",
-				keyID, rawID)
-		}
-		k = key.NewKey(owner, id)
-		publicKeyPEM, ok := publicKey["publicKeyPem"].(string)
-		if !ok {
-			return nil, fmt.Errorf("actor of the key %s: publicKeyPem is not a string: %v",
-				keyID, publicKey["publicKeyPem"])
-		}
-		if err := k.LoadPub(publicKeyPEM); err != nil {
-			return nil, fmt.Errorf("load the public key of the actor of %s: %w", keyID, err)
-		}
+	}
+	ownerID, ok := owner.(string)
+	if !ok {
+		return nil, fmt.Errorf("document of the key %s: the owner is not a string: %v",
+			keyID, owner)
+	}
+	// A null id is not an error: KeyID then gives the owner and "#main-key".
+	rawID, ok := keyObject["id"]
+	id, isString := rawID.(string)
+	if !ok || rawID != nil && !isString {
+		return nil, fmt.Errorf("document of the key %s: the key id is not a string: %v",
+			keyID, rawID)
+	}
+	k := key.NewKey(ownerID, id)
+	publicKeyPEM, ok := keyObject["publicKeyPem"].(string)
+	if !ok {
+		return nil, fmt.Errorf("document of the key %s: publicKeyPem is not a string: %v",
+			keyID, keyObject["publicKeyPem"])
+	}
+	if err := k.LoadPub(publicKeyPEM); err != nil {
+		return nil, fmt.Errorf("load the public key %s: %w", keyID, err)
 	}
 
 	// Ensure the right key was fetch
 	// TODO: some server have the key ID `http://` but fetching it return `https`
 	if keyID != k.KeyID() && keyID != k.Owner {
-		// BUG(port): for a Key document, which has no "publicKey", the original raises
-		// KeyError in place of this error.
+		// BUG(port): the original raises KeyError in place of this error for a Key
+		// document, which has no "publicKey".
 		return nil, fmt.Errorf("failed to fetch requested key %s: got %v",
-			keyID, actor["publicKey"])
+			keyID, document["publicKey"])
 	}
+	// TODO(port): after parity, port the upstream fix 2cfc2d6: the key must be on the host
+	// of its owner, and the signature must cover the request target and the digest.
 
-	if shouldSkipCache && apType != "Key" && existingActor != nil {
+	if shouldSkipCache && !isKey && existingActor != nil {
 		// We had to skip the cache, which means the actor key probably changed
 		// and we want to update our cached version
-		ra, err := NewRemoteActor(ctx, actor, nil)
+		ra, err := NewRemoteActor(ctx, document, nil)
 		if err != nil {
 			return nil, fmt.Errorf("make the actor of the new key %s: %w", keyID, err)
 		}
@@ -504,8 +400,10 @@ func isUnknownActorDelete(
 // A request that fails the check is not an error: see HTTPSigInfo. It returns an
 // *httperror.ServerError with status 202 for a Delete of an actor that is not saved, by
 // that actor, sent to an inbox. It returns other errors for a Signature header that it
-// cannot read, a signed header that the request does not have, a date that does not
-// parse, and the context error when ctx is done.
+// cannot read or that has no headers or signature parameter, a signature that is not
+// base64, a keyId without a host when config.BlockedServers is not empty, a signed header
+// that the request does not have, a date that does not parse, and the context error when
+// ctx is done.
 func HTTPSigChecker(
 	ctx context.Context, r *http.Request, dbSession *database.Session,
 ) (HTTPSigInfo, error) {
@@ -515,7 +413,7 @@ func HTTPSigChecker(
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
-	hsig, err := parseSigHeader(latin1(r.Header.Get("Signature")))
+	hsig, err := parseSigHeader(r.Header.Get("Signature"))
 	if err != nil {
 		return HTTPSigInfo{}, fmt.Errorf("parse the Signature header: %w", err)
 	}
@@ -527,9 +425,7 @@ func HTTPSigChecker(
 	keyID, ok := hsig["keyId"]
 	if !ok {
 		slog.InfoContext(ctx, "Missing keyId")
-		return HTTPSigInfo{
-			HasValidSignature: false,
-		}, nil
+		return HTTPSigInfo{HasValidSignature: false}, nil
 	}
 
 	var server *string
@@ -538,7 +434,8 @@ func HTTPSigChecker(
 			server = &host
 		}
 	}
-	// BUG(port): a keyId without a host gives a 500 when the server blocks any server.
+	// BUG(port): the original gives a 500 for a keyId without a host when the server
+	// blocks any server.
 	if server == nil && len(config.BlockedServers) > 0 {
 		return HTTPSigInfo{}, fmt.Errorf("check the server of the key %q: it has no host", keyID)
 	}
@@ -551,9 +448,7 @@ func HTTPSigChecker(
 	}
 
 	if alg := hsig["algorithm"]; alg != "rsa-sha256" && alg != "hs2019" {
-		// BUG(port): the message gives the result of the test, always True, and not the
-		// algorithm.
-		slog.InfoContext(ctx, "Unsupported HTTP sig algorithm: True")
+		slog.InfoContext(ctx, "Unsupported HTTP sig algorithm: "+alg)
 		return HTTPSigInfo{
 			HasValidSignature:      false,
 			IsUnsupportedAlgorithm: true,
@@ -564,41 +459,39 @@ func HTTPSigChecker(
 	// Try to drop Delete activity spams early on, this prevent making an extra
 	// HTTP requests trying to fetch an unavailable actor to verify the HTTP sig
 	drop, err := isUnknownActorDelete(ctx, r, dbSession, body)
-	if drop {
+	switch {
+	case err != nil && ctx.Err() != nil:
+		return HTTPSigInfo{}, fmt.Errorf("check for Delete spam: %w", err)
+	case err != nil:
+		slog.ErrorContext(ctx, "Failed to check for Delete spam", "error", err)
+	case drop:
 		slog.InfoContext(ctx, fmt.Sprintf("Dropping Delete activity early for body=%q", body))
 		return HTTPSigInfo{}, &httperror.ServerError{
 			Status: http.StatusAccepted, Detail: "Accepted",
 		}
 	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return HTTPSigInfo{}, fmt.Errorf("check for Delete spam: %w", err)
-		}
-		slog.ErrorContext(ctx, "Failed to check for Delete spam", "error", err)
-	}
 
 	// logger.debug(f"hsig={hsig}")
 	signedHeaders, ok := hsig["headers"]
 	if !ok {
-		// BUG(port): as in the original, a signature without "headers" gives a 500.
+		// BUG(port): the original gives a 500 for a signature without "headers".
 		return HTTPSigInfo{}, errors.New("the Signature header has no headers parameter")
 	}
 	digest := ""
 	if len(body) > 0 {
 		digest = bodyDigest(body)
 	}
-	header := requestHeader(r)
-	// BUG(port): as in the original, a non-ASCII byte of a signed header is hashed as
-	// latin-1 decoded and UTF-8 encoded.
-	latin1Header := func(name string) (string, bool) {
-		value, ok := header(name)
-		return latin1(value), ok
+	// The port hashes the raw bytes of the header values. The original hashes each byte as
+	// a latin-1 character encoded as UTF-8 (ADR 0062).
+	header := r.Header.Clone()
+	if r.Host != "" {
+		header.Set("Host", r.Host)
 	}
 	signedString, signatureDate, err := buildSignedString(
 		signedHeaders,
 		r.Method,
 		r.URL.Path,
-		latin1Header,
+		header,
 		digest,
 		hsig,
 	)
@@ -635,8 +528,8 @@ func HTTPSigChecker(
 		return HTTPSigInfo{HasValidSignature: false}, nil
 	}
 
-	// BUG(port): as in the original, a signature that is missing or is not base64 gives a
-	// 500, after the fetch of the key.
+	// BUG(port): the original gives a 500 for a signature that is missing or is not
+	// base64, after the fetch of the key.
 	encodedSignature, ok := hsig["signature"]
 	if !ok {
 		return HTTPSigInfo{}, errors.New("the Signature header has no signature parameter")
@@ -668,8 +561,11 @@ func HTTPSigChecker(
 		SignedByAPActorID: &owner,
 		Server:            server,
 	}
-	// BUG(port): the message says "Valid" also for a signature that is not valid.
-	slog.InfoContext(ctx, "Valid HTTP signature for "+owner)
+	if hasValidSignature {
+		slog.InfoContext(ctx, "Valid HTTP signature for "+owner)
+	} else {
+		slog.InfoContext(ctx, "Invalid HTTP signature for "+owner)
+	}
 	return httpsigInfo, nil
 }
 
@@ -737,25 +633,6 @@ func EnforceHTTPSig(
 	return httpsigInfo, nil
 }
 
-// sessionKey is the key of the database session of a request in its context.
-type sessionKey struct{}
-
-// ContextWithSession returns a copy of ctx that holds dbSession, the one database session
-// of an HTTP request.
-//
-// TODO(port): the rulebook puts the session of a request in its context, but names no
-// package for the functions that do this. Is this file their home?
-func ContextWithSession(ctx context.Context, dbSession *database.Session) context.Context {
-	return context.WithValue(ctx, sessionKey{}, dbSession)
-}
-
-// SessionFromContext returns the database session that ContextWithSession put in ctx, and
-// false when ctx has none.
-func SessionFromContext(ctx context.Context) (*database.Session, bool) {
-	dbSession, ok := ctx.Value(sessionKey{}).(*database.Session)
-	return dbSession, ok
-}
-
 // httpSigInfoKey is the key of the HTTPSigInfo of a request in its context.
 type httpSigInfoKey struct{}
 
@@ -771,20 +648,15 @@ func HTTPSigInfoFromContext(ctx context.Context) (HTTPSigInfo, bool) {
 // HTTPSigInfoFromContext. writeError writes the response for an error of HTTPSigChecker or
 // EnforceHTTPSig: an *httperror.ServerError, or an error that must give a 500.
 //
-// The middleware uses the database session of the request context. When there is none, it
-// opens one, puts it in the context, and closes it after the next handler.
+// The request must run inside database.SessionMiddleware: the middleware uses the
+// session of the request.
 func HTTPSigMiddleware(
 	writeError func(w http.ResponseWriter, r *http.Request, err error),
 ) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			dbSession, ok := SessionFromContext(r.Context())
-			if !ok {
-				dbSession = database.NewSession()
-				defer dbSession.Close()
-				r = r.WithContext(ContextWithSession(r.Context(), dbSession))
-			}
 			ctx := r.Context()
+			dbSession := database.SessionFromContext(ctx)
 
 			httpsigInfo, err := HTTPSigChecker(ctx, r, dbSession)
 			if err != nil {
@@ -816,7 +688,7 @@ func NewHTTPXSigAuth(k *key.Key) *HTTPXSigAuth {
 // empty) and Signature. body is the body of r, which AuthFlow cannot read from r. r must
 // have the header User-Agent, and Content-Type when body is not empty, or else Accept. It
 // returns an error when one of them is missing, when the host name has no punycode form,
-// and when the signature fails. It panics when the key has no private key.
+// when the key has no private key, and when the signature fails.
 func (a *HTTPXSigAuth) AuthFlow(r *http.Request, body []byte) error {
 	ctx := r.Context()
 	slog.InfoContext(ctx, "keyid="+a.key.KeyID())
@@ -844,26 +716,27 @@ func (a *HTTPXSigAuth) AuthFlow(r *http.Request, body []byte) error {
 	}
 	// The signature must cover the Host header that the transport sends, which is in
 	// punycode for a host name that is not ASCII.
-	header := requestHeader(r)
-	host, hasHost := header("host")
+	host := r.Host
+	if host == "" {
+		// An outgoing request can have its host only in its URL.
+		host = r.URL.Host
+	}
 	host, err := httpguts.PunycodeHostPort(host)
 	if err != nil {
 		return fmt.Errorf("encode the host of %s as punycode: %w", r.URL, err)
 	}
-	sentHeader := func(name string) (string, bool) {
-		if name == "host" {
-			return host, hasHost
-		}
-		return header(name)
+	header := r.Header.Clone()
+	if host != "" {
+		header.Set("Host", host)
 	}
 	toBeSigned, _, err := buildSignedString(
-		sigheaders, r.Method, path, sentHeader, bodydigest, map[string]string{},
+		sigheaders, r.Method, path, header, bodydigest, map[string]string{},
 	)
 	if err != nil {
 		return fmt.Errorf("build the signed string of %s: %w", r.URL, err)
 	}
 	if a.key.Privkey == nil {
-		panic("Should never happen")
+		return fmt.Errorf("sign with the key %s: it has no private key", a.key.KeyID())
 	}
 	digest := sha256.Sum256([]byte(toBeSigned))
 	rawSig, err := rsa.SignPKCS1v15(rand.Reader, a.key.Privkey, crypto.SHA256, digest[:])
@@ -900,4 +773,4 @@ func InitHTTPSig() error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=4

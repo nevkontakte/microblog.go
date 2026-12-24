@@ -67,3 +67,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0059](0059-scan-each-query-with-its-own-column-list.md) | Scan each query with its own column list | Accepted |
 | [0060](0060-skip-the-tags-and-attachments-that-are-not-objects.md) | Skip the tags and attachments that are not objects | Accepted |
 | [0061](0061-give-each-test-the-full-schema-of-the-original.md) | Give each test the full schema of the original | Accepted |
+| [0062](0062-verify-http-signatures-as-go-and-mastodon-do.md) | Verify HTTP signatures as Go and Mastodon do | Accepted |
