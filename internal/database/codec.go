@@ -6,10 +6,14 @@ package database
 import (
 	"bytes"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
+
+	"github.com/nevkontakte/microblog.go/internal/config"
 )
 
 // This file has the codecs for the formats that SQLAlchemy 1.4 writes (rulebook §2,
@@ -33,8 +37,8 @@ const timeLayout = "2006-01-02 15:04:05.000000"
 //     pointer becomes SQL NULL.
 //
 // Other values go to database/sql unchanged. The defaults of database/sql and the driver
-// match SQLAlchemy: an enum (a
-// named string type) becomes its string, and a bool becomes 1 or 0.
+// match SQLAlchemy: an enum (a named string type) becomes its string, and a bool becomes
+// 1 or 0. database/sql calls the Value method of a driver.Valuer, such as a Duration.
 func toDB(v any) (any, error) {
 	switch x := v.(type) {
 	case nil:
@@ -155,5 +159,35 @@ func (s jsonScanner) Scan(src any) error {
 // JSON scans a JSON column into dst, which is a non-nil pointer. SQL NULL and the JSON
 // value null give the zero value.
 func JSON(dst any) sql.Scanner { return jsonScanner{dst} }
+
+// Duration is a duration that an integer column stores as a number of units, for example
+// Duration[config.Seconds]. It implements driver.Valuer and sql.Scanner.
+type Duration[U config.Unit] struct{ time.Duration }
+
+// Value returns the duration as an integer number of units. It returns an error when the
+// duration is not a whole number of units, because the column cannot store the rest.
+func (d Duration[U]) Value() (driver.Value, error) {
+	var u U
+	if d.Duration%u.Size() != 0 {
+		return nil, fmt.Errorf("store %v: not a whole number of %T", d.Duration, u)
+	}
+	return int64(d.Duration / u.Size()), nil
+}
+
+// Scan reads an integer number of units. A time.Duration holds about 292 years, so a
+// larger value is an error.
+func (d *Duration[U]) Scan(src any) error {
+	n, ok := src.(int64)
+	if !ok {
+		return fmt.Errorf("scan duration: %T is not an integer", src)
+	}
+	var u U
+	unit := int64(u.Size())
+	if n > math.MaxInt64/unit || n < math.MinInt64/unit {
+		return fmt.Errorf("scan duration: %d is too large", n)
+	}
+	d.Duration = time.Duration(n * unit)
+	return nil
+}
 
 // PORT STATUS: confidence=high todos=0

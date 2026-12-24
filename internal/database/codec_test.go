@@ -5,11 +5,13 @@ package database_test
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
 )
 
@@ -96,6 +98,29 @@ func TestToDB(t *testing.T) {
 				t.Errorf("want: the session writes %#v as %q; got: %q", tc.arg, tc.want, got)
 			}
 		})
+	}
+}
+
+// The original stores IndieAuthAccessToken.expires_in as an integer of seconds: 3600 for
+// one hour (indieauth.py).
+func TestDurationCodec(t *testing.T) {
+	setup(t)
+	if got := selectText(t, database.Duration[config.Seconds]{time.Hour}); got != "3600" {
+		t.Errorf("want: the session writes a Duration[config.Seconds] of 1h as %q; got: %q", "3600", got)
+	}
+	var got database.Duration[config.Seconds]
+	if err := got.Scan(int64(3600)); err != nil || got.Duration != time.Hour {
+		t.Errorf("want: Duration[config.Seconds].Scan(3600) reads 1h; got: %v, error %v", got.Duration, err)
+	}
+	if err := got.Scan("3600"); err == nil {
+		t.Error(`want: Duration[config.Seconds].Scan("3600") returns an error; got: no error`)
+	}
+	if err := got.Scan(int64(math.MaxInt64)); err == nil {
+		t.Error("want: Duration[config.Seconds].Scan(MaxInt64) returns an error; got: no error")
+	}
+	half := database.Duration[config.Seconds]{1500 * time.Millisecond}
+	if _, err := half.Value(); err == nil {
+		t.Error("want: Duration[config.Seconds]{1.5s}.Value() returns an error; got: no error")
 	}
 }
 
