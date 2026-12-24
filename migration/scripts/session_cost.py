@@ -33,6 +33,7 @@ M = 1e-6  # USD per token, from USD per 1M tokens
 RATES = {  # input, output, cache read, cache write 5m, cache write 1h
     "claude-opus-5-5": (4 * M, 20 * M, 0.20 * M, 5 * M, 8 * M),
     "claude-sonnet-5-5": (2 * M, 10 * M, 0.10 * M, 2.5 * M, 4 * M),
+    "claude-sonnet-5-6": (2 * M, 10 * M, 0.10 * M, 2.5 * M, 4 * M),
     "claude-haiku-5-5": (0.10 * M, 0.50 * M, 0.01 * M, 0.125 * M, 0.20 * M),
 }
 HAIKU_LONG_PROMPT = 100_000  # over this many prompt tokens, Haiku 5.5 costs 5x

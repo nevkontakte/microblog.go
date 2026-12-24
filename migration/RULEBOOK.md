@@ -991,3 +991,11 @@ it at a gate, or approves it there.
   in the scratchpad, with no branch (`migration/stress-test/round-1-report.md`). Approved
   by the owner, by the merge of
   [#43](https://github.com/nevkontakte/microblog.go/pull/43).
+- **D2, 2026-12-22.** Translation batch 8 (`app/models.py`). The model plan chooses Opus
+  for the skeptic reviewers of `models`. The first two reviewers ran on Sonnet. Two Opus
+  reviewers then reviewed the final file, and their four findings are applied
+  (`migration/translation/batch-08/report.md`).
+- **D3, 2026-12-22.** Translation batch 8. The model plan names `claude-sonnet-5-5`. The
+  alias `sonnet` of the Agent tool now gives `claude-sonnet-5-6`, at the same price. The
+  implementer, the first two reviewers and the test writer ran on it. The tool takes only
+  an alias, so later batches also run on Sonnet 5.6 unless the owner decides otherwise.
