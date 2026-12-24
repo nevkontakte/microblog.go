@@ -49,7 +49,7 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0041](0041-render-markdown-with-the-default-goldmark-renderer.md) | Render Markdown with the default goldmark renderer | Accepted |
 | [0042](0042-write-html-with-html-render.md) | Write HTML with html.Render | Accepted |
 | [0043](0043-highlight-code-with-the-styles-and-lexers-of-chroma.md) | Highlight code with the styles and lexers of chroma | Accepted |
-| [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) | Access SQLite through database/sql, with a transaction from the first write | Accepted |
+| [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md) | Access SQLite through database/sql, with a transaction from the first write | Accepted, amended by [0059](0059-scan-each-query-with-its-own-column-list.md) |
 | [0045](0045-name-the-lexer-of-a-code-block-with-chroma-aliases.md) | Name the lexer of a code block with chroma's aliases | Accepted |
 | [0046](0046-skip-the-judge-for-documents-and-migration-records.md) | Skip the judge for documents and migration records | Accepted |
 | [0047](0047-write-unit-tests-for-each-package-in-its-batch.md) | Write unit tests for each package in its batch | Accepted |
@@ -64,3 +64,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0056](0056-end-each-wait-of-a-worker-on-a-cancel.md) | End each wait of a worker on a cancel | Accepted |
 | [0057](0057-share-the-base-actor-properties-through-an-embedded-type.md) | Share the base actor properties through an embedded type | Accepted |
 | [0058](0058-share-the-base-object-properties-through-an-embedded-type.md) | Share the base object properties through an embedded type | Accepted |
+| [0059](0059-scan-each-query-with-its-own-column-list.md) | Scan each query with its own column list | Accepted |

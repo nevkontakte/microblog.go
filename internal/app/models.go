@@ -1,0 +1,494 @@
+// Translated from app/models.py.
+//
+// These Python names have no Go equivalent: `outbox_fts` (inventory rows 543-544: no code
+// reads or writes it), and the backref `OutboxObjectAttachment.outbox_object` (no code
+// reads it).
+
+package app
+
+import (
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/nevkontakte/microblog.go/internal/config"
+	"github.com/nevkontakte/microblog.go/internal/text"
+)
+
+// ObjectRevision is an earlier version of an object of the outbox.
+type ObjectRevision struct {
+	// APObject is the ActivityPub object of this version.
+	APObject RawObject `json:"ap_object"`
+	// Source is the source text of this version.
+	Source string `json:"source"`
+	// UpdatedAt is the time of the change, in ISO 8601 format.
+	UpdatedAt string `json:"updated_at"`
+}
+
+// Actor is a saved actor. It is the model Actor of the original.
+type Actor struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	UpdatedAt time.Time `db:"updated_at,default=now"`
+	// APIDColumn is the ID of the actor. APID returns it.
+	APIDColumn  string `db:"ap_id"`
+	ActorObject `db:"ap_actor"`
+	// APTypeColumn is the type of the actor. APType returns it.
+	APTypeColumn string `db:"ap_type"`
+	// HandleColumn is the handle of the actor, "@user@host". The server never writes nil.
+	// Handle returns it.
+	HandleColumn                 *string `db:"handle"`
+	IsBlocked                    bool    `db:"is_blocked"`
+	IsDeleted                    bool    `db:"is_deleted"`
+	AreAnnouncesHiddenFromStream bool    `db:"are_announces_hidden_from_stream"`
+}
+
+// TableName implements database.Row.
+func (a *Actor) TableName() string {
+	return "actor"
+}
+
+var _ BaseActor = (*Actor)(nil)
+
+// APActor implements BaseActor.APActor.
+func (a *Actor) APActor() RawObject {
+	return RawObject(a.ActorObject)
+}
+
+// APID implements BaseActor.APID.
+func (a *Actor) APID() string {
+	return a.APIDColumn
+}
+
+// APType implements BaseActor.APType.
+func (a *Actor) APType() string {
+	return a.APTypeColumn
+}
+
+// Handle implements BaseActor.Handle. It panics when the handle column is NULL, which
+// the server never writes. The original also fails then.
+func (a *Actor) Handle() string {
+	return *a.HandleColumn
+}
+
+// Server implements BaseActor.Server. It returns "" when the ID has no host or does not
+// parse.
+func (a *Actor) Server() string {
+	u, err := url.Parse(a.APIDColumn)
+	if err != nil {
+		// The rulebook takes the path of a URL without a host (urlparse(u).hostname).
+		return ""
+	}
+	return text.PyLower(u.Hostname())
+}
+
+// IsFromDB implements BaseActor.IsFromDB.
+func (a *Actor) IsFromDB() bool {
+	return true
+}
+
+// AnyboxObject is a saved object: an *InboxObject or an *OutboxObject. A nil
+// AnyboxObject is the None of the original. It never holds a nil pointer.
+type AnyboxObject interface {
+	BaseObject
+	// RelatesToAnyboxObject returns the saved object that this object is about, or nil.
+	RelatesToAnyboxObject() AnyboxObject
+}
+
+// InboxObject is a saved object that the server received.
+type InboxObject struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	UpdatedAt time.Time `db:"updated_at,default=now"`
+	ActorID   int64     `db:"actor_id"`
+	// Server is the host name of the server of the actor.
+	Server              string    `db:"server"`
+	IsHiddenFromStream  bool      `db:"is_hidden_from_stream"`
+	APActorIDColumn     string    `db:"ap_actor_id"`
+	APTypeColumn        string    `db:"ap_type"`
+	APIDColumn          string    `db:"ap_id"`
+	APContextColumn     *string   `db:"ap_context"`
+	APPublishedAtColumn time.Time `db:"ap_published_at"`
+	ObjectData          `db:"ap_object"`
+	// Only set for activities.
+	ActivityObjectAPIDColumn *string        `db:"activity_object_ap_id"`
+	VisibilityColumn         VisibilityEnum `db:"visibility"`
+	// Conversation is the ID of the first object of the thread, or nil.
+	Conversation    *string `db:"conversation"`
+	HasLocalMention bool    `db:"has_local_mention"`
+	// Used for Like, Announce and Undo activities.
+	RelatesToInboxObjectID  *int64 `db:"relates_to_inbox_object_id"`
+	RelatesToOutboxObjectID *int64 `db:"relates_to_outbox_object_id"`
+	UndoneByInboxObjectID   *int64 `db:"undone_by_inbox_object_id"`
+	// LikedViaOutboxObjectAPID and AnnouncedViaOutboxObjectAPID hold the ID of the
+	// activity of the outbox, so that an undo needs no other query.
+	LikedViaOutboxObjectAPID     *string `db:"liked_via_outbox_object_ap_id"`
+	AnnouncedViaOutboxObjectAPID *string `db:"announced_via_outbox_object_ap_id"`
+	// VotedForAnswers holds the names of the poll items. nil is NULL.
+	VotedForAnswers []string `db:"voted_for_answers"`
+	IsBookmarked    bool     `db:"is_bookmarked"`
+	// Used to mark deleted objects, but also activities that were undone.
+	IsDeleted    bool  `db:"is_deleted"`
+	IsTransient  bool  `db:"is_transient"`
+	RepliesCount int64 `db:"replies_count"`
+	// OGMetaColumn is the Open Graph data of the links of the object. nil is NULL.
+	OGMetaColumn []map[string]any `db:"og_meta"`
+
+	// ActorRelation is the actor of ActorID, or nil when the query does not load it.
+	ActorRelation *Actor
+	// RelatesToInboxObject is the object of RelatesToInboxObjectID, or nil when the query
+	// does not load it.
+	RelatesToInboxObject *InboxObject
+	// RelatesToOutboxObject is the object of RelatesToOutboxObjectID, or nil when the
+	// query does not load it.
+	RelatesToOutboxObject *OutboxObject
+}
+
+// TableName implements database.Row.
+func (o *InboxObject) TableName() string {
+	return "inbox"
+}
+
+var _ BaseObject = (*InboxObject)(nil)
+
+var _ AnyboxObject = (*InboxObject)(nil)
+
+// RelatesToAnyboxObject implements AnyboxObject.RelatesToAnyboxObject. It returns nil
+// also when the query did not load the related object.
+func (o *InboxObject) RelatesToAnyboxObject() AnyboxObject {
+	switch {
+	case o.RelatesToInboxObjectID != nil:
+		if o.RelatesToInboxObject == nil {
+			return nil
+		}
+		return o.RelatesToInboxObject
+	case o.RelatesToOutboxObjectID != nil:
+		if o.RelatesToOutboxObject == nil {
+			return nil
+		}
+		return o.RelatesToOutboxObject
+	default:
+		return nil
+	}
+}
+
+// IsFromDB implements BaseObject.IsFromDB.
+func (o *InboxObject) IsFromDB() bool {
+	return true
+}
+
+// IsFromInbox implements BaseObject.IsFromInbox.
+func (o *InboxObject) IsFromInbox() bool {
+	return true
+}
+
+// APObject implements BaseObject.APObject.
+func (o *InboxObject) APObject() RawObject {
+	return RawObject(o.ObjectData)
+}
+
+// APType implements BaseObject.APType. It reads the column, and returns no error.
+func (o *InboxObject) APType() (string, error) {
+	return o.APTypeColumn, nil
+}
+
+// APID implements BaseObject.APID. It reads the column, and returns no error.
+func (o *InboxObject) APID() (string, error) {
+	return o.APIDColumn, nil
+}
+
+// APActorID implements BaseObject.APActorID. It reads the column, and returns no error.
+func (o *InboxObject) APActorID() (string, error) {
+	return o.APActorIDColumn, nil
+}
+
+// APContext implements BaseObject.APContext. It reads the column, and returns no error.
+func (o *InboxObject) APContext() (*string, error) {
+	return o.APContextColumn, nil
+}
+
+// APPublishedAt implements BaseObject.APPublishedAt. It reads the column, so it always
+// returns true and no error.
+func (o *InboxObject) APPublishedAt() (time.Time, bool, error) {
+	return o.APPublishedAtColumn, true, nil
+}
+
+// ActivityObjectAPID implements BaseObject.ActivityObjectAPID. It reads the column, and
+// returns no error.
+func (o *InboxObject) ActivityObjectAPID() (*string, error) {
+	return o.ActivityObjectAPIDColumn, nil
+}
+
+// Visibility implements BaseObject.Visibility.
+func (o *InboxObject) Visibility() VisibilityEnum {
+	return o.VisibilityColumn
+}
+
+// OGMeta implements BaseObject.OGMeta.
+func (o *InboxObject) OGMeta() []map[string]any {
+	return o.OGMetaColumn
+}
+
+// Actor implements BaseObject.Actor. It returns ActorRelation, or nil when the query
+// did not load it.
+func (o *InboxObject) Actor() BaseActor {
+	if o.ActorRelation == nil {
+		return nil
+	}
+	return o.ActorRelation
+}
+
+// OutboxObject is a saved object of the local actor.
+type OutboxObject struct {
+	ID                   int64     `db:"id"`
+	CreatedAt            time.Time `db:"created_at,default=now"`
+	UpdatedAt            time.Time `db:"updated_at,default=now"`
+	IsHiddenFromHomepage bool      `db:"is_hidden_from_homepage"`
+	// PublicID is the ID in the URLs of the object: 32 hexadecimal characters.
+	PublicID string `db:"public_id"`
+	// Slug is the part of the URL of an Article that comes from its name. It is nil for
+	// the other types.
+	Slug                     *string `db:"slug"`
+	APTypeColumn             string  `db:"ap_type"`
+	APIDColumn               string  `db:"ap_id"`
+	APContextColumn          *string `db:"ap_context"`
+	ObjectData               `db:"ap_object"`
+	ActivityObjectAPIDColumn *string `db:"activity_object_ap_id"`
+	// Source is the source text of an object, for example of a Note. It is nil for the
+	// other activities.
+	Source *string `db:"source"`
+	// Revisions holds the earlier versions of the object. Each has the keys "ap_object"
+	// (the object), "source" (a string or null) and "updated" (the "updated", else the
+	// "published" value of that object). This is not the form of ObjectRevision, which
+	// the original does not use. SQL NULL and JSON null scan to nil, and [] to an empty
+	// slice.
+	Revisions           []map[string]any `db:"revisions"`
+	APPublishedAtColumn time.Time        `db:"ap_published_at,default=now"`
+	VisibilityColumn    VisibilityEnum   `db:"visibility"`
+	// Conversation is the ID of the first object of the thread, or nil.
+	Conversation     *string `db:"conversation"`
+	LikesCount       int64   `db:"likes_count"`
+	AnnouncesCount   int64   `db:"announces_count"`
+	RepliesCount     int64   `db:"replies_count"`
+	WebmentionsCount int64   `db:"webmentions_count"`
+	// OGMetaColumn is the Open Graph data of the links of the object. nil is NULL.
+	OGMetaColumn []map[string]any `db:"og_meta"`
+	// For the featured collection.
+	IsPinned    bool `db:"is_pinned"`
+	IsTransient bool `db:"is_transient"`
+	// Never actually delete from the outbox.
+	IsDeleted bool `db:"is_deleted"`
+	// Used for Create, Like, Announce and Undo activities.
+	RelatesToInboxObjectID  *int64 `db:"relates_to_inbox_object_id"`
+	RelatesToOutboxObjectID *int64 `db:"relates_to_outbox_object_id"`
+	// For Follow activities.
+	RelatesToActorID       *int64 `db:"relates_to_actor_id"`
+	UndoneByOutboxObjectID *int64 `db:"undone_by_outbox_object_id"`
+
+	// RelatesToInboxObject is the object of RelatesToInboxObjectID, or nil when the query
+	// does not load it.
+	RelatesToInboxObject *InboxObject
+	// RelatesToOutboxObject is the object of RelatesToOutboxObjectID, or nil when the
+	// query does not load it.
+	RelatesToOutboxObject *OutboxObject
+	// RelatesToActor is the actor of RelatesToActorID, or nil when the query does not load
+	// it.
+	RelatesToActor *Actor
+	// OutboxObjectAttachments holds the attachments of the object, each with its Upload.
+	// It is empty when the query does not load them.
+	OutboxObjectAttachments []*OutboxObjectAttachment
+}
+
+// TableName implements database.Row.
+func (o *OutboxObject) TableName() string {
+	return "outbox"
+}
+
+// Actor implements BaseObject.Actor. It returns LocalActor.
+func (o *OutboxObject) Actor() BaseActor {
+	return LocalActor
+}
+
+// Attachments implements BaseObject.Attachments. It makes the attachments from
+// OutboxObjectAttachments, so the query must load them and their uploads. It returns the
+// error of ParseAttachment.
+func (o *OutboxObject) Attachments() ([]Attachment, error) {
+	out := []Attachment{}
+	for _, attachment := range o.OutboxObjectAttachments {
+		attachmentURL := fmt.Sprintf("%s/attachments/%s/%s",
+			config.BaseURL, attachment.Upload.ContentHash, attachment.Filename)
+		name := attachment.Filename
+		if attachment.Alt != nil && *attachment.Alt != "" {
+			name = *attachment.Alt
+		}
+		// ParseAttachment reads decoded JSON: a number is a float64, and nil is a missing
+		// value.
+		var width, height, resizedURL any
+		if attachment.Upload.Width != nil {
+			width = float64(*attachment.Upload.Width)
+		}
+		if attachment.Upload.Height != nil {
+			height = float64(*attachment.Upload.Height)
+		}
+		if attachment.Upload.HasThumbnail {
+			resizedURL = fmt.Sprintf("%s/attachments/thumbnails/%s/%s",
+				config.BaseURL, attachment.Upload.ContentHash, attachment.Filename)
+		}
+		parsed, err := ParseAttachment(RawObject{
+			"type":       "Document",
+			"mediaType":  attachment.Upload.ContentType,
+			"name":       name,
+			"url":        attachmentURL,
+			"width":      width,
+			"height":     height,
+			"proxiedUrl": attachmentURL,
+			"resizedUrl": resizedURL,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("parse the attachment %s of the outbox object %s: %w",
+				attachment.Filename, o.APIDColumn, err)
+		}
+		out = append(out, *parsed)
+	}
+	return out, nil
+}
+
+var _ BaseObject = (*OutboxObject)(nil)
+
+var _ AnyboxObject = (*OutboxObject)(nil)
+
+// RelatesToAnyboxObject implements AnyboxObject.RelatesToAnyboxObject. It returns nil
+// also when the query did not load the related object.
+func (o *OutboxObject) RelatesToAnyboxObject() AnyboxObject {
+	switch {
+	case o.RelatesToInboxObjectID != nil:
+		if o.RelatesToInboxObject == nil {
+			return nil
+		}
+		return o.RelatesToInboxObject
+	case o.RelatesToOutboxObjectID != nil:
+		if o.RelatesToOutboxObject == nil {
+			return nil
+		}
+		return o.RelatesToOutboxObject
+	default:
+		return nil
+	}
+}
+
+// IsFromDB implements BaseObject.IsFromDB.
+func (o *OutboxObject) IsFromDB() bool {
+	return true
+}
+
+// IsFromOutbox implements BaseObject.IsFromOutbox.
+func (o *OutboxObject) IsFromOutbox() bool {
+	return true
+}
+
+// APObject implements BaseObject.APObject.
+func (o *OutboxObject) APObject() RawObject {
+	return RawObject(o.ObjectData)
+}
+
+// APType implements BaseObject.APType. It reads the column, and returns no error.
+func (o *OutboxObject) APType() (string, error) {
+	return o.APTypeColumn, nil
+}
+
+// APID implements BaseObject.APID. It reads the column, and returns no error.
+func (o *OutboxObject) APID() (string, error) {
+	return o.APIDColumn, nil
+}
+
+// APContext implements BaseObject.APContext. It reads the column, and returns no error.
+func (o *OutboxObject) APContext() (*string, error) {
+	return o.APContextColumn, nil
+}
+
+// APPublishedAt implements BaseObject.APPublishedAt. It reads the column, so it always
+// returns true and no error.
+func (o *OutboxObject) APPublishedAt() (time.Time, bool, error) {
+	return o.APPublishedAtColumn, true, nil
+}
+
+// ActivityObjectAPID implements BaseObject.ActivityObjectAPID. It reads the column, and
+// returns no error.
+func (o *OutboxObject) ActivityObjectAPID() (*string, error) {
+	return o.ActivityObjectAPIDColumn, nil
+}
+
+// Visibility implements BaseObject.Visibility.
+func (o *OutboxObject) Visibility() VisibilityEnum {
+	return o.VisibilityColumn
+}
+
+// OGMeta implements BaseObject.OGMeta.
+func (o *OutboxObject) OGMeta() []map[string]any {
+	return o.OGMetaColumn
+}
+
+// URL implements BaseObject.URL. An Article with a slug has its URL on this server.
+// Another object has the URL of ObjectData.URL, with its errors.
+func (o *OutboxObject) URL() (string, error) {
+	// XXX: rewrite old URL here for compat
+	if o.APTypeColumn == "Article" && o.Slug != nil && *o.Slug != "" && o.PublicID != "" {
+		// public_id[:7] gives a shorter ID whole. The server writes 32 characters, so only a
+		// row of another writer is shorter.
+		publicID := o.PublicID[:min(7, len(o.PublicID))]
+		return fmt.Sprintf("%s/articles/%s/%s", config.BaseURL, publicID, *o.Slug), nil
+	}
+	objectURL, err := o.ObjectData.URL()
+	if err != nil {
+		return "", fmt.Errorf("read the URL of the outbox object %s: %w", o.APIDColumn, err)
+	}
+	return objectURL, nil
+}
+
+// Upload is an uploaded file.
+type Upload struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	// ContentType is the media type of the file.
+	ContentType string `db:"content_type"`
+	// ContentHash is the BLAKE2b-256 hash of the file, in hexadecimal.
+	ContentHash  string `db:"content_hash"`
+	HasThumbnail bool   `db:"has_thumbnail"`
+	// Only set for images.
+	Blurhash *string `db:"blurhash"`
+	// Width and Height are in pixels.
+	Width  *int64 `db:"width"`
+	Height *int64 `db:"height"`
+}
+
+// TableName implements database.Row.
+func (m *Upload) TableName() string {
+	return "upload"
+}
+
+// IsImage reports whether the file is an image.
+func (m *Upload) IsImage() bool {
+	return strings.HasPrefix(m.ContentType, "image")
+}
+
+// OutboxObjectAttachment attaches an upload to an object of the outbox.
+type OutboxObjectAttachment struct {
+	ID        int64     `db:"id"`
+	CreatedAt time.Time `db:"created_at,default=now"`
+	Filename  string    `db:"filename"`
+	// Alt is the alternative text.
+	Alt            *string `db:"alt"`
+	OutboxObjectID int64   `db:"outbox_object_id"`
+	UploadID       int64   `db:"upload_id"`
+
+	// Upload is the file of UploadID, or nil when the query does not load it.
+	Upload *Upload
+}
+
+// TableName implements database.Row.
+func (m *OutboxObjectAttachment) TableName() string {
+	return "outbox_object_attachment"
+}
+
+// PORT STATUS: confidence=high todos=0

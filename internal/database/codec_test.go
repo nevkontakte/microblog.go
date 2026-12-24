@@ -100,15 +100,16 @@ func TestToDB(t *testing.T) {
 }
 
 // The inputs are the texts that json.dumps writes. Probe: json.dumps({"b": 1.0,
-// "a": "é<", "c": None}) is `{"b": 1.0, "a": "é<", "c": null}`.
+// "a": "é<", "c": None}) is `{"b": 1.0, "a": "\u00e9<", "c": null}`: ASCII only, with
+// the separators ", " and ": ".
 func TestJSONCodec(t *testing.T) {
 	tests := []struct {
 		name string
 		text string
 		want map[string]any
 	}{
-		{"python", `{"b": 1.0, "a": "é<", "c": null}`, map[string]any{"a": "é<", "b": 1.0, "c": nil}},
-		{"escaped", `{"a": "é<"}`, map[string]any{"a": "é<"}},
+		{"python", `{"b": 1.0, "a": "\u00e9<", "c": null}`, map[string]any{"a": "é<", "b": 1.0, "c": nil}},
+		{"nested", `{"a": "\u2728", "b": [1, 2.0]}`, map[string]any{"a": "✨", "b": []any{1.0, 2.0}}},
 		{"null", `null`, nil},
 	}
 	for _, tc := range tests {

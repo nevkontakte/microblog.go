@@ -8,6 +8,8 @@ Accepted
 
 Supersedes [0017](0017-access-sqlite-through-database-sql.md)
 
+Amended by [0059](0059-scan-each-query-with-its-own-column-list.md)
+
 ## Context
 
 The original uses the async ORM of SQLAlchemy 1.4 over aiosqlite (`app/database.py`).

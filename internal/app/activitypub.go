@@ -156,7 +156,7 @@ const (
 )
 
 // VisibilityEnum is the audience of an object. Its constants hold the names of the members
-// of the original, which the database stores. Value gives the value of the member.
+// of the original, which the database stores and the admin form sends.
 type VisibilityEnum string
 
 // The audiences of an object.
@@ -166,23 +166,6 @@ const (
 	VisibilityFollowersOnly VisibilityEnum = "FOLLOWERS_ONLY"
 	VisibilityDirect        VisibilityEnum = "DIRECT"
 )
-
-// Value returns the value of the member in the original: "public", "unlisted",
-// "followers-only" or "direct". It panics for another VisibilityEnum.
-func (v VisibilityEnum) Value() string {
-	switch v {
-	case VisibilityPublic:
-		return "public"
-	case VisibilityUnlisted:
-		return "unlisted"
-	case VisibilityFollowersOnly:
-		return "followers-only"
-	case VisibilityDirect:
-		return "direct"
-	default:
-		panic(fmt.Sprintf("unknown VisibilityEnum %q", string(v)))
-	}
-}
 
 // GetDisplayName returns the text that the forms show for v. It panics for another
 // VisibilityEnum.

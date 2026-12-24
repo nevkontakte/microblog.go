@@ -1,0 +1,81 @@
+-- Rows that the original wrote: app/models.py with SQLAlchemy 1.4.48, on the schema of
+-- Alembic revision a209f0333f5a. models_fixture.py writes them and prints this file.
+-- The order of the columns is the order on disk, not the order of the models.
+CREATE TABLE actor (
+	id INTEGER NOT NULL, 
+	created_at DATETIME NOT NULL, 
+	updated_at DATETIME NOT NULL, 
+	ap_id VARCHAR NOT NULL, 
+	ap_actor JSON NOT NULL, 
+	ap_type VARCHAR NOT NULL, 
+	handle VARCHAR, is_blocked BOOLEAN DEFAULT '0' NOT NULL, is_deleted BOOLEAN DEFAULT '0' NOT NULL, are_announces_hidden_from_stream BOOLEAN DEFAULT '0' NOT NULL, 
+	PRIMARY KEY (id)
+);
+CREATE TABLE inbox (
+	id INTEGER NOT NULL, 
+	created_at DATETIME NOT NULL, 
+	updated_at DATETIME NOT NULL, 
+	actor_id INTEGER NOT NULL, 
+	server VARCHAR NOT NULL, 
+	is_hidden_from_stream BOOLEAN NOT NULL, 
+	ap_actor_id VARCHAR NOT NULL, 
+	ap_type VARCHAR NOT NULL, 
+	ap_id VARCHAR NOT NULL, 
+	ap_context VARCHAR, 
+	ap_published_at DATETIME NOT NULL, 
+	ap_object JSON NOT NULL, 
+	activity_object_ap_id VARCHAR, 
+	visibility VARCHAR(14) NOT NULL, 
+	relates_to_inbox_object_id INTEGER, 
+	relates_to_outbox_object_id INTEGER, 
+	undone_by_inbox_object_id INTEGER, 
+	liked_via_outbox_object_ap_id VARCHAR, 
+	announced_via_outbox_object_ap_id VARCHAR, 
+	voted_for_answers JSON, 
+	is_bookmarked BOOLEAN NOT NULL, 
+	is_deleted BOOLEAN NOT NULL, 
+	is_transient BOOLEAN DEFAULT '0' NOT NULL, 
+	replies_count INTEGER NOT NULL, 
+	og_meta JSON, conversation VARCHAR, has_local_mention BOOLEAN DEFAULT '0' NOT NULL, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(actor_id) REFERENCES actor (id), 
+	FOREIGN KEY(relates_to_inbox_object_id) REFERENCES inbox (id), 
+	FOREIGN KEY(relates_to_outbox_object_id) REFERENCES outbox (id), 
+	FOREIGN KEY(undone_by_inbox_object_id) REFERENCES inbox (id)
+);
+CREATE TABLE outbox (
+	id INTEGER NOT NULL, 
+	created_at DATETIME NOT NULL, 
+	updated_at DATETIME NOT NULL, 
+	is_hidden_from_homepage BOOLEAN NOT NULL, 
+	public_id VARCHAR NOT NULL, 
+	ap_type VARCHAR NOT NULL, 
+	ap_id VARCHAR NOT NULL, 
+	ap_context VARCHAR, 
+	ap_object JSON NOT NULL, 
+	activity_object_ap_id VARCHAR, 
+	source VARCHAR, 
+	revisions JSON, 
+	ap_published_at DATETIME NOT NULL, 
+	visibility VARCHAR(14) NOT NULL, 
+	likes_count INTEGER NOT NULL, 
+	announces_count INTEGER NOT NULL, 
+	replies_count INTEGER NOT NULL, 
+	webmentions_count INTEGER DEFAULT '0' NOT NULL, 
+	og_meta JSON, 
+	is_pinned BOOLEAN NOT NULL, 
+	is_transient BOOLEAN DEFAULT '0' NOT NULL, 
+	is_deleted BOOLEAN NOT NULL, 
+	relates_to_inbox_object_id INTEGER, 
+	relates_to_outbox_object_id INTEGER, 
+	relates_to_actor_id INTEGER, 
+	undone_by_outbox_object_id INTEGER, conversation VARCHAR, slug VARCHAR, 
+	PRIMARY KEY (id), 
+	FOREIGN KEY(relates_to_actor_id) REFERENCES actor (id), 
+	FOREIGN KEY(relates_to_inbox_object_id) REFERENCES inbox (id), 
+	FOREIGN KEY(relates_to_outbox_object_id) REFERENCES outbox (id), 
+	FOREIGN KEY(undone_by_outbox_object_id) REFERENCES outbox (id)
+);
+INSERT INTO "actor" (id, created_at, updated_at, ap_id, ap_actor, ap_type, handle, is_blocked, is_deleted, are_announces_hidden_from_stream) VALUES (1, '2026-12-22 00:03:37.948564', '2026-12-22 00:03:37.948595', 'https://remote.test/users/zoe', '{"@context": ["https://www.w3.org/ns/activitystreams", "https://w3id.org/security/v1"], "id": "https://remote.test/users/zoe", "type": "Person", "preferredUsername": "zoe", "name": "Zo\u00eb \u2728 <b>", "summary": "<p>Hello &amp; welcome</p>", "inbox": "https://remote.test/users/zoe/inbox", "outbox": "https://remote.test/users/zoe/outbox", "endpoints": {"sharedInbox": "https://remote.test/inbox"}, "icon": {"type": "Image", "mediaType": "image/png", "url": "https://remote.test/zoe.png"}, "publicKey": {"id": "https://remote.test/users/zoe#main-key", "owner": "https://remote.test/users/zoe", "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n"}, "attachment": [{"type": "PropertyValue", "name": "Web", "value": "https://zoe.test"}], "tag": [], "manuallyApprovesFollowers": false, "discoverable": null, "x-score": 1.0, "x-count": 3}', 'Person', '@zoe@remote.test', 0, 0, 0);
+INSERT INTO "inbox" (id, created_at, updated_at, actor_id, server, is_hidden_from_stream, ap_actor_id, ap_type, ap_id, ap_context, ap_published_at, ap_object, activity_object_ap_id, visibility, relates_to_inbox_object_id, relates_to_outbox_object_id, undone_by_inbox_object_id, liked_via_outbox_object_ap_id, announced_via_outbox_object_ap_id, voted_for_answers, is_bookmarked, is_deleted, is_transient, replies_count, og_meta, conversation, has_local_mention) VALUES (1, '2026-12-22 00:03:37.953362', '2026-12-22 00:03:37.953372', 1, 'remote.test', 0, 'https://remote.test/users/zoe', 'Note', 'https://remote.test/notes/1', NULL, '2024-01-02 03:04:05.678901', '{"@context": "https://www.w3.org/ns/activitystreams", "id": "https://remote.test/notes/1", "type": "Note", "attributedTo": "https://remote.test/users/zoe", "content": "<p>\u00c7a va? \ud83d\ude00</p>", "published": "2024-01-02T03:04:05Z", "to": ["https://www.w3.org/ns/activitystreams#Public"], "cc": []}', NULL, 'PUBLIC', NULL, NULL, NULL, NULL, NULL, '[]', 0, 0, 0, 0, 'null', NULL, 0);
+INSERT INTO "outbox" (id, created_at, updated_at, is_hidden_from_homepage, public_id, ap_type, ap_id, ap_context, ap_object, activity_object_ap_id, source, revisions, ap_published_at, visibility, likes_count, announces_count, replies_count, webmentions_count, og_meta, is_pinned, is_transient, is_deleted, relates_to_inbox_object_id, relates_to_outbox_object_id, relates_to_actor_id, undone_by_outbox_object_id, conversation, slug) VALUES (1, '2026-12-22 00:03:37.955307', '2026-12-22 00:03:37.955313', 0, '0123456789abcdef0123456789abcdef', 'Article', 'https://baseline.test/o/0123456789abcdef0123456789abcdef', NULL, '{"type": "Article", "id": "https://baseline.test/o/0123456789abcdef0123456789abcdef", "name": "Hello world"}', NULL, 'Hello *world*', '[]', '2026-12-22 00:03:37.955318', 'UNLISTED', 0, 0, 0, 0, '[{"url": "https://x.test", "title": "X"}]', 0, 0, 0, NULL, NULL, NULL, NULL, NULL, 'hello-world');
