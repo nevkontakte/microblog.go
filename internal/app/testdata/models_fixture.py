@@ -1,4 +1,4 @@
-"""Write rows with the models of the original, and print the schema and the rows as SQL.
+"""Write rows with the models of the original, and print the rows as SQL.
 
 Run it from a copy of the original's app directory, with its virtualenv, on a database
 that `inv migrate-db` made:
@@ -90,9 +90,6 @@ with SessionLocal() as db:
 src = sqlite3.connect("data/microblogpub.db")
 tables = ["actor", "inbox", "outbox"]
 out = []
-for t in tables:
-    (sql,) = src.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
-    out.append(sql + ";")
 for t in tables:
     cols = [r[1] for r in src.execute(f'PRAGMA table_info("{t}")')]
     for row in src.execute(f'SELECT * FROM "{t}" ORDER BY id'):

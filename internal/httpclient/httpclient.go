@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html/charset"
+	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/unicode"
 	"golang.org/x/text/encoding/unicode/utf32"
@@ -50,9 +51,9 @@ type Client struct {
 // transport=httpx.AsyncHTTPTransport(retries=retries), follow_redirects=followRedirects).
 // The default of httpx is a timeout of 5 s, no retries and no redirects. httpx reads the
 // proxy variables only for a client that gets no transport argument: useEnvProxy is true for
-// such a client, and false for the media proxy, which passes a transport.
-// httpx also reads ALL_PROXY, and ProxyFromEnvironment does not. No test of the port sets
-// it (ADR 0038).
+// such a client, and false for the media proxy, which passes a transport. The client reads
+// the variables when NewClient makes it, as httpx does. httpx also reads ALL_PROXY, and
+// httpproxy.FromEnvironment does not. No test of the port sets it (ADR 0038).
 //
 // TODO(port): take an options struct after parity, so that a call names each value in place
 // of two booleans in a row.
@@ -72,7 +73,10 @@ func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvP
 		ResponseHeaderTimeout: timeout,
 	}
 	if useEnvProxy {
-		transport.Proxy = http.ProxyFromEnvironment
+		// httpx reads the proxy variables when it makes the client. http.ProxyFromEnvironment
+		// reads them only once in a process.
+		proxy := httpproxy.FromEnvironment().ProxyFunc()
+		transport.Proxy = func(r *http.Request) (*url.URL, error) { return proxy(r.URL) }
 	}
 	// An httpx client keeps the cookies of its responses, redirects included. cookiejar.New
 	// fails only for bad options, and it gets none.

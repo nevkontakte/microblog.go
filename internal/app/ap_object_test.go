@@ -961,5 +961,5 @@ func TestRemoteObjectProperties(t *testing.T) {
 	})
 }
 
-// RemoteObjectFromRawObject is not tested here. It compares the actor of the object with
-// LocalActor first, and the unit tests have no local actor.
+// RemoteObjectFromRawObject is tested in actor_test.go, because it needs LocalActor and
+// FetchActor.
