@@ -539,6 +539,29 @@ func asObject(v any) (RawObject, bool) {
 	}
 }
 
+// objectItems returns the items of the list object[key] that are objects, as AsList reads
+// the list. It skips each other item, such as a link that is an IRI string, and logs a
+// warning that names the item as what, as "a tag of the actor". It returns nil when the
+// key is missing.
+//
+// The original keeps such an item, and then fails or shows an empty entry (ADR 0060).
+func objectItems(object map[string]any, key, what string) []RawObject {
+	value, found := object[key]
+	if !found {
+		return nil
+	}
+	var items []RawObject
+	for _, item := range AsList(value) {
+		obj, ok := asObject(item)
+		if !ok {
+			slog.Warn(fmt.Sprintf("Skipped %s that is not an object: %v", what, item))
+			continue
+		}
+		items = append(items, obj)
+	}
+	return items
+}
+
 // AsList returns val when it is a list, and a list of one item, val, otherwise.
 func AsList(val any) []any {
 	if list, ok := val.([]any); ok {

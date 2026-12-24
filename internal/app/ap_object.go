@@ -55,16 +55,17 @@ type BaseObject interface {
 	// Sensitive reports whether the object is marked as sensitive. It returns an error
 	// when "sensitive" is not a boolean.
 	Sensitive() (bool, error)
-	// Tags returns the tags of the object: hashtags, mentions and emoji. It returns an
-	// error when a tag is not an object.
-	Tags() ([]RawObject, error)
+	// Tags returns the tags of the object: hashtags, mentions and emoji. It skips a tag
+	// that is not an object, and logs a warning.
+	Tags() []RawObject
 	// InlinedImages returns the "src" of each image in the content of the object. It
 	// returns the error of Content, and an error when the content cannot be parsed as
 	// HTML.
 	InlinedImages() (map[string]struct{}, error)
 	// Attachments returns the attachments of the object, and the video links of a
-	// Video. It returns an error when an attachment or a video link is not valid, and
-	// the error of APType.
+	// Video. It skips an attachment that is not an object, and logs a warning. It
+	// returns an error when an attachment or a video link is not valid, and the error of
+	// APType.
 	Attachments() ([]Attachment, error)
 	// URL returns the "url" of the object, or its ID when it has no usable "url". It
 	// returns an error when an item of the "url" list is not valid, and the error of
@@ -253,22 +254,8 @@ func (o ObjectData) Sensitive() (bool, error) {
 }
 
 // Tags implements BaseObject.Tags.
-func (o ObjectData) Tags() ([]RawObject, error) {
-	value, ok := o["tag"]
-	if !ok {
-		return nil, nil
-	}
-	tags := []RawObject{}
-	for _, item := range AsList(value) {
-		// BUG(port): the spec allows a link as a tag, and a link can be an IRI string.
-		// The original fails when it reads such a tag.
-		tag, ok := asObject(item)
-		if !ok {
-			return nil, fmt.Errorf("read the tags of the object: tag %v is not an object", item)
-		}
-		tags = append(tags, tag)
-	}
-	return tags, nil
+func (o ObjectData) Tags() []RawObject {
+	return objectItems(o, "tag", "a tag of the object")
 }
 
 // InlinedImages implements BaseObject.InlinedImages.
@@ -309,17 +296,7 @@ func (o ObjectData) InlinedImages() (map[string]struct{}, error) {
 // Attachments implements BaseObject.Attachments.
 func (o ObjectData) Attachments() ([]Attachment, error) {
 	attachments := []Attachment{}
-	rawAttachments := []any{}
-	if value, ok := o["attachment"]; ok {
-		rawAttachments = AsList(value)
-	}
-	for _, rawAttachment := range rawAttachments {
-		// BUG(port): the spec allows a link as an attachment, and a link can be an IRI
-		// string. The original fails when it reads such an attachment.
-		obj, ok := asObject(rawAttachment)
-		if !ok {
-			return nil, fmt.Errorf("read the attachments of the object: attachment %v is not an object", rawAttachment)
-		}
+	for _, obj := range objectItems(o, "attachment", "an attachment of the object") {
 		objType, _ := obj["type"].(string)
 		if objType == "PropertyValue" {
 			continue

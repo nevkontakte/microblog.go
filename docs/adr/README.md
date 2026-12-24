@@ -65,3 +65,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0057](0057-share-the-base-actor-properties-through-an-embedded-type.md) | Share the base actor properties through an embedded type | Accepted |
 | [0058](0058-share-the-base-object-properties-through-an-embedded-type.md) | Share the base object properties through an embedded type | Accepted |
 | [0059](0059-scan-each-query-with-its-own-column-list.md) | Scan each query with its own column list | Accepted |
+| [0060](0060-skip-the-tags-and-attachments-that-are-not-objects.md) | Skip the tags and attachments that are not objects | Accepted |
