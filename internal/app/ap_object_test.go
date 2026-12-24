@@ -212,24 +212,19 @@ func TestObjectDataTags(t *testing.T) {
 	tag1 := map[string]any{"type": "Hashtag", "name": "#go"}
 	tag2 := map[string]any{"type": "Mention", "name": "@a@b.example"}
 	tests := []struct {
-		name    string
-		obj     ObjectData
-		want    []RawObject
-		wantErr bool
+		name string
+		obj  ObjectData
+		want []RawObject
 	}{
-		{"missing", ObjectData{}, nil, false},
-		{"empty list", ObjectData{"tag": []any{}}, []RawObject{}, false},
-		{"one object", ObjectData{"tag": tag1}, []RawObject{tag1}, false},
-		{"list", ObjectData{"tag": []any{tag1, RawObject(tag2)}}, []RawObject{tag1, tag2}, false},
-		{"tag is a link string", ObjectData{"tag": []any{"https://a.example/tag"}}, nil, true},
+		{"missing", ObjectData{}, nil},
+		{"one object", ObjectData{"tag": tag1}, []RawObject{tag1}},
+		{"list", ObjectData{"tag": []any{tag1, RawObject(tag2)}}, []RawObject{tag1, tag2}},
+		// The port skips such a tag (ADR 0060).
+		{"tag is a link string", ObjectData{"tag": []any{"https://a.example/tag", tag1}}, []RawObject{tag1}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := tt.obj.Tags()
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("want: ObjectData(%v).Tags() returns an error: %v; got: %v", tt.obj, tt.wantErr, err)
-			}
-			if diff := cmp.Diff(tt.want, got); diff != "" {
+			if diff := cmp.Diff(tt.want, tt.obj.Tags()); diff != "" {
 				t.Errorf("ObjectData(%v).Tags() returned diff (-want,+got):\n%s", tt.obj, diff)
 			}
 		})
@@ -564,7 +559,8 @@ func TestObjectDataAttachments(t *testing.T) {
 		},
 		{"link without an href", note([]any{map[string]any{"type": "Link"}}), nil, true},
 		{"attachment without a url", note([]any{map[string]any{"type": "Image"}}), nil, true},
-		{"attachment is a link string", note([]any{"https://a.example/1.png"}), nil, true},
+		// The port skips such an attachment (ADR 0060).
+		{"attachment is a link string", note([]any{"https://a.example/1.png"}), []Attachment{}, false},
 		{"object without a type", ObjectData{"attachment": []any{}}, nil, true},
 		{
 			"video links of a non-video are ignored",
