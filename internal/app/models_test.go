@@ -18,6 +18,7 @@ import (
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
+	"github.com/nevkontakte/microblog.go/internal/database/testdb"
 	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
 
@@ -29,19 +30,8 @@ func openOriginalDB(t testing.TB) {
 	if err != nil {
 		t.Fatalf("want: os.ReadFile() reads testdata/models.sql with no error; got: %v", err)
 	}
-	oldPath, oldDB := config.DBPath, database.DB
-	t.Cleanup(func() { config.DBPath, database.DB = oldPath, oldDB })
-	config.DBPath = filepath.Join(t.TempDir(), "microblogpub.db")
-	if err := database.Init(); err != nil {
-		t.Fatalf("want: database.Init() returns no error; got: %v", err)
-	}
-	db := database.DB
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Errorf("want: DB.Close() returns no error; got: %v", err)
-		}
-	})
-	if _, err := db.ExecContext(context.Background(), string(script)); err != nil {
+	testdb.Open(t)
+	if _, err := database.DB.ExecContext(context.Background(), string(script)); err != nil {
 		t.Fatalf("want: DB.ExecContext() runs testdata/models.sql with no error; got: %v", err)
 	}
 }
@@ -95,6 +85,18 @@ func storedRow(t testing.TB, table string, id int64) map[string]string {
 	var row map[string]string
 	if err := json.Unmarshal([]byte(object), &row); err != nil {
 		t.Fatalf("want: the stored row %d of %s decodes with no error; got: %v", id, table, err)
+	}
+	return row
+}
+
+// takeStoredRow reads the row id of table with storedRow, and deletes it. The unique
+// index on ap_id then lets a test insert the same object again.
+func takeStoredRow(t testing.TB, table string, id int64) map[string]string {
+	t.Helper()
+	row := storedRow(t, table, id)
+	query := fmt.Sprintf(`DELETE FROM %q WHERE id = ?`, table)
+	if _, err := database.DB.ExecContext(context.Background(), query, id); err != nil {
+		t.Fatalf("want: the delete of row %d of %s returns no error; got: %v", id, table, err)
 	}
 	return row
 }
@@ -181,12 +183,13 @@ func TestActorInsertWritesTheOriginalRow(t *testing.T) {
 		HandleColumn: &handle,
 	}
 
+	original := takeStoredRow(t, "actor", want.ID)
 	written := *want
+	written.ID = 0
 	insertAndCommit(t, s, &written)
-	if written.ID == want.ID {
-		t.Fatalf("want: Session.Insert(actor) sets a new ID; got: %d", written.ID)
+	if written.ID == 0 {
+		t.Fatalf("want: Session.Insert(actor) sets the ID; got: 0")
 	}
-	original := storedRow(t, "actor", want.ID)
 	port := storedRow(t, "actor", written.ID)
 	compareStored(t, "actor", original, port, "ap_actor")
 }
@@ -220,12 +223,13 @@ func TestInboxObjectInsertWritesTheOriginalRow(t *testing.T) {
 		OGMetaColumn: nil,
 	}
 
+	original := takeStoredRow(t, "inbox", want.ID)
 	written := *want
+	written.ID = 0
 	insertAndCommit(t, s, &written)
-	if written.ID == want.ID {
-		t.Fatalf("want: Session.Insert(inbox) sets a new ID; got: %d", written.ID)
+	if written.ID == 0 {
+		t.Fatalf("want: Session.Insert(inbox) sets the ID; got: 0")
 	}
-	original := storedRow(t, "inbox", want.ID)
 	// The original stored og_meta as the JSON text null. The port writes the nil value as
 	// SQL NULL (rulebook §2, Database).
 	original["og_meta"] = "NULL"
@@ -257,12 +261,13 @@ func TestOutboxObjectInsertWritesTheOriginalRow(t *testing.T) {
 		OGMetaColumn:        []map[string]any{{"url": "https://x.test", "title": "X"}},
 	}
 
+	original := takeStoredRow(t, "outbox", want.ID)
 	written := *want
+	written.ID = 0
 	insertAndCommit(t, s, &written)
-	if written.ID == want.ID {
-		t.Fatalf("want: Session.Insert(outbox) sets a new ID; got: %d", written.ID)
+	if written.ID == 0 {
+		t.Fatalf("want: Session.Insert(outbox) sets the ID; got: 0")
 	}
-	original := storedRow(t, "outbox", want.ID)
 	port := storedRow(t, "outbox", written.ID)
 	compareStored(t, "outbox", original, port, "ap_object", "revisions", "og_meta")
 }

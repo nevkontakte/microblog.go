@@ -1,12 +1,15 @@
 package testserver_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
+	"github.com/nevkontakte/microblog.go/internal/httpclient"
 	"github.com/nevkontakte/microblog.go/internal/testserver"
 )
 
@@ -55,5 +58,45 @@ func TestServer(t *testing.T) {
 	want := []string{"/page?a=1", "/redirect", "/page", "/case", "/other"}
 	if diff := cmp.Diff(want, srv.Requests()); diff != "" {
 		t.Errorf("Server.Requests() returned diff (-want,+got):\n%s", diff)
+	}
+}
+
+func TestProxy(t *testing.T) {
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		"remote.test/page":  {Body: "remote page"},
+		"remote.test/abort": {Status: testserver.StatusAbort},
+	})
+	client := httpclient.NewClient(5*time.Second, 0, true, true)
+	defer client.CloseIdleConnections()
+	ctx := context.Background()
+
+	// First, so that the connection is new: net/http sends a GET again when a connection
+	// that it used before closes.
+	if _, err := client.Get(ctx, "http://remote.test/abort", nil); err == nil {
+		t.Errorf("want: Client.Get(http://remote.test/abort) returns an error; got: nil")
+	}
+	resp, err := client.Get(ctx, "http://remote.test/page", nil)
+	if err != nil {
+		t.Fatalf("want: Client.Get(http://remote.test/page) returns no error; got: %v", err)
+	}
+	if got := resp.Text(); got != "remote page" {
+		t.Errorf("want: the proxy answers %q for http://remote.test/page; got: %q", "remote page", got)
+	}
+	resp, err = client.Get(ctx, "http://remote.test/other", nil)
+	if err != nil {
+		t.Fatalf("want: Client.Get(http://remote.test/other) returns no error; got: %v", err)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("want: the proxy answers 404 for an unknown URL; got: %d", resp.StatusCode)
+	}
+	if _, err := client.Get(ctx, "https://remote.test/page", nil); err == nil {
+		t.Errorf("want: Client.Get(https://remote.test/page) returns an error; got: nil")
+	}
+
+	want := []string{
+		"http://remote.test/abort", "http://remote.test/page", "http://remote.test/other",
+	}
+	if diff := cmp.Diff(want, proxy.Requests()); diff != "" {
+		t.Errorf("Proxy.Requests() returned diff (-want,+got):\n%s", diff)
 	}
 }

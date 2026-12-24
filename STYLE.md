@@ -162,6 +162,23 @@ slice with `cmp.Diff` (rule 7.2).
 server, in the subtest that uses it, or reset its state at the start of the subtest.
 Shared state makes a result depend on the order of the subtests.
 
+**7.11. Tests share no state.** Make each fixture that has state, such as a server, a
+proxy or an environment variable, in the test that uses it, and remove it in `t.Cleanup`.
+Do not make a fixture in `TestMain` or keep it in a package variable.
+
+**7.12. Put a reusable fixture in a test package,** not in one test file:
+`internal/testserver` for HTTP servers and proxies, `internal/database/testdb` for
+databases. A test never defines a table of the original. It uses the schema that
+`testdb.Open` makes. Only the tests of `internal/database` define their own tables, to
+test the access layer apart from the schema.
+
+**7.13. Test logic, not lookups.** Do not write a test for a function that only reads a
+field or a key. Do not add a case that takes the same path through the code as another
+case. A test that adds no information makes the code harder to change.
+
+**7.14. Give a fixture a name that says what it is,** as `remoteActorID`. Do not copy a
+placeholder name from the original, such as `toto`.
+
 ## 8. Documents
 
 **8.1. Write prose in ASD-STE100:** reports, ADRs, the rulebook and PR descriptions. Do
