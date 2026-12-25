@@ -68,3 +68,9 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0060](0060-skip-the-tags-and-attachments-that-are-not-objects.md) | Skip the tags and attachments that are not objects | Accepted |
 | [0061](0061-give-each-test-the-full-schema-of-the-original.md) | Give each test the full schema of the original | Accepted |
 | [0062](0062-verify-http-signatures-as-go-and-mastodon-do.md) | Verify HTTP signatures as Go and Mastodon do | Accepted |
+| [0063](0063-find-urls-with-the-linkify-extension-of-goldmark.md) | Find URLs with the Linkify extension of goldmark | Accepted |
+| [0064](0064-escape-the-code-of-a-code-block.md) | Escape the code of a code block | Accepted |
+| [0065](0065-render-autolinks-with-the-renderer-of-goldmark.md) | Render autolinks with the renderer of goldmark | Accepted |
+| [0066](0066-keep-the-final-dot-after-a-mention-as-text.md) | Keep the final dot after a mention as text | Accepted |
+| [0067](0067-sort-the-mentioned-actors-by-id.md) | Sort the mentioned actors by ID | Accepted |
+| [0068](0068-render-a-profile-text-with-markdownify.md) | Render a profile text with Markdownify | Accepted |
