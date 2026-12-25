@@ -13,6 +13,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/renderer"
 	gmtext "github.com/yuin/goldmark/text"
@@ -27,82 +28,21 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/webfinger"
 )
 
-// Python's \w is [\p{L}\p{N}_] and its \d is \p{Nd}. matchURL is the port of _URL_REGEX,
-// and the url expressions are its parts.
+// urlRegex, hashtagRegex and mentionRegex are _URL_REGEX, _HASHTAG_REGEX and
+// _MENTION_REGEX of the original. Python's \w is [\p{L}\p{N}_] and its \d is \p{Nd}.
+// The \b of urlRegex is ASCII in Go and Unicode in Python (ADR 0063).
 var (
-	urlDomainRegex = regexp.MustCompile(`^[-a-zA-Z0-9@:%._+~#=]*`)
-	urlTLDRegex    = regexp.MustCompile(`^[a-zA-Z0-9()]{0,6}`)
-	urlPathRegex   = regexp.MustCompile(`^[-a-zA-Z0-9()@:%_+.~#?&/=]*`)
-	urlWordRegex   = regexp.MustCompile(`^[\p{L}\p{N}_]`)
-	hashtagRegex   = regexp.MustCompile(`(#[\p{Nd}\p{L}\p{N}_]+)`)
-	mentionRegex   = regexp.MustCompile(
-		`(@[\p{Nd}\p{L}\p{N}_.+-]+@[\p{Nd}\p{L}\p{N}_-]+\.[\p{Nd}\p{L}\p{N}_\-.]+)`)
+	urlRegex = regexp.MustCompile(
+		`^https?://(?:www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b` +
+			`[-a-zA-Z0-9()@:%_+.~#?&/=]*`)
+	hashtagRegex = regexp.MustCompile(`#[\p{Nd}\p{L}\p{N}_]+`)
+	mentionRegex = regexp.MustCompile(
+		`@[\p{Nd}\p{L}\p{N}_.+-]+@[\p{Nd}\p{L}\p{N}_-]+\.[\p{Nd}\p{L}\p{N}_\-.]+`)
+
+	// neverRegex matches no text. It turns off the "www." and email links of goldmark's
+	// Linkify, which the original does not have.
+	neverRegex = regexp.MustCompile(`\A\z.`)
 )
-
-// matchURL matches the URL pattern of the original at the start of s:
-//
-//	https?://(?:www\.)?[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b[-a-zA-Z0-9()@:%_\+.~#?&/=]*
-//
-// It returns the length of the match, or -1 when s does not start with a match. The \b of
-// Python is Unicode and the one of RE2 is ASCII, so this function tries the choices in the
-// order of Python's backtracking.
-func matchURL(s []byte) int {
-	var scheme int
-	switch {
-	case bytes.HasPrefix(s, []byte("https://")):
-		scheme = len("https://")
-	case bytes.HasPrefix(s, []byte("http://")):
-		scheme = len("http://")
-	default:
-		return -1
-	}
-	domainStarts := []int{scheme}
-	if bytes.HasPrefix(s[scheme:], []byte("www.")) {
-		domainStarts = []int{scheme + len("www."), scheme}
-	}
-
-	for _, start := range domainStarts {
-		// The domain has 1 to 256 characters. RE2 limits a repeat to 1000, and the slice
-		// keeps the limit of the pattern.
-		rest := s[start:]
-		longest := len(urlDomainRegex.Find(rest[:min(len(rest), 256)]))
-		for domain := longest; domain >= 1; domain-- {
-			dot := start + domain
-			if dot >= len(s) || s[dot] != '.' {
-				continue
-			}
-			for tld := len(urlTLDRegex.Find(s[dot+1:])); tld >= 1; tld-- {
-				end := dot + 1 + tld
-				// The boundary of \b: a word character on one side only.
-				if urlWordRegex.Match(s[end-1:end]) == urlWordRegex.Match(s[end:]) {
-					continue
-				}
-				return end + len(urlPathRegex.Find(s[end:]))
-			}
-		}
-	}
-	return -1
-}
-
-// AutoLink is the node of a URL in a text.
-type AutoLink struct {
-	ast.BaseInline
-	// Target is the URL, as the text has it.
-	Target string
-}
-
-// KindAutoLink is the kind of AutoLink.
-var KindAutoLink = ast.NewNodeKind("MicroblogAutoLink")
-
-// Kind implements ast.Node.
-func (n *AutoLink) Kind() ast.NodeKind {
-	return KindAutoLink
-}
-
-// Dump implements ast.Node.
-func (n *AutoLink) Dump(source []byte, level int) {
-	ast.DumpHelper(n, source, level, map[string]string{"Target": n.Target}, nil)
-}
 
 // Mention is the node of a mention, "@user@host", in a text.
 type Mention struct {
@@ -144,156 +84,11 @@ func (n *Hashtag) Dump(source []byte, level int) {
 	ast.DumpHelper(n, source, level, map[string]string{"Target": n.Target}, nil)
 }
 
-// autoLinkParser finds the URLs of a text. goldmark calls an inline parser only at a
-// punctuation character or a space, so the parser starts at the ":" of the scheme and
-// takes "http" or "https" back from the text before it.
-type autoLinkParser struct {
-	renderer *CustomRenderer
-}
-
-// Trigger implements parser.InlineParser.
-func (p autoLinkParser) Trigger() []byte {
-	return []byte{':'}
-}
-
-// Parse implements parser.InlineParser.
-func (p autoLinkParser) Parse(parent ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
-	_, segment := block.PeekLine()
-	before, ok := parent.LastChild().(*ast.Text)
-	if !ok || before.Segment.Stop != segment.Start {
-		// As in mistletoe, a hashtag or a mention that holds the scheme wins over the URL.
-		return nil
-	}
-	source := block.Source()
-	var scheme int
-	switch value := source[before.Segment.Start:before.Segment.Stop]; {
-	case bytes.HasSuffix(value, []byte("https")):
-		scheme = len("https")
-	case bytes.HasSuffix(value, []byte("http")):
-		scheme = len("http")
-	default:
-		return nil
-	}
-	line := source[segment.Start-scheme : segment.Stop]
-	end := matchURL(line)
-	if end < 0 {
-		return nil
-	}
-
-	// In mistletoe, a URL has the lowest precedence. Emphasis or strikethrough that
-	// ends in the URL replaces it.
-	// TODO(port): in mistletoe, emphasis or strikethrough that starts in the URL and ends
-	// after it also replaces it, as in "http://a.com/_foo bar_". Here the URL stays, and
-	// the closing "_" or "~~" is text.
-	if closesEmphasis(line, end, pc) {
-		return nil
-	}
-
-	// A hashtag or a mention that starts in the URL and ends after it replaces the URL
-	// too.
-	for i := 1; i < end; i++ {
-		var pattern *regexp.Regexp
-		switch {
-		case line[i] == '#' && p.renderer.enableHashtagify:
-			pattern = hashtagRegex
-		case line[i] == '@' && p.renderer.enableMentionify:
-			pattern = mentionRegex
-		default:
-			continue
-		}
-		if loc := pattern.FindIndex(line[i:]); loc != nil && loc[0] == 0 && i+loc[1] > end {
-			// mistletoe drops the tokens that are wholly in the URL, so the text up
-			// to the token stays text.
-			block.Advance(i - scheme)
-			return ast.NewTextSegment(gmtext.NewSegment(segment.Start, segment.Start-scheme+i))
-		}
-	}
-
-	before.Segment = before.Segment.WithStop(segment.Start - scheme)
-	block.Advance(end - scheme)
-	return &AutoLink{Target: string(line[:end])}
-}
-
-// urlDelimiters lets parser.ScanDelimiter read the runs of "_" and "~" in a URL. It only
-// reads them, so it makes no node.
-type urlDelimiters struct{}
-
-// IsDelimiter implements parser.DelimiterProcessor.
-func (urlDelimiters) IsDelimiter(b byte) bool {
-	return b == '_' || b == '~'
-}
-
-// CanOpenCloser implements parser.DelimiterProcessor.
-func (urlDelimiters) CanOpenCloser(opener, closer *parser.Delimiter) bool {
-	return opener.Char == closer.Char
-}
-
-// OnMatch implements parser.DelimiterProcessor.
-func (urlDelimiters) OnMatch(int) ast.Node {
-	return nil
-}
-
-// closesEmphasis tells if a run of "_" or "~~" in the URL, line[:end], closes emphasis or
-// strikethrough that is open before the URL. pc holds the delimiters before the URL.
-func closesEmphasis(line []byte, end int, pc parser.Context) bool {
-	var openers []parser.Delimiter
-	for d := pc.FirstDelimiter(); d != nil; d = d.NextDelimiter {
-		openers, _ = matchDelimiter(openers, *d)
-	}
-	before := len(openers)
-	for i := 1; i < end; i++ {
-		if line[i] == line[i-1] {
-			continue
-		}
-		run := parser.ScanDelimiter(line[i:], rune(line[i-1]), 1, urlDelimiters{})
-		// mistletoe reads "~~" only.
-		if run == nil || run.Char == '~' && run.Length != 2 {
-			continue
-		}
-		var first int
-		openers, first = matchDelimiter(openers, *run)
-		if first < before {
-			return true
-		}
-	}
-	return false
-}
-
-// matchDelimiter adds the run d to the open delimiters, as parser.ProcessDelimiters
-// reads it. It returns the new open delimiters, and the index of the first opener that d
-// closes. When d closes none, the index is len(openers).
-func matchDelimiter(openers []parser.Delimiter, d parser.Delimiter) ([]parser.Delimiter, int) {
-	first := len(openers)
-	for i := len(openers) - 1; i >= 0 && d.CanClose && d.Length > 0; i-- {
-		if openers[i].Char != d.Char {
-			continue
-		}
-		n := openers[i].CalcComsumption(&d)
-		if n == 0 {
-			continue
-		}
-		openers[i].ConsumeCharacters(n)
-		d.ConsumeCharacters(n)
-		first = i
-		if openers[i].Length == 0 {
-			openers = openers[:i]
-			continue
-		}
-		// The rest of this opener can match the rest of d.
-		openers = openers[:i+1]
-		i++
-	}
-	if d.CanOpen && d.Length > 0 {
-		openers = append(openers, d)
-	}
-	return openers, first
-}
-
 // tokenParser finds the mentions or the hashtags of a text.
 type tokenParser struct {
 	// mark is the first byte of the token.
 	mark byte
-	// pattern is the pattern of the token.
+	// pattern is the pattern of the token. It matches at the start of the text only.
 	pattern *regexp.Regexp
 	// newNode makes the node of a token.
 	newNode func(target string) ast.Node
@@ -301,30 +96,22 @@ type tokenParser struct {
 
 // Trigger implements parser.InlineParser.
 func (p tokenParser) Trigger() []byte {
-	return []byte{p.mark, '\\'}
+	return []byte{p.mark}
 }
 
 // Parse implements parser.InlineParser.
-func (p tokenParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
-	line, segment := block.PeekLine()
-	// In mistletoe, a token has a higher precedence than an escape sequence, so
-	// "\#tag" gives a backslash and a hashtag.
-	start := 0
-	if line[0] == '\\' {
-		start = 1
-	}
-	if len(line) <= start || line[start] != p.mark {
+func (p tokenParser) Parse(_ ast.Node, block gmtext.Reader, pc parser.Context) ast.Node {
+	// As goldmark's Linkify, find no token in the text of a link or of an image (ADR 0063).
+	if pc.IsInLinkLabel() {
 		return nil
 	}
-	loc := p.pattern.FindIndex(line[start:])
+	line, _ := block.PeekLine()
+	loc := p.pattern.FindIndex(line)
 	if loc == nil || loc[0] != 0 {
 		return nil
 	}
-	if start > 0 {
-		ast.MergeOrAppendTextSegment(parent, segment.WithStop(segment.Start+start))
-	}
-	block.Advance(start + loc[1])
-	return p.newNode(string(line[start : start+loc[1]]))
+	block.Advance(loc[1])
+	return p.newNode(string(line[:loc[1]]))
 }
 
 // CustomRenderer adds the URLs, the mentions, the hashtags and the code blocks of
@@ -337,8 +124,6 @@ type CustomRenderer struct {
 	mentionedActors  map[string]*Actor
 	enableMentionify bool
 	enableHashtagify bool
-	// altTextErr is the failure for a token in the alternative text of an image.
-	altTextErr error
 }
 
 // NewCustomRenderer returns a renderer. mentionedActors holds the actors of the mentions,
@@ -357,7 +142,14 @@ func NewCustomRenderer(
 
 // Extend implements goldmark.Extender.
 func (r *CustomRenderer) Extend(m goldmark.Markdown) {
-	parsers := []util.PrioritizedValue{util.Prioritized(autoLinkParser{renderer: r}, 150)}
+	extension.NewLinkify(
+		extension.WithLinkifyAllowedProtocols([]string{"http:", "https:"}),
+		extension.WithLinkifyURLRegexp(urlRegex),
+		extension.WithLinkifyWWWRegexp(neverRegex),
+		extension.WithLinkifyEmailRegexp(neverRegex),
+	).Extend(m)
+
+	var parsers []util.PrioritizedValue
 	if r.enableMentionify {
 		parsers = append(parsers, util.Prioritized(tokenParser{
 			mark:    '@',
@@ -372,64 +164,16 @@ func (r *CustomRenderer) Extend(m goldmark.Markdown) {
 			newNode: func(target string) ast.Node { return &Hashtag{Target: target} },
 		}, 150))
 	}
-	m.Parser().AddOptions(
-		parser.WithInlineParsers(parsers...),
-		parser.WithASTTransformers(util.Prioritized(altTextTransformer{renderer: r}, 100)),
-	)
+	m.Parser().AddOptions(parser.WithInlineParsers(parsers...))
 	// A lower number than that of goldmark's HTML renderer (1000) replaces its functions.
 	m.Renderer().AddOptions(renderer.WithNodeRenderers(util.Prioritized(r, 100)))
 }
 
-// altTextTransformer prepares the alternative text of each image. goldmark calls no render
-// function for the nodes in it.
-type altTextTransformer struct {
-	renderer *CustomRenderer
-}
-
-// Transform implements parser.ASTTransformer.
-func (t altTextTransformer) Transform(doc *ast.Document, reader gmtext.Reader, _ parser.Context) {
-	var autoLinks []*ast.AutoLink
-	images := 0
-	// The function returns no error, so Walk returns none.
-	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if _, ok := node.(*ast.Image); ok {
-			if entering {
-				images++
-			} else {
-				images--
-			}
-			return ast.WalkContinue, nil
-		}
-		if images == 0 || !entering {
-			return ast.WalkContinue, nil
-		}
-		switch n := node.(type) {
-		case *ast.AutoLink:
-			autoLinks = append(autoLinks, n)
-		case *AutoLink, *Mention, *Hashtag:
-			// BUG(port): a URL, a mention or a hashtag in the alternative text of an
-			// image makes the rendering fail (AttributeError in the original).
-			t.renderer.altTextErr = fmt.Errorf(
-				"render the alternative text of an image: it cannot hold a %s", n.Kind())
-		}
-		return ast.WalkContinue, nil
-	})
-
-	// goldmark drops a <...> autolink from the alternative text, and mistletoe keeps its
-	// text. The nodes change after the walk, which cannot follow a removed node.
-	for _, link := range autoLinks {
-		label := ast.NewString(util.EscapeHTML(link.Label(reader.Source())))
-		label.SetCode(true) // The label is escaped.
-		link.Parent().ReplaceChild(link.Parent(), link, label)
-	}
-}
-
 // RegisterFuncs implements renderer.NodeRenderer.
+//
+// The render functions do not check the errors of their writes: w keeps the first error,
+// and Convert returns it when it flushes w.
 func (r *CustomRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
-	reg.Register(ast.KindDocument, r.renderDocument)
-	reg.Register(KindAutoLink, r.RenderAutoLink)
-	// The original has one class name for its AutoLink and for the <...> autolink of
-	// mistletoe, so one method renders both.
 	reg.Register(ast.KindAutoLink, r.RenderAutoLink)
 	reg.Register(KindMention, r.RenderMention)
 	reg.Register(KindHashtag, r.RenderHashtag)
@@ -437,36 +181,17 @@ func (r *CustomRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) 
 	reg.Register(ast.KindCodeBlock, r.RenderBlockCode)
 }
 
-// renderDocument fails the rendering when altTextTransformer found a failure.
-func (r *CustomRenderer) renderDocument(
-	_ util.BufWriter, _ []byte, _ ast.Node, _ bool,
-) (ast.WalkStatus, error) {
-	if r.altTextErr != nil {
-		return ast.WalkStop, r.altTextErr
-	}
-	return ast.WalkContinue, nil
-}
-
-// RenderAutoLink writes the link of a URL or of a <...> autolink. node is an *AutoLink or
-// an *ast.AutoLink, and source is the text that holds it. It writes when entering is true.
-// It returns no error.
+// RenderAutoLink writes the link of node, an *ast.AutoLink: a URL that Linkify found, or a
+// <...> autolink. source is the text that holds it. It writes when entering is true. It
+// returns no error.
 func (r *CustomRenderer) RenderAutoLink(
 	w util.BufWriter, source []byte, node ast.Node, entering bool,
 ) (ast.WalkStatus, error) {
 	if !entering {
 		return ast.WalkContinue, nil
 	}
-	var target []byte
-	switch n := node.(type) {
-	case *AutoLink:
-		// The characters of the URL pattern need no percent-encoding.
-		target = []byte(n.Target)
-	case *ast.AutoLink:
-		// BUG(port): an email autolink gets no "mailto:".
-		target = util.URLEscape(n.URL(source), false)
-	}
-	target = util.EscapeHTML(target)
-	// A write error stays in w, and Convert returns it.
+	// BUG(port): an email autolink gets no "mailto:".
+	target := util.EscapeHTML(util.URLEscape(node.(*ast.AutoLink).URL(source), false))
 	_, _ = fmt.Fprintf(w, `<a href="%s" rel="noopener">%s</a>`, target, target)
 	return ast.WalkContinue, nil
 }
@@ -547,12 +272,7 @@ func (r *CustomRenderer) RenderBlockCode(
 		lexerAttr = ` data-microblogpub-lexer="` + string(util.EscapeHTML([]byte(alias))) + `"`
 	}
 
-	var code []byte
-	lines := node.Lines()
-	for i := range lines.Len() {
-		line := lines.At(i)
-		code = append(code, line.Value(source)...)
-	}
+	code := node.Lines().Value(source)
 	// mistletoe adds a newline to the last line of a text that has none.
 	if len(code) > 0 && code[len(code)-1] != '\n' {
 		code = append(code, '\n')
@@ -671,19 +391,14 @@ func prefetchActor(
 // each URL. It returns the HTML and the tags of the content: a Hashtag tag for each
 // hashtag, and an Emoji tag for each custom emoji. A tag can be in the list more than
 // once (see DedupTags).
-//
-// It panics when the alternative text of an image holds a URL or a hashtag, where the
-// original fails.
 func Hashtagify(content string) (string, []RawObject) {
-	tags := []RawObject{}
 	r := NewCustomRenderer(nil, false, true)
 	var renderedContent bytes.Buffer
 	if err := markdown.New(r).Convert([]byte(content), &renderedContent); err != nil {
-		// Without mentions, only a token in an alternative text fails, and a Buffer has
-		// no write error.
-		panic(fmt.Sprintf("render the Markdown text: %v", err))
+		// Without mentions, no render function fails, and a Buffer has no write error.
+		panic(fmt.Sprintf("render the Markdown text with hashtags: %v", err))
 	}
-	tags = append(tags, r.tags...)
+	tags := r.tags
 
 	// Handle custom emoji
 	for _, tag := range emoji.Tags(content) {
@@ -700,8 +415,7 @@ func Hashtagify(content string) (string, []RawObject) {
 // It returns the HTML, the tags of the content (Mention, Hashtag and Emoji, without
 // duplicates) and the mentioned actors in the order of their first mention. A mention
 // whose actor it cannot get stays text. It returns an error when ctx is done during the
-// lookup of the actors, when a mentioned actor has no usable URL, or when the alternative
-// text of an image holds a URL, a mention or a hashtag.
+// lookup of the actors, or when a mentioned actor has no usable URL.
 func Markdownify(
 	ctx context.Context,
 	dbSession *database.Session,
@@ -709,7 +423,6 @@ func Markdownify(
 	enableMentionify bool,
 	enableHashtagify bool,
 ) (string, []RawObject, []*Actor, error) {
-	tags := []RawObject{}
 	mentionedActors := map[string]*Actor{}
 	ordered := []*Actor{}
 	if enableMentionify {
@@ -725,7 +438,7 @@ func Markdownify(
 	if err := markdown.New(r).Convert([]byte(content), &renderedContent); err != nil {
 		return "", nil, nil, fmt.Errorf("render the Markdown text: %w", err)
 	}
-	tags = append(tags, r.tags...)
+	tags := r.tags
 
 	// Handle custom emoji
 	for _, tag := range emoji.Tags(content) {
@@ -754,4 +467,4 @@ func DedupTags(tags []RawObject) []RawObject {
 	return dedupedTags
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
