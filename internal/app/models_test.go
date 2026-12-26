@@ -763,3 +763,21 @@ func TestSavedObjectsReadTheColumns(t *testing.T) {
 		}
 	})
 }
+
+// The handle column has no unique index, so two actors can have one handle.
+func TestOneActorOrNilFailsForTwoActors(t *testing.T) {
+	testdb.Open(t)
+	s := newTestSession(t)
+	insertAndCommit(t, s, savedActor(t, remoteActorObject(nil), 0))
+	insertAndCommit(t, s, savedActor(t, remoteActorObject(RawObject{
+		"id": "https://remote.test/users/alice2",
+	}), 0))
+
+	_, err := oneActorOrNil(s.Query(context.Background(),
+		selectActor+"WHERE actor.handle = ?", remoteActorHandle))
+
+	if err == nil {
+		t.Errorf("want: oneActorOrNil() for two actors with the handle %s returns an error; "+
+			"got: nil", remoteActorHandle)
+	}
+}
