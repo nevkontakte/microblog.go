@@ -647,6 +647,9 @@ func FetchActor(
 	if err != nil {
 		return nil, fmt.Errorf("get the ID of the fetched actor %s: %w", actorID, err)
 	}
+	// TODO(port): after parity, refuse an ID on another host than actorID. Now a server
+	// can send the document of an actor of another server, and replace its saved key and
+	// inbox (as Mastodon's CVE-2024-23832).
 	existingActorByURL := &Actor{}
 	err = dbSession.QueryRow(ctx,
 		[]any{
@@ -1050,4 +1053,4 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// PORT STATUS: confidence=medium todos=5
+// PORT STATUS: confidence=medium todos=6
