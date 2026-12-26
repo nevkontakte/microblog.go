@@ -13,13 +13,20 @@ import (
 	"github.com/yuin/goldmark/renderer/html"
 )
 
-// converter reads CommonMark with tables and strikethrough, as mistletoe does. Raw HTML
+// New makes a converter that reads CommonMark with tables and strikethrough, as mistletoe
+// does, and then applies extensions, for example the custom tokens of a renderer. Raw HTML
 // passes through, as in mistletoe: the HTML is sanitized where it is displayed, not here.
 // XHTML gives "<br />" and "<img ... />", as mistletoe writes them.
-var converter = goldmark.New(
-	goldmark.WithExtensions(extension.Table, extension.Strikethrough),
-	goldmark.WithRendererOptions(html.WithXHTML(), html.WithUnsafe()),
-)
+func New(extensions ...goldmark.Extender) goldmark.Markdown {
+	return goldmark.New(
+		goldmark.WithExtensions(extension.Table, extension.Strikethrough),
+		goldmark.WithRendererOptions(html.WithXHTML(), html.WithUnsafe()),
+		goldmark.WithExtensions(extensions...),
+	)
+}
+
+// converter is the converter without extensions.
+var converter = New()
 
 // Markdown is mistletoe's markdown(text) with the default HTMLRenderer.
 func Markdown(text string) string {
