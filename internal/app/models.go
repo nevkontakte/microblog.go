@@ -7,6 +7,8 @@
 package app
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -89,6 +91,46 @@ func (a *Actor) Server() string {
 // IsFromDB implements BaseActor.IsFromDB.
 func (a *Actor) IsFromDB() bool {
 	return true
+}
+
+// selectActor reads all the columns of an actor, as select(models.Actor) in the original.
+// A query adds its WHERE clause, and gives its rows to oneActorOrNil (ADR 0064).
+const selectActor = "SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, " +
+	"actor.ap_actor, actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, " +
+	"actor.are_announces_hidden_from_stream FROM actor "
+
+// oneActorOrNil returns the actor in rows, the result of a selectActor query, or nil when
+// rows is empty. It is scalar_one_or_none of the original: it returns an error when rows
+// holds more than one actor. It returns err, the error of the query, when it is not nil.
+// It closes rows.
+func oneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
+	if err != nil {
+		return nil, fmt.Errorf("query the actor: %w", err)
+	}
+	defer rows.Close()
+	var actor *Actor
+	for rows.Next() {
+		if actor != nil {
+			return nil, errors.New("more than one actor matches")
+		}
+		actor = &Actor{}
+		err := rows.Scan(
+			&actor.ID, database.Time(&actor.CreatedAt), database.Time(&actor.UpdatedAt),
+			&actor.APIDColumn, database.JSON(&actor.ActorObject), &actor.APTypeColumn,
+			&actor.HandleColumn, &actor.IsBlocked, &actor.IsDeleted,
+			&actor.AreAnnouncesHiddenFromStream,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan the actor: %w", err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the actor: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close the query of the actor: %w", err)
+	}
+	return actor, nil
 }
 
 // AnyboxObject is a saved object: an *InboxObject or an *OutboxObject. A nil

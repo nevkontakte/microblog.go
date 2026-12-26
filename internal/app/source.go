@@ -335,38 +335,10 @@ func prefetchMentionedActors(
 func prefetchActor(
 	ctx context.Context, dbSession *database.Session, mention string,
 ) (*Actor, error) {
-	rows, err := dbSession.Query(ctx,
-		"SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, actor.ap_actor, "+
-			"actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, "+
-			"actor.are_announces_hidden_from_stream FROM actor "+
-			"WHERE actor.handle = ? AND actor.is_deleted IS 0",
-		mention)
+	actor, err := oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.handle = ? AND actor.is_deleted IS 0", mention))
 	if err != nil {
-		return nil, fmt.Errorf("query the actor with the handle %s: %w", mention, err)
-	}
-	defer rows.Close()
-	var actor *Actor
-	for rows.Next() {
-		// scalar_one_or_none fails for two rows.
-		if actor != nil {
-			return nil, fmt.Errorf("more than one actor has the handle %s", mention)
-		}
-		actor = &Actor{}
-		err := rows.Scan(
-			&actor.ID, database.Time(&actor.CreatedAt), database.Time(&actor.UpdatedAt),
-			&actor.APIDColumn, database.JSON(&actor.ActorObject), &actor.APTypeColumn,
-			&actor.HandleColumn, &actor.IsBlocked, &actor.IsDeleted,
-			&actor.AreAnnouncesHiddenFromStream,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("scan the actor with the handle %s: %w", mention, err)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the actors with the handle %s: %w", mention, err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close the query for the handle %s: %w", mention, err)
+		return nil, fmt.Errorf("look up the actor with the handle %s: %w", mention, err)
 	}
 	if actor != nil {
 		return actor, nil
