@@ -188,23 +188,10 @@ func getPublicKey(
 
 	// Check if the key belongs to an actor already in DB
 	actorID, _, _ := strings.Cut(keyID, "#")
-	existingActor := &Actor{}
-	err := dbSession.QueryRow(ctx,
-		[]any{
-			&existingActor.ID, database.Time(&existingActor.CreatedAt),
-			database.Time(&existingActor.UpdatedAt), &existingActor.APIDColumn,
-			database.JSON(&existingActor.ActorObject), &existingActor.APTypeColumn,
-			&existingActor.HandleColumn, &existingActor.IsBlocked, &existingActor.IsDeleted,
-			&existingActor.AreAnnouncesHiddenFromStream,
-		},
-		"SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, actor.ap_actor, "+
-			"actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, "+
-			"actor.are_announces_hidden_from_stream FROM actor WHERE actor.ap_id = ?",
-		actorID)
-	if errors.Is(err, sql.ErrNoRows) {
-		existingActor = nil
-	} else if err != nil {
-		return nil, fmt.Errorf("query the actor of the key %s: %w", keyID, err)
+	existingActor, err := oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.ap_id = ?", actorID))
+	if err != nil {
+		return nil, fmt.Errorf("look up the actor of the key %s: %w", keyID, err)
 	}
 	if !shouldSkipCache && existingActor != nil {
 		publicKeyID, err := existingActor.PublicKeyID()

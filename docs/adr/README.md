@@ -74,3 +74,4 @@ To add one, copy [template.md](template.md) to the next number and add it to thi
 | [0066](0066-keep-the-final-dot-after-a-mention-as-text.md) | Keep the final dot after a mention as text | Accepted |
 | [0067](0067-sort-the-mentioned-actors-by-id.md) | Sort the mentioned actors by ID | Accepted |
 | [0068](0068-render-a-profile-text-with-markdownify.md) | Render a profile text with Markdownify | Accepted |
+| [0069](0069-read-a-full-actor-with-one-function.md) | Read a full actor with one function | Accepted |
