@@ -9,11 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
 	"uuid"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
@@ -146,6 +150,599 @@ func SaveOutboxObject(
 	}
 
 	return refreshed, nil
+}
+
+// SendUnblock undoes the Block of the actor with the ID apActorID, and commits.
+//
+// It returns an error when no outbox object that is not deleted has the actor as its
+// object, when more than one has, when the actor cannot be fetched, and the errors of
+// the database.
+func SendUnblock(ctx context.Context, dbSession *database.Session, apActorID string) error {
+	actor, err := FetchActor(ctx, dbSession, apActorID, true)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s to unblock: %w", apActorID, err)
+	}
+
+	// No filter on the type of the activity, as in the original.
+	rows, err := dbSession.Query(ctx,
+		`SELECT outbox.ap_id FROM outbox
+			WHERE outbox.activity_object_ap_id = ? AND outbox.is_deleted IS 0`,
+		actor.APID())
+	if err != nil {
+		return fmt.Errorf("query the Block of %s: %w", apActorID, err)
+	}
+	defer rows.Close()
+	var blockActivityAPID *string
+	for rows.Next() {
+		if blockActivityAPID != nil {
+			return fmt.Errorf("query the Block of %s: more than one activity matches", apActorID)
+		}
+		if err := rows.Scan(&blockActivityAPID); err != nil {
+			return fmt.Errorf("scan the Block of %s: %w", apActorID, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the Block of %s: %w", apActorID, err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close the query of the Block of %s: %w", apActorID, err)
+	}
+	if blockActivityAPID == nil {
+		// BUG(port): the query has no type filter, so a live Follow alone is undone in
+		// place of a Block, and without any live activity the request gives a 500.
+		return fmt.Errorf("No Block activity for %s", apActorID)
+	}
+
+	if err := sendUndo(ctx, dbSession, *blockActivityAPID); err != nil {
+		return fmt.Errorf("undo the Block of %s: %w", apActorID, err)
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the unblock of %s: %w", apActorID, err)
+	}
+	return nil
+}
+
+// SendBlock blocks the actor with the ID apActorID, and commits. It also undoes the
+// Follow of the actor, rejects and removes the actor as a follower, queues the Block for
+// delivery, and adds a notification.
+//
+// It returns an error when the actor cannot be fetched or has no usable inbox, and the
+// errors of the database.
+func SendBlock(ctx context.Context, dbSession *database.Session, apActorID string) error {
+	slog.InfoContext(ctx, "Blocking "+apActorID)
+	actor, err := FetchActor(ctx, dbSession, apActorID, true)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s to block: %w", apActorID, err)
+	}
+	actor.IsBlocked = true
+	if err := dbSession.Update(ctx, actor, "is_blocked"); err != nil {
+		return fmt.Errorf("mark the actor %s as blocked: %w", apActorID, err)
+	}
+
+	// 1. Unfollow the actor
+	// The ID of the actor is unique in following and in follower, so each query gives at
+	// most one row.
+	var followActivityAPID string
+	err = dbSession.QueryRow(ctx, []any{&followActivityAPID},
+		`SELECT outbox.ap_id FROM following JOIN outbox ON outbox.id = following.outbox_object_id
+			WHERE following.ap_actor_id = ?`,
+		actor.APID())
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// The actor is not followed.
+	case err != nil:
+		return fmt.Errorf("query the Follow of %s: %w", apActorID, err)
+	default:
+		if err := sendUndo(ctx, dbSession, followActivityAPID); err != nil {
+			return fmt.Errorf("unfollow %s: %w", apActorID, err)
+		}
+	}
+
+	// 2. If the blocked actor is a follower, reject the follow request
+	var followerID int64
+	var followAPID string
+	err = dbSession.QueryRow(ctx, []any{&followerID, &followAPID},
+		`SELECT follower.id, inbox.ap_id FROM follower JOIN inbox ON inbox.id = follower.inbox_object_id
+			WHERE follower.ap_actor_id = ?`,
+		actor.APID())
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		// The actor is not a follower.
+	case err != nil:
+		return fmt.Errorf("query the follower %s: %w", apActorID, err)
+	default:
+		follow, err := GetInboxObjectByAPID(ctx, dbSession, followAPID)
+		if err != nil {
+			return fmt.Errorf("load the Follow %s of the follower: %w", followAPID, err)
+		}
+		if err := sendReject(ctx, dbSession, actor, follow); err != nil {
+			return fmt.Errorf("reject the follower %s: %w", apActorID, err)
+		}
+		if _, err := dbSession.Exec(ctx,
+			"DELETE FROM follower WHERE follower.id = ?", followerID,
+		); err != nil {
+			return fmt.Errorf("delete the follower %s: %w", apActorID, err)
+		}
+	}
+
+	// 3. Send a block
+	blockID := AllocateOutboxID()
+	block := RawObject{
+		"@context": ASExtendedCtx,
+		"id":       OutboxObjectID(blockID),
+		"type":     "Block",
+		"actor":    LocalActor.APID(),
+		"object":   actor.APID(),
+	}
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, blockID, block, SaveOutboxObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("save the Block of %s: %w", apActorID, err)
+	}
+	if outboxObject.ID == 0 {
+		return fmt.Errorf("Should never happen: save the Block of %s: the new outbox object has no ID",
+			apActorID)
+	}
+
+	inboxURL, err := actor.InboxURL()
+	if err != nil {
+		return fmt.Errorf("read the inbox of the blocked actor %s: %w", apActorID, err)
+	}
+	if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+		OutboxObjectID: &outboxObject.ID,
+	}); err != nil {
+		return fmt.Errorf("queue the Block for %s: %w", inboxURL, err)
+	}
+
+	// 4. Create a notification
+	if IsNotificationEnabled(NotificationTypeBlock) {
+		notificationType := NotificationTypeBlock
+		notif := &Notification{
+			NotificationType: &notificationType,
+			ActorID:          &actor.ID,
+			OutboxObjectID:   &outboxObject.ID,
+		}
+		if err := dbSession.Insert(ctx, notif); err != nil {
+			return fmt.Errorf("insert the Block notification of %s: %w", apActorID, err)
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the block of %s: %w", apActorID, err)
+	}
+	return nil
+}
+
+// SendLike likes the object with the ID apObjectID, queues the Like for its actor, and
+// commits. When the inbox does not have the object, it first fetches, saves and commits
+// it.
+//
+// It returns an error when the object cannot be fetched or saved, when the saved object
+// has another ID than apObjectID, when its actor has no usable inbox, and the errors of
+// the database.
+func SendLike(ctx context.Context, dbSession *database.Session, apObjectID string) error {
+	inboxObject, err := GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("look up the object %s to like: %w", apObjectID, err)
+	}
+	if inboxObject == nil {
+		slog.InfoContext(ctx, "Saving unknwown object "+apObjectID)
+		fetchID, err := GetID(apObjectID)
+		if err != nil {
+			return fmt.Errorf("get the ID of the object to like: %w", err)
+		}
+		rawObject, err := Fetch(ctx, fetchID, nil, false)
+		if err != nil {
+			return fmt.Errorf("fetch the object %s to like: %w", apObjectID, err)
+		}
+		if _, err := SaveObjectToInbox(ctx, dbSession, rawObject); err != nil {
+			return fmt.Errorf("save the object %s to like: %w", apObjectID, err)
+		}
+		if err := dbSession.Commit(ctx); err != nil {
+			return fmt.Errorf("commit the object %s to like: %w", apObjectID, err)
+		}
+		// XXX: we need to reload it as lazy-loading the actor will fail
+		// (asyncio SQLAlchemy issue)
+		inboxObject, err = GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+		if err != nil {
+			return fmt.Errorf("reload the object %s to like: %w", apObjectID, err)
+		}
+		if inboxObject == nil {
+			// BUG(port): when the ID of the fetched object is not apObjectID, the object
+			// stays saved and the request gives a 500.
+			return fmt.Errorf("Should never happen: the liked object %s is not in the inbox after the save",
+				apObjectID)
+		}
+	}
+
+	likeID := AllocateOutboxID()
+	like := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(likeID),
+		"type":     "Like",
+		"actor":    config.ID,
+		"object":   apObjectID,
+	}
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, likeID, like,
+		SaveOutboxObjectOptions{RelatesToInboxObjectID: &inboxObject.ID})
+	if err != nil {
+		return fmt.Errorf("save the Like of %s: %w", apObjectID, err)
+	}
+	if outboxObject.ID == 0 {
+		return fmt.Errorf("Should never happen: save the Like of %s: the new outbox object has no ID",
+			apObjectID)
+	}
+
+	inboxObject.LikedViaOutboxObjectAPID = &outboxObject.APIDColumn
+	if err := dbSession.Update(ctx, inboxObject, "liked_via_outbox_object_ap_id"); err != nil {
+		return fmt.Errorf("mark %s as liked: %w", apObjectID, err)
+	}
+
+	inboxURL, err := inboxObject.ActorRelation.InboxURL()
+	if err != nil {
+		return fmt.Errorf("read the inbox of the actor of the liked object %s: %w", apObjectID, err)
+	}
+	if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+		OutboxObjectID: &outboxObject.ID,
+	}); err != nil {
+		return fmt.Errorf("queue the Like for %s: %w", inboxURL, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the like of %s: %w", apObjectID, err)
+	}
+	return nil
+}
+
+// SendAnnounce shares the object with the ID apObjectID with the followers, queues the
+// Announce, and commits. When the inbox does not have the object, it first fetches, saves
+// and commits it.
+//
+// It returns an error when the object is not public or unlisted, in the cases of
+// SendLike, and when the recipients cannot be computed.
+func SendAnnounce(ctx context.Context, dbSession *database.Session, apObjectID string) error {
+	inboxObject, err := GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("look up the object %s to announce: %w", apObjectID, err)
+	}
+	if inboxObject == nil {
+		slog.InfoContext(ctx, "Saving unknwown object "+apObjectID)
+		fetchID, err := GetID(apObjectID)
+		if err != nil {
+			return fmt.Errorf("get the ID of the object to announce: %w", err)
+		}
+		rawObject, err := Fetch(ctx, fetchID, nil, false)
+		if err != nil {
+			return fmt.Errorf("fetch the object %s to announce: %w", apObjectID, err)
+		}
+		if _, err := SaveObjectToInbox(ctx, dbSession, rawObject); err != nil {
+			return fmt.Errorf("save the object %s to announce: %w", apObjectID, err)
+		}
+		if err := dbSession.Commit(ctx); err != nil {
+			return fmt.Errorf("commit the object %s to announce: %w", apObjectID, err)
+		}
+		// XXX: we need to reload it as lazy-loading the actor will fail
+		// (asyncio SQLAlchemy issue)
+		inboxObject, err = GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+		if err != nil {
+			return fmt.Errorf("reload the object %s to announce: %w", apObjectID, err)
+		}
+		if inboxObject == nil {
+			// BUG(port): when the ID of the fetched object is not apObjectID, the object
+			// stays saved and the request gives a 500.
+			return fmt.Errorf("Should never happen: the announced object %s is not in the inbox after the save",
+				apObjectID)
+		}
+	}
+
+	if v := inboxObject.Visibility(); v != VisibilityPublic && v != VisibilityUnlisted {
+		// BUG(port): the share of a followers-only or direct object gives a 500.
+		return errors.New("Cannot announce non-public object")
+	}
+
+	announceID := AllocateOutboxID()
+	announce := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(announceID),
+		"type":     "Announce",
+		"actor":    config.ID,
+		"object":   apObjectID,
+		"to":       []any{ASPublic},
+		"cc": []any{
+			config.BaseURL + "/followers",
+			inboxObject.APActorIDColumn,
+		},
+	}
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, announceID, announce,
+		SaveOutboxObjectOptions{RelatesToInboxObjectID: &inboxObject.ID})
+	if err != nil {
+		return fmt.Errorf("save the Announce of %s: %w", apObjectID, err)
+	}
+	if outboxObject.ID == 0 {
+		return fmt.Errorf("Should never happen: save the Announce of %s: the new outbox object has no ID",
+			apObjectID)
+	}
+
+	inboxObject.AnnouncedViaOutboxObjectAPID = &outboxObject.APIDColumn
+	if err := dbSession.Update(ctx, inboxObject, "announced_via_outbox_object_ap_id"); err != nil {
+		return fmt.Errorf("mark %s as announced: %w", apObjectID, err)
+	}
+
+	recipients, err := computeRecipients(ctx, dbSession, announce)
+	if err != nil {
+		return fmt.Errorf("compute the recipients of the Announce of %s: %w", apObjectID, err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Announce for %s: %w", rcp, err)
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the announce of %s: %w", apObjectID, err)
+	}
+	return nil
+}
+
+// SendFollow sends a Follow to the actor with the ID apActorID, and commits. It returns
+// the errors of SendFollowNoCommit and of the commit.
+func SendFollow(ctx context.Context, dbSession *database.Session, apActorID string) error {
+	if err := SendFollowNoCommit(ctx, dbSession, apActorID); err != nil {
+		return fmt.Errorf("follow %s: %w", apActorID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the follow of %s: %w", apActorID, err)
+	}
+	return nil
+}
+
+// SendFollowNoCommit saves a Follow of the actor with the ID apActorID and queues it for
+// delivery. It does not commit: the caller does. It is _send_follow of the original.
+//
+// It returns an error when the actor cannot be fetched or has no usable inbox, and the
+// errors of the database.
+func SendFollowNoCommit(
+	ctx context.Context, dbSession *database.Session, apActorID string,
+) error {
+	actor, err := FetchActor(ctx, dbSession, apActorID, true)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s to follow: %w", apActorID, err)
+	}
+
+	followID := AllocateOutboxID()
+	follow := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(followID),
+		"type":     "Follow",
+		"actor":    config.ID,
+		"object":   apActorID,
+	}
+
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, followID, follow,
+		SaveOutboxObjectOptions{RelatesToActorID: &actor.ID})
+	if err != nil {
+		return fmt.Errorf("save the Follow of %s: %w", apActorID, err)
+	}
+	if outboxObject.ID == 0 {
+		return fmt.Errorf("Should never happen: save the Follow of %s: the new outbox object has no ID",
+			apActorID)
+	}
+
+	inboxURL, err := actor.InboxURL()
+	if err != nil {
+		return fmt.Errorf("read the inbox of the followed actor %s: %w", apActorID, err)
+	}
+	if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+		OutboxObjectID: &outboxObject.ID,
+	}); err != nil {
+		return fmt.Errorf("queue the Follow for %s: %w", inboxURL, err)
+	}
+
+	// Caller should commit
+	return nil
+}
+
+// SendUndo undoes the Follow, Like, Announce or Block with the ID apObjectID, and
+// commits. It returns the errors of sendUndo and of the commit.
+func SendUndo(ctx context.Context, dbSession *database.Session, apObjectID string) error {
+	if err := sendUndo(ctx, dbSession, apObjectID); err != nil {
+		return fmt.Errorf("undo %s: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the undo of %s: %w", apObjectID, err)
+	}
+	return nil
+}
+
+// sendUndo saves an Undo of the outbox object with the ID apObjectID, queues it for
+// delivery, marks the object as deleted and reverts what the object did. It does not
+// commit: the caller does.
+//
+// It returns an error when the outbox has no such object, when the object is not a
+// Follow, a Like, an Announce or a Block, when the target of the object is missing or
+// unknown, and the errors of the fetches and of the database.
+func sendUndo(ctx context.Context, dbSession *database.Session, apObjectID string) error {
+	outboxObjectToUndo, err := GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("look up the activity %s to undo: %w", apObjectID, err)
+	}
+	if outboxObjectToUndo == nil {
+		// BUG(port): the admin undo of an unknown activity gives a 500.
+		return fmt.Errorf("%s not found in the outbox, cannot undo it", apObjectID)
+	}
+
+	if !slices.Contains([]string{"Follow", "Like", "Announce", "Block"}, outboxObjectToUndo.APTypeColumn) {
+		// BUG(port): the admin undo of another type, such as a Note, gives a 500.
+		return fmt.Errorf("Cannot build Undo for %s activity", outboxObjectToUndo.APTypeColumn)
+	}
+
+	undoID := AllocateOutboxID()
+	undo := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(undoID),
+		"type":     "Undo",
+		"actor":    config.ID,
+		"object":   RemoveContext(outboxObjectToUndo.APObject()),
+	}
+
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, undoID, undo,
+		SaveOutboxObjectOptions{RelatesToOutboxObjectID: &outboxObjectToUndo.ID})
+	if err != nil {
+		return fmt.Errorf("save the Undo of %s: %w", apObjectID, err)
+	}
+	if outboxObject.ID == 0 {
+		return fmt.Errorf("Should never happen: save the Undo of %s: the new outbox object has no ID",
+			apObjectID)
+	}
+
+	outboxObjectToUndo.UndoneByOutboxObjectID = &outboxObject.ID
+	outboxObjectToUndo.IsDeleted = true
+	if err := dbSession.Update(
+		ctx, outboxObjectToUndo, "undone_by_outbox_object_id", "is_deleted",
+	); err != nil {
+		return fmt.Errorf("mark %s as undone: %w", apObjectID, err)
+	}
+
+	switch outboxObjectToUndo.APTypeColumn {
+	case "Follow":
+		followedActorID := outboxObjectToUndo.ActivityObjectAPIDColumn
+		if followedActorID == nil || *followedActorID == "" {
+			// BUG(port): a Follow without "object", which a client can post to the outbox,
+			// gives a 500.
+			return fmt.Errorf("Should never happen: the outbox Follow %s to undo has no object", apObjectID)
+		}
+		followedActor, err := FetchActor(ctx, dbSession, *followedActorID, true)
+		if err != nil {
+			return fmt.Errorf("fetch the followed actor %s: %w", *followedActorID, err)
+		}
+		inboxURL, err := followedActor.InboxURL()
+		if err != nil {
+			return fmt.Errorf("read the inbox of the unfollowed actor %s: %w", *followedActorID, err)
+		}
+		if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Undo of the Follow for %s: %w", inboxURL, err)
+		}
+		// Also remove the follow from the following collection
+		if _, err := dbSession.Exec(ctx,
+			"DELETE FROM following WHERE following.ap_actor_id = ?", followedActor.APID(),
+		); err != nil {
+			return fmt.Errorf("remove %s from the following collection: %w", *followedActorID, err)
+		}
+	case "Like":
+		likedObjectAPID := outboxObjectToUndo.ActivityObjectAPIDColumn
+		if likedObjectAPID == nil || *likedObjectAPID == "" {
+			// BUG(port): a Like without "object", which a client can post to the outbox,
+			// gives a 500.
+			return fmt.Errorf("Should never happen: the outbox Like %s to undo has no object", apObjectID)
+		}
+		likedObject, err := GetInboxObjectByAPID(ctx, dbSession, *likedObjectAPID)
+		if err != nil {
+			return fmt.Errorf("look up the liked object %s: %w", *likedObjectAPID, err)
+		}
+		if likedObject == nil {
+			// BUG(port): a second undo of a Like gives a 500 after prune deleted the
+			// liked object.
+			return fmt.Errorf("Cannot find liked object %s", *likedObjectAPID)
+		}
+		likedObject.LikedViaOutboxObjectAPID = nil
+		if err := dbSession.Update(ctx, likedObject, "liked_via_outbox_object_ap_id"); err != nil {
+			return fmt.Errorf("mark %s as not liked: %w", *likedObjectAPID, err)
+		}
+
+		// Send the Undo to the liked object's actor
+		inboxURL, err := likedObject.ActorRelation.InboxURL()
+		if err != nil {
+			return fmt.Errorf("read the inbox of the actor of %s: %w", *likedObjectAPID, err)
+		}
+		if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Undo of the Like for %s: %w", inboxURL, err)
+		}
+	case "Announce":
+		announcedObjectAPID := outboxObjectToUndo.ActivityObjectAPIDColumn
+		if announcedObjectAPID == nil || *announcedObjectAPID == "" {
+			// BUG(port): an Announce without "object", which a client can post to the
+			// outbox, gives a 500.
+			return fmt.Errorf("Should never happen: the outbox Announce %s to undo has no object", apObjectID)
+		}
+		announcedObject, err := GetInboxObjectByAPID(ctx, dbSession, *announcedObjectAPID)
+		if err != nil {
+			return fmt.Errorf("look up the announced object %s: %w", *announcedObjectAPID, err)
+		}
+		if announcedObject == nil {
+			// BUG(port): a second undo of an Announce gives a 500 after prune deleted the
+			// announced object.
+			return fmt.Errorf("Cannot find announced object %s", *announcedObjectAPID)
+		}
+		announcedObject.AnnouncedViaOutboxObjectAPID = nil
+		if err := dbSession.Update(ctx, announcedObject, "announced_via_outbox_object_ap_id"); err != nil {
+			return fmt.Errorf("mark %s as not announced: %w", *announcedObjectAPID, err)
+		}
+
+		// Send the Undo to the original recipients
+		recipients, err := computeRecipients(ctx, dbSession, outboxObjectToUndo.APObject())
+		if err != nil {
+			return fmt.Errorf("compute the recipients of the Undo of %s: %w", apObjectID, err)
+		}
+		for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+			if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+				OutboxObjectID: &outboxObject.ID,
+			}); err != nil {
+				return fmt.Errorf("queue the Undo of the Announce for %s: %w", rcp, err)
+			}
+		}
+	case "Block":
+		blockedActorID := outboxObjectToUndo.ActivityObjectAPIDColumn
+		if blockedActorID == nil || *blockedActorID == "" {
+			// BUG(port): a Block without "object", which a client can post to the outbox,
+			// gives a 500.
+			return fmt.Errorf("Invalid block activity %s", outboxObjectToUndo.APIDColumn)
+		}
+
+		// Send the Undo to the blocked actor
+		blockedActor, err := FetchActor(ctx, dbSession, *blockedActorID, true)
+		if err != nil {
+			return fmt.Errorf("fetch the blocked actor %s: %w", *blockedActorID, err)
+		}
+
+		blockedActor.IsBlocked = false
+		if err := dbSession.Update(ctx, blockedActor, "is_blocked"); err != nil {
+			return fmt.Errorf("mark the actor %s as not blocked: %w", *blockedActorID, err)
+		}
+
+		inboxURL, err := blockedActor.InboxURL()
+		if err != nil {
+			return fmt.Errorf("read the inbox of the unblocked actor %s: %w", *blockedActorID, err)
+		}
+		if _, err := NewOutgoingActivity(ctx, dbSession, inboxURL, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Undo of the Block for %s: %w", inboxURL, err)
+		}
+
+		if IsNotificationEnabled(NotificationTypeUnblock) {
+			notificationType := NotificationTypeUnblock
+			notif := &Notification{
+				NotificationType: &notificationType,
+				ActorID:          &blockedActor.ID,
+				OutboxObjectID:   &outboxObject.ID,
+			}
+			if err := dbSession.Insert(ctx, notif); err != nil {
+				return fmt.Errorf("insert the Unblock notification of %s: %w", *blockedActorID, err)
+			}
+		}
+
+	default:
+		return fmt.Errorf("Should never happen: cannot undo the %s activity %s",
+			outboxObjectToUndo.APTypeColumn, apObjectID)
+	}
+
+	// called should commit
+	return nil
 }
 
 // FetchConversationRoot returns the ID of the conversation of obj, for objects of
@@ -802,6 +1399,208 @@ func GetOutboxAnnouncesCount(
 			outboxObject.APIDColumn, err)
 	}
 	return inboxCount + webmentionsCount, nil
+}
+
+// getIncomingFollowFromNotificationID returns the notification with the ID
+// notificationID and its inbox object, which is a Follow.
+//
+// It returns an error when there is no such notification, when it has no inbox object or
+// the object is not a Follow, and the errors of the database.
+func getIncomingFollowFromNotificationID(
+	ctx context.Context, dbSession *database.Session, notificationID int64,
+) (*Notification, *InboxObject, error) {
+	notif, err := GetNotificationByID(ctx, dbSession, notificationID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get the notification of the follow request: %w", err)
+	}
+	// BUG(port): accept or reject with an unknown notificationID gives a 500.
+	if notif == nil {
+		return nil, nil, fmt.Errorf("Notification notification_id=%d not found", notificationID)
+	}
+
+	// BUG(port): accept or reject with the ID of a notification that has no inbox object
+	// gives a 500.
+	if notif.InboxObject == nil {
+		return nil, nil, fmt.Errorf("Should never happen: the notification %d has no inbox object",
+			notificationID)
+	}
+
+	// BUG(port): the message is always "Unexpected ap_type=True", and a notification of
+	// another activity than a Follow gives a 500.
+	if notif.InboxObject.APTypeColumn != "Follow" {
+		return nil, nil, errors.New("Unexpected ap_type=True")
+	}
+
+	return notif, notif.InboxObject, nil
+}
+
+// SendAccept accepts the follow request of the notification with the ID notificationID,
+// marks the notification as accepted, and commits.
+//
+// It returns the errors of getIncomingFollowFromNotificationID, of sendAccept and of the
+// database.
+func SendAccept(
+	ctx context.Context, dbSession *database.Session, notificationID int64,
+) error {
+	notif, incomingFollowRequest, err := getIncomingFollowFromNotificationID(
+		ctx, dbSession, notificationID)
+	if err != nil {
+		return fmt.Errorf("get the follow request to accept: %w", err)
+	}
+
+	err = sendAccept(ctx, dbSession, incomingFollowRequest.ActorRelation, incomingFollowRequest)
+	if err != nil {
+		return fmt.Errorf("accept the follow request %d: %w", notificationID, err)
+	}
+	notif.IsAccepted = new(true)
+	if err := dbSession.Update(ctx, notif, "is_accepted"); err != nil {
+		return fmt.Errorf("mark the notification %d as accepted: %w", notificationID, err)
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the accept of the follow request: %w", err)
+	}
+	return nil
+}
+
+// sendAccept adds fromActor as a follower, queues an Accept of the Follow inboxObject, and
+// adds a notification. It does not commit: the caller does.
+//
+// It returns an error when fromActor has no usable inbox, and the errors of the database.
+// When fromActor already is a follower, the session stays in its failed state, and the
+// next statement returns an error, as in the original.
+func sendAccept(
+	ctx context.Context, dbSession *database.Session, fromActor *Actor,
+	inboxObject *InboxObject,
+) error {
+	follower := &Follower{
+		ActorID:       fromActor.ID,
+		InboxObjectID: inboxObject.ID,
+		APActorID:     fromActor.APID(),
+	}
+	// TODO update the existing followe
+	// BUG(port): ignoring the error does not recover. The session stays in its failed
+	// state, so a second Follow from a follower fails.
+	if err := dbSession.Insert(ctx, follower); err != nil {
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_CONSTRAINT {
+			return fmt.Errorf("add the follower %s: %w", fromActor.APID(), err)
+		}
+	}
+
+	// Reply with an Accept
+	replyID := AllocateOutboxID()
+	reply := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(replyID),
+		"type":     "Accept",
+		"actor":    config.ID,
+		"object":   inboxObject.APIDColumn,
+	}
+	outboxActivity, err := SaveOutboxObject(ctx, dbSession, replyID, reply,
+		SaveOutboxObjectOptions{RelatesToInboxObjectID: &inboxObject.ID})
+	if err != nil {
+		return fmt.Errorf("save the Accept of %s: %w", inboxObject.APIDColumn, err)
+	}
+	if outboxActivity.ID == 0 {
+		return fmt.Errorf("Should never happen: the Accept of %s has no ID", inboxObject.APIDColumn)
+	}
+	inboxURL, err := fromActor.InboxURL()
+	if err != nil {
+		return fmt.Errorf("read the inbox to send the Accept to: %w", err)
+	}
+	_, err = NewOutgoingActivity(ctx, dbSession, inboxURL,
+		NewOutgoingActivityOptions{OutboxObjectID: &outboxActivity.ID})
+	if err != nil {
+		return fmt.Errorf("queue the Accept of %s: %w", inboxObject.APIDColumn, err)
+	}
+
+	if IsNotificationEnabled(NotificationTypeNewFollower) {
+		notif := &Notification{
+			NotificationType: new(NotificationTypeNewFollower),
+			ActorID:          &fromActor.ID,
+		}
+		if err := dbSession.Insert(ctx, notif); err != nil {
+			return fmt.Errorf("add the notification of the Accept: %w", err)
+		}
+	}
+	return nil
+}
+
+// SendReject rejects the follow request of the notification with the ID notificationID,
+// marks the notification as rejected, and commits.
+//
+// It returns the errors of getIncomingFollowFromNotificationID, of sendReject and of the
+// database.
+func SendReject(
+	ctx context.Context, dbSession *database.Session, notificationID int64,
+) error {
+	notif, incomingFollowRequest, err := getIncomingFollowFromNotificationID(
+		ctx, dbSession, notificationID)
+	if err != nil {
+		return fmt.Errorf("get the follow request to reject: %w", err)
+	}
+
+	err = sendReject(ctx, dbSession, incomingFollowRequest.ActorRelation, incomingFollowRequest)
+	if err != nil {
+		return fmt.Errorf("reject the follow request %d: %w", notificationID, err)
+	}
+	notif.IsRejected = new(true)
+	if err := dbSession.Update(ctx, notif, "is_rejected"); err != nil {
+		return fmt.Errorf("mark the notification %d as rejected: %w", notificationID, err)
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the reject of the follow request: %w", err)
+	}
+	return nil
+}
+
+// sendReject queues a Reject of the Follow inboxObject for fromActor, and adds a
+// notification. It does not commit: the caller does.
+//
+// It returns an error when fromActor has no usable inbox, and the errors of the database.
+func sendReject(
+	ctx context.Context, dbSession *database.Session, fromActor *Actor,
+	inboxObject *InboxObject,
+) error {
+	// Reply with a Reject
+	replyID := AllocateOutboxID()
+	reply := RawObject{
+		"@context": ASCtx,
+		"id":       OutboxObjectID(replyID),
+		"type":     "Reject",
+		"actor":    config.ID,
+		"object":   inboxObject.APIDColumn,
+	}
+	outboxActivity, err := SaveOutboxObject(ctx, dbSession, replyID, reply,
+		SaveOutboxObjectOptions{RelatesToInboxObjectID: &inboxObject.ID})
+	if err != nil {
+		return fmt.Errorf("save the Reject of %s: %w", inboxObject.APIDColumn, err)
+	}
+	if outboxActivity.ID == 0 {
+		return fmt.Errorf("Should never happen: the Reject of %s has no ID", inboxObject.APIDColumn)
+	}
+	inboxURL, err := fromActor.InboxURL()
+	if err != nil {
+		return fmt.Errorf("read the inbox to send the Reject to: %w", err)
+	}
+	_, err = NewOutgoingActivity(ctx, dbSession, inboxURL,
+		NewOutgoingActivityOptions{OutboxObjectID: &outboxActivity.ID})
+	if err != nil {
+		return fmt.Errorf("queue the Reject of %s: %w", inboxObject.APIDColumn, err)
+	}
+
+	if IsNotificationEnabled(NotificationTypeRejectedFollower) {
+		notif := &Notification{
+			NotificationType: new(NotificationTypeRejectedFollower),
+			ActorID:          &fromActor.ID,
+		}
+		if err := dbSession.Insert(ctx, notif); err != nil {
+			return fmt.Errorf("add the notification of the Reject: %w", err)
+		}
+	}
+	return nil
 }
 
 // SaveObjectToInbox saves the object rawObject that no activity delivered, hidden from the
