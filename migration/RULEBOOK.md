@@ -900,19 +900,23 @@ the prefix `Test`: `test_fetch_actor` becomes `TestFetchActor`.
 second name gets a suffix that tells how it is different. The row gives the suffix. This
 table lists each collision:
 
-| Python                                   | Go                   |
-| ---------------------------------------- | -------------------- |
-| `app/boxes.py` `send_follow`             | `SendFollow`         |
-| `app/boxes.py` `_send_follow`            | `SendFollowNoCommit` |
-| `app/indieauth.py` `check_access_token`  | `CheckAccessToken`   |
-| `app/indieauth.py` `_check_access_token` | `checkAccessToken`   |
-| `app/actor.py` `Actor` (the base class)  | `BaseActor`          |
-| `app/models.py` `Actor` (the model)      | `Actor`              |
-| `app/models.py` `Actor.ap_id` (column)   | `APIDColumn`         |
-| `app/models.py` `Actor.ap_type` (column) | `APTypeColumn`       |
-| `app/models.py` `Actor.handle` (column)  | `HandleColumn`       |
+| Python                                   | Go                       |
+| ---------------------------------------- | ------------------------ |
+| `app/boxes.py` `send_follow`             | `SendFollow`             |
+| `app/boxes.py` `_send_follow`            | `SendFollowNoCommit`     |
+| `app/indieauth.py` `check_access_token`  | `CheckAccessToken`       |
+| `app/indieauth.py` `_check_access_token` | `checkAccessToken`       |
+| `app/outgoing_activities.py` `loop`      | `LoopOutgoingActivities` |
+| `app/incoming_activities.py` `loop`      | `LoopIncomingActivities` |
+| `app/actor.py` `Actor` (the base class)  | `BaseActor`              |
+| `app/models.py` `Actor` (the model)      | `Actor`                  |
+| `app/models.py` `Actor.ap_id` (column)   | `APIDColumn`             |
+| `app/models.py` `Actor.ap_type` (column) | `APTypeColumn`           |
+| `app/models.py` `Actor.handle` (column)  | `HandleColumn`           |
 
 - `_send_follow` is exported because `cmd/microblogpub` calls it. It does not commit.
+- Both files of the workers define `loop`, and both go to `internal/app`. Each name tells
+  which worker the function runs.
 - `BaseActor` is an interface. A parameter of type `Actor` or `Actor | None` becomes
   `BaseActor`, with a nil interface for `None`. Never use `*BaseActor`.
 - A parameter of type `models.Actor` becomes `*Actor`.
