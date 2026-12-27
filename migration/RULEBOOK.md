@@ -1010,3 +1010,8 @@ it at a gate, or approves it there.
   alias `sonnet` of the Agent tool now gives `claude-sonnet-5-6`, at the same price. The
   implementer, the first two reviewers and the test writer ran on it. The tool takes only
   an alias, so later batches also run on Sonnet 5.6 unless the owner decides otherwise.
+- **D4, 2026-12-27.** Translation batch 13 (`app/uploads.py`). ADR 0009 keeps the bugs of
+  the original until parity. The original loses the palette of a palette image (PNG, BMP
+  or TIFF; it stores a GIF as it is) and saves the image almost black. The port keeps the
+  palette. No judge test uploads a palette image. Approved by the owner in the review of
+  [#104](https://github.com/nevkontakte/microblog.go/pull/104).

@@ -6,6 +6,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/alecthomas/chroma/v3 v3.1.1
 	github.com/bep/imagemeta v1.2.1
+	github.com/buckket/go-blurhash v1.1.0
 	github.com/google/go-cmp v0.7.0
 	github.com/kolesa-team/go-webp/v2 v2.1.0
 	github.com/piprate/json-gold v0.9.1
