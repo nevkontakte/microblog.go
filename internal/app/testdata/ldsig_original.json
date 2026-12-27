@@ -1,0 +1,60 @@
+{
+  "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuwhv0ib289rjpHnr5ZQx\n5c6A5yt9P4VKO+wf/RgikCHhvL/zpBnEJnnm1WlaetleG0oSmc7OTiwTU/dU8Xfi\nS0Sa9GzQZEWHiluWdOWaEs2cPVNMci5gCPsVBHJuMluI26tliDMn3uJZ8IGafd1E\nMgcK1vtWpiiZZj4Do440koL3RAMPM7m85mv2C95R+Ur9dlocIfzmnAHbPLmxZaTx\nrRh8mnImPNmGro3xS/8KMQNzXel6g93kg0CVwExRiGa/6ujw/sVtKjTr94FEAajl\nIlcDK/hsUPkvYGvQm/NQc2e24eMQljfhYX/DXpLxC6HFY10BI/xroa/lAczQpEGH\nywIDAQAB\n-----END PUBLIC KEY-----",
+  "document": {
+    "@context": [
+      "https://www.w3.org/ns/activitystreams",
+      "https://w3id.org/security/v1",
+      {
+        "Hashtag": "as:Hashtag",
+        "sensitive": "as:sensitive",
+        "manuallyApprovesFollowers": "as:manuallyApprovesFollowers",
+        "alsoKnownAs": {
+          "@id": "as:alsoKnownAs",
+          "@type": "@id"
+        },
+        "movedTo": {
+          "@id": "as:movedTo",
+          "@type": "@id"
+        },
+        "toot": "http://joinmastodon.org/ns#",
+        "featured": {
+          "@id": "toot:featured",
+          "@type": "@id"
+        },
+        "Emoji": "toot:Emoji",
+        "blurhash": "toot:blurhash",
+        "votersCount": "toot:votersCount",
+        "schema": "http://schema.org#",
+        "PropertyValue": "schema:PropertyValue",
+        "value": "schema:value",
+        "ostatus": "http://ostatus.org#",
+        "conversation": "ostatus:conversation"
+      }
+    ],
+    "type": "Create",
+    "actor": "https://remote.test/users/alice",
+    "id": "https://remote.test/users/alice/activity/1",
+    "to": [
+      "https://www.w3.org/ns/activitystreams#Public"
+    ],
+    "published": "2018-05-21T15:51:59Z",
+    "object": {
+      "type": "Note",
+      "id": "https://remote.test/users/alice/note/1",
+      "attributedTo": "https://remote.test/users/alice",
+      "content": "<p>Héllo wörld!</p>",
+      "sensitive": false,
+      "tag": [],
+      "to": [
+        "https://www.w3.org/ns/activitystreams#Public"
+      ],
+      "published": "2018-05-21T15:51:59Z"
+    },
+    "signature": {
+      "type": "RsaSignature2017",
+      "creator": "https://remote.test/users/alice#main-key",
+      "created": "2026-12-27T13:15:19Z",
+      "signatureValue": "f0iCyObhrTH31lEx57DyNLGnOBh0hIe970AqxesK8cw5LqAjjLl+A218nqw0JVyOJ7IMigG8Y/MJZJLGU51mDAKW605bTpBaLn/9HYmo+ggbRzXnDSkJoMtN4usb8+wf8fEZadka/FY+epMTTf73w00/P0ZF5H+QwSj/9xZx2Tq9zYSYbBzXD44ypAiann6CQsJOXNp+7jBjiStBbC3yTvEcTCfxAf2urp+GQfZONzDdPJ1Dtr4RxpwabkfjkaFSfInTbj8JytqWEZ80wSUc7aY7I7Wo7/yz6F4RO0Eom9g9PYONR1ecgMCJRsnbLdahnLIyWhzSnp37LqZTd1PAZA=="
+    }
+  }
+}
