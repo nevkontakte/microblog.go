@@ -56,6 +56,13 @@ code, for example "template" for a copy of a database.
 **2.4. Do not add global state.** Pass a dependency as an argument. Global state that the
 port keeps from the original gets a `TODO(port):` comment, for a change after parity.
 
+**2.5. Write a query inline where only one call uses it.** Then the reader sees the SQL at
+the call, and does not look for it. When several calls use one query, declare the query in
+the narrowest scope that holds all of them: in the function, when they are in one
+function. When a query takes more than one line, write it as one raw string (`` `...` ``),
+not as a sum of strings. Give a value to a query as a parameter, also in a test (rule
+5.2).
+
 ## 3. Documentation and comments
 
 **3.1. Each exported name has a godoc.** It says what the function is for, what it does,
@@ -178,6 +185,11 @@ case. A test that adds no information makes the code harder to change.
 
 **7.14. Give a fixture a name that says what it is,** as `remoteActorID`. Do not copy a
 placeholder name from the original, such as `toto`.
+
+**7.15. Write the tests of a function in the PR that adds it,** also when a path calls a
+function that is not translated yet. Start such a test with `t.Skip` and a `TODO(port):`
+message that names the missing function. Then the PR shows what its tests cover, and the
+test fails nothing until the function is translated.
 
 ## 8. Documents
 
