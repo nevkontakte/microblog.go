@@ -6,12 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +26,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
 	"github.com/nevkontakte/microblog.go/internal/key"
 	"github.com/nevkontakte/microblog.go/internal/urlcheck"
+	"github.com/nevkontakte/microblog.go/internal/workers"
 )
 
 // maxRetries is the number of tries after which a delivery is errored.
@@ -50,6 +55,100 @@ func InitOutgoingActivities() error {
 		return fmt.Errorf("load the private key of %s for the outgoing activities: %w", config.KeyPath, err)
 	}
 	outgoingKey = k
+	return nil
+}
+
+// isLocalActorUpdated reports whether the local actor was updated, i.e. updated via the
+// config file. It keeps the hash of the actor in the file data/local_actor_hash.dat, and
+// writes it when the file does not exist or holds another hash. The first run returns
+// false.
+//
+// It returns the errors of ActorHash and of the file.
+func isLocalActorUpdated(ctx context.Context) (bool, error) {
+	actorHash, err := ActorHash(LocalActor)
+	if err != nil {
+		return false, fmt.Errorf("hash the local actor: %w", err)
+	}
+	actorHashCache := filepath.Join(config.RootDir, "data", "local_actor_hash.dat")
+
+	if _, err := os.Stat(actorHashCache); errors.Is(err, fs.ErrNotExist) {
+		slog.InfoContext(ctx, "Initializing local actor hash cache")
+		if err := os.WriteFile(actorHashCache, actorHash, 0o666); err != nil {
+			return false, fmt.Errorf("initialize the hash cache of the local actor: %w", err)
+		}
+		return false, nil
+	} else if err != nil {
+		return false, fmt.Errorf("stat the hash cache of the local actor: %w", err)
+	}
+
+	previousActorHash, err := os.ReadFile(actorHashCache)
+	if err != nil {
+		return false, fmt.Errorf("read the hash cache of the local actor: %w", err)
+	}
+	if string(previousActorHash) == string(actorHash) {
+		slog.InfoContext(ctx, "Local actor hasn't been updated")
+		return false, nil
+	}
+
+	if err := os.WriteFile(actorHashCache, actorHash, 0o666); err != nil {
+		return false, fmt.Errorf("write the hash cache of the local actor: %w", err)
+	}
+	slog.InfoContext(ctx, "Local actor has been updated")
+	return true, nil
+}
+
+// sendActorUpdateIfNeeded sends an Update of the local actor to all known recipients when
+// isLocalActorUpdated reports a change, and commits. The process for the update is here
+// because in production the original can have multiple uvicorn workers, and this worker
+// always runs in a single process.
+//
+// It returns the errors of isLocalActorUpdated, of the new outbox object and of the
+// database.
+func sendActorUpdateIfNeeded(ctx context.Context, dbSession *database.Session) error {
+	updated, err := isLocalActorUpdated(ctx)
+	if err != nil {
+		return fmt.Errorf("check for an update of the local actor: %w", err)
+	}
+	if !updated {
+		return nil
+	}
+
+	slog.InfoContext(ctx, "Will send an Update for the local actor")
+
+	updateActivityID := AllocateOutboxID()
+	updateActivity := RawObject{
+		"@context": ASExtendedCtx,
+		"id":       OutboxObjectID(updateActivityID),
+		"type":     "Update",
+		"to":       []any{ASPublic},
+		"actor":    config.ID,
+		"object":   RemoveContext(LocalActor.APActor()),
+	}
+	outboxObject, err := SaveOutboxObject(
+		ctx, dbSession, updateActivityID, updateActivity, SaveOutboxObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("save the Update of the local actor: %w", err)
+	}
+
+	// Send the update to the followers collection and all the actor we have ever
+	// contacted
+	recipients, err := ComputeAllKnownRecipients(ctx, dbSession)
+	if err != nil {
+		return fmt.Errorf("compute the recipients of the Update of the local actor: %w", err)
+	}
+	// The order of the inserts is the order of delivery, so it is sorted.
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		_, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("queue the Update of the local actor for %s: %w", rcp, err)
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the Update of the local actor: %w", err)
+	}
 	return nil
 }
 
@@ -395,6 +494,50 @@ func ProcessNextOutgoingActivity(
 	}
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the delivery %d: %w", nextActivity.ID, err)
+	}
+	return nil
+}
+
+// OutgoingActivityWorker sends the deliveries of the outgoing queue.
+type OutgoingActivityWorker struct{}
+
+var _ workers.Worker[OutgoingActivity] = (*OutgoingActivityWorker)(nil)
+
+// ProcessMessage implements workers.Worker with ProcessNextOutgoingActivity.
+func (w *OutgoingActivityWorker) ProcessMessage(
+	ctx context.Context, dbSession *database.Session, nextActivity *OutgoingActivity,
+) error {
+	if err := ProcessNextOutgoingActivity(ctx, dbSession, nextActivity); err != nil {
+		return fmt.Errorf("process the delivery %d: %w", nextActivity.ID, err)
+	}
+	return nil
+}
+
+// GetNextMessage implements workers.Worker with FetchNextOutgoingActivity.
+func (w *OutgoingActivityWorker) GetNextMessage(
+	ctx context.Context, dbSession *database.Session,
+) (*OutgoingActivity, error) {
+	nextActivity, err := FetchNextOutgoingActivity(ctx, dbSession)
+	if err != nil {
+		return nil, fmt.Errorf("fetch the next delivery: %w", err)
+	}
+	return nextActivity, nil
+}
+
+// Startup implements workers.Worker. It sends the Update of the local actor when the actor
+// changed.
+func (w *OutgoingActivityWorker) Startup(ctx context.Context, dbSession *database.Session) error {
+	if err := sendActorUpdateIfNeeded(ctx, dbSession); err != nil {
+		return fmt.Errorf("send the Update of the local actor: %w", err)
+	}
+	return nil
+}
+
+// LoopOutgoingActivities runs an OutgoingActivityWorker until ctx is done or the worker
+// fails. It returns the errors of workers.RunForever.
+func LoopOutgoingActivities(ctx context.Context) error {
+	if err := workers.RunForever[OutgoingActivity](ctx, &OutgoingActivityWorker{}); err != nil {
+		return fmt.Errorf("run the worker of the outgoing activities: %w", err)
 	}
 	return nil
 }
