@@ -20,6 +20,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"path"
 	"regexp"
@@ -942,4 +943,719 @@ func runSendErrorTests(t *testing.T, tests []sendErrorTest) {
 			}
 		})
 	}
+}
+
+func TestSendInteractionErrors(t *testing.T) {
+	const unknown = mediaBaseURL + "/o/unknown"
+	tests := []sendErrorTest{
+		{
+			"unblock of an actor that is not blocked",
+			func(ctx context.Context, s *database.Session) error { return SendUnblock(ctx, s, remoteActorID) },
+			"No Block activity",
+		},
+		{
+			"undo of an unknown activity",
+			func(ctx context.Context, s *database.Session) error { return SendUndo(ctx, s, unknown) },
+			"not found in the outbox",
+		},
+		{
+			"undo of a note",
+			func(ctx context.Context, s *database.Session) error { return SendUndo(ctx, s, localNoteID) },
+			"Cannot build Undo for Note activity",
+		},
+		{
+			"accept of an unknown notification",
+			func(ctx context.Context, s *database.Session) error { return SendAccept(ctx, s, 99) },
+			"not found",
+		},
+		{
+			"reject of a notification without an object",
+			func(ctx context.Context, s *database.Session) error { return SendReject(ctx, s, 1) },
+			"no inbox object",
+		},
+		{
+			"accept of a notification that is not a follow request",
+			func(ctx context.Context, s *database.Session) error { return SendAccept(ctx, s, 2) },
+			"Unexpected ap_type=True",
+		},
+	}
+	runSendErrorTests(t, tests)
+}
+
+const (
+	aliceInbox     = remoteActorID + "/inbox"
+	sharedInboxURL = "https://remote.test/inbox"
+	bobInbox       = bobID + "/inbox"
+
+	// The proxy serves only http, so a note that a test fetches has an http ID.
+	fetchedNoteID    = "http://remote.test/notes/fetched"
+	fetchedNoteRoute = "remote.test/notes/fetched"
+
+	notificationRowsQuery = `SELECT notifications.notification_type ||
+		' actor=' || coalesce(actor.ap_id, '-') ||
+		' outbox=' || coalesce(outbox.ap_type, '-') ||
+		' inbox=' || coalesce(inbox.ap_id, '-')
+		FROM notifications LEFT JOIN actor ON actor.id = notifications.actor_id
+		LEFT JOIN outbox ON outbox.id = notifications.outbox_object_id
+		LEFT JOIN inbox ON inbox.id = notifications.inbox_object_id
+		ORDER BY notifications.id`
+	followingQuery   = "SELECT ap_actor_id FROM following ORDER BY ap_actor_id"
+	followersQuery   = "SELECT ap_actor_id FROM follower ORDER BY ap_actor_id"
+	blockedQuery     = "SELECT ap_id FROM actor WHERE is_blocked IS 1 ORDER BY ap_id"
+	outboxTypesQuery = "SELECT ap_type FROM outbox ORDER BY id"
+)
+
+// delivery is a row of the outgoing_activity table, with the activity that it delivers: an
+// activity of the outbox, or a forwarded activity of the inbox. A field is "" where the
+// row has no such value.
+type delivery struct {
+	Recipient string
+	// Type and APID are of the outbox object. An empty APID in a wanted delivery matches
+	// any ID, for a test that cannot know the random ID of a new activity.
+	Type      string
+	APID      string
+	InboxAPID string
+
+	WebmentionTarget string
+}
+
+// queuedDeliveries returns the committed outgoing activities, in the order of their
+// creation.
+func queuedDeliveries(t testing.TB) []delivery {
+	t.Helper()
+	const query = `SELECT d.recipient, ifnull(o.ap_type, ''), ifnull(o.ap_id, ''),
+		ifnull(i.ap_id, ''), ifnull(d.webmention_target, '') FROM outgoing_activity d
+		LEFT JOIN outbox o ON o.id = d.outbox_object_id
+		LEFT JOIN inbox i ON i.id = d.inbox_object_id ORDER BY d.id`
+	rows, err := database.DB.QueryContext(context.Background(), query)
+	if err != nil {
+		t.Fatalf("want: DB.QueryContext(%q) returns no error; got: %v", query, err)
+	}
+	defer rows.Close()
+	deliveries := []delivery{}
+	for rows.Next() {
+		var d delivery
+		err := rows.Scan(&d.Recipient, &d.Type, &d.APID, &d.InboxAPID, &d.WebmentionTarget)
+		if err != nil {
+			t.Fatalf("want: Rows.Scan() of %q returns no error; got: %v", query, err)
+		}
+		deliveries = append(deliveries, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("want: Rows.Err() of %q returns nil; got: %v", query, err)
+	}
+	return deliveries
+}
+
+// checkDeliveries compares the committed outgoing activities with want, in any order: the
+// order of the original is the random order of a set.
+func checkDeliveries(t testing.TB, want ...delivery) {
+	t.Helper()
+	less := func(a, b delivery) bool { return fmt.Sprint(a) < fmt.Sprint(b) }
+	same := func(a, b delivery) bool {
+		if a.APID == "" || b.APID == "" {
+			a.APID, b.APID = "", ""
+		}
+		return a == b
+	}
+	diff := cmp.Diff(want, queuedDeliveries(t),
+		cmpopts.EquateEmpty(), cmpopts.SortSlices(less), cmp.Comparer(same))
+	if diff != "" {
+		t.Errorf("the queued deliveries returned diff (-want,+got):\n%s", diff)
+	}
+}
+
+// openSending is openBoxes where the remote actor alice also has a shared inbox, so that a
+// test can tell a delivery to the inbox of an actor from one to its shared inbox.
+func openSending(t testing.TB) (*database.Session, *Actor) {
+	t.Helper()
+	s, alice := openBoxes(t)
+	alice.ActorObject["endpoints"] = map[string]any{"sharedInbox": sharedInboxURL}
+	if err := s.Update(context.Background(), alice, "ap_actor"); err != nil {
+		t.Fatalf("want: Session.Update() of the actor returns no error; got: %v", err)
+	}
+	if err := s.Commit(context.Background()); err != nil {
+		t.Fatalf("want: Session.Commit() of the actor returns no error; got: %v", err)
+	}
+	return s, alice
+}
+
+// localActivity returns an activity of the local actor about object, with the ID that ends
+// in name.
+func localActivity(apType, name string, object any) RawObject {
+	return RawObject{
+		"@context": ASCtx,
+		"id":       mediaBaseURL + "/o/" + name,
+		"type":     apType,
+		"actor":    mediaBaseURL,
+		"object":   object,
+	}
+}
+
+// saveBlock makes the local actor block actor, and returns the Block.
+func saveBlock(t testing.TB, s *database.Session, actor *Actor) *OutboxObject {
+	t.Helper()
+	actor.IsBlocked = true
+	if err := s.Update(context.Background(), actor, "is_blocked"); err != nil {
+		t.Fatalf("want: Session.Update() of the blocked actor returns no error; got: %v", err)
+	}
+	block := outboxRow(localActivity("Block", "block", actor.APID()))
+	insertAndCommit(t, s, block)
+	return block
+}
+
+// saveFollowOf makes the local actor follow actor with the Follow that ends in name, and
+// returns it.
+func saveFollowOf(t testing.TB, s *database.Session, actor *Actor, name string) *OutboxObject {
+	t.Helper()
+	follow := outboxRow(localActivity("Follow", name, actor.APID()))
+	follow.RelatesToActorID = &actor.ID
+	insertAndCommit(t, s, follow)
+	insertAndCommit(t, s, &Following{
+		ActorID: actor.ID, OutboxObjectID: follow.ID, APActorID: actor.APID(),
+	})
+	return follow
+}
+
+// withoutContext returns the activity as an Undo embeds it.
+func withoutContext(activity RawObject) RawObject {
+	delete(activity, "@context")
+	return activity
+}
+
+// sentActivity is the part of a new outbox object that the tests compare.
+type sentActivity struct {
+	Object                  RawObject
+	ActivityObjectAPID      string
+	RelatesToInboxObjectID  *int64
+	RelatesToOutboxObjectID *int64
+	RelatesToActorID        *int64
+	Visibility              VisibilityEnum
+}
+
+// checkSent finds the one committed outbox object of the type apType and compares it with
+// want. want.Object has no "id": the ID of a new activity is random. It returns the outbox
+// object.
+func checkSent(t testing.TB, s *database.Session, apType string, want sentActivity) *OutboxObject {
+	t.Helper()
+	var found []*OutboxObject
+	for _, apID := range committed(t, "SELECT ap_id FROM outbox ORDER BY id") {
+		if object := storedOutbox(t, s, apID); object.APTypeColumn == apType {
+			found = append(found, object)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("want: the outbox has 1 %s; got: %d", apType, len(found))
+	}
+	row := found[0]
+	if wantID := OutboxObjectID(row.PublicID); row.APIDColumn != wantID {
+		t.Errorf("want: the %s has the ID %q; got: %q", apType, wantID, row.APIDColumn)
+	}
+	want.Object["id"] = row.APIDColumn
+
+	// The stored object has the types that encoding/json decodes to.
+	body, err := json.Marshal(want.Object)
+	if err != nil {
+		t.Fatalf("want: json.Marshal(%v) returns no error; got: %v", want.Object, err)
+	}
+	want.Object = nil
+	if err := json.Unmarshal(body, &want.Object); err != nil {
+		t.Fatalf("want: json.Unmarshal(%s) returns no error; got: %v", body, err)
+	}
+
+	got := sentActivity{
+		Object:                  row.APObject(),
+		RelatesToInboxObjectID:  row.RelatesToInboxObjectID,
+		RelatesToOutboxObjectID: row.RelatesToOutboxObjectID,
+		RelatesToActorID:        row.RelatesToActorID,
+		Visibility:              row.VisibilityColumn,
+	}
+	if row.ActivityObjectAPIDColumn != nil {
+		got.ActivityObjectAPID = *row.ActivityObjectAPIDColumn
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("the saved %s returned diff (-want,+got):\n%s", apType, diff)
+	}
+	return row
+}
+
+// checkUndone checks the Undo of original: the row of the Undo, and that original is
+// deleted and names the Undo. undone is the object that the Undo embeds.
+func checkUndone(t testing.TB, s *database.Session, original *OutboxObject, undone RawObject) {
+	t.Helper()
+	undo := checkSent(t, s, "Undo", sentActivity{
+		Object: RawObject{
+			"@context": ASCtx, "type": "Undo", "actor": mediaBaseURL, "object": undone,
+		},
+		ActivityObjectAPID:      original.APIDColumn,
+		RelatesToOutboxObjectID: &original.ID,
+		Visibility:              VisibilityDirect,
+	})
+	got := storedOutbox(t, s, original.APIDColumn)
+	if !got.IsDeleted || got.UndoneByOutboxObjectID == nil || *got.UndoneByOutboxObjectID != undo.ID {
+		t.Errorf("want: the undone %s is deleted and undone by %d; got: IsDeleted %v, undone by %v",
+			original.APTypeColumn, undo.ID, got.IsDeleted, got.UndoneByOutboxObjectID)
+	}
+}
+
+func TestSendUnblock(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	block := saveBlock(t, s, alice)
+
+	if err := SendUnblock(context.Background(), s, remoteActorID); err != nil {
+		t.Fatalf("want: SendUnblock(%q) returns no error; got: %v", remoteActorID, err)
+	}
+
+	checkUndone(t, s, block, withoutContext(localActivity("Block", "block", remoteActorID)))
+	checkCommitted(t, blockedQuery)
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Undo"})
+	checkCommitted(t, notificationRowsQuery, "UNBLOCK actor="+remoteActorID+" outbox=Undo inbox=-")
+}
+
+func TestSendUnblockUndoesALiveFollow(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	follow := saveFollowOf(t, s, alice, "follow")
+
+	// The original looks for an outbox object about the actor, of any type. So without a
+	// Block, it undoes the Follow (BUG(port) in SendUnblock).
+	if err := SendUnblock(context.Background(), s, remoteActorID); err != nil {
+		t.Fatalf("want: SendUnblock(%q) returns no error; got: %v", remoteActorID, err)
+	}
+
+	checkUndone(t, s, follow, withoutContext(localActivity("Follow", "follow", remoteActorID)))
+	checkCommitted(t, followingQuery)
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Undo"})
+	checkCommitted(t, notificationRowsQuery)
+}
+
+func TestSendBlock(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	tests := []struct {
+		name string
+		// isRelated makes the local actor follow the blocked actor, and the blocked actor
+		// follow the local actor.
+		isRelated         bool
+		disabled          []string
+		wantOutbox        []string
+		wantDeliveries    []delivery
+		wantNotifications []string
+	}{
+		{
+			name: "followed follower", isRelated: true,
+			wantOutbox: []string{"Follow", "Undo", "Reject", "Block"},
+			wantDeliveries: []delivery{
+				{Recipient: aliceInbox, Type: "Block"},
+				{Recipient: aliceInbox, Type: "Reject"},
+				{Recipient: aliceInbox, Type: "Undo"},
+			},
+			wantNotifications: []string{
+				"REJECTED_FOLLOWER actor=" + remoteActorID + " outbox=- inbox=-",
+				"BLOCK actor=" + remoteActorID + " outbox=Block inbox=-",
+			},
+		},
+		{
+			name: "stranger, Block notification disabled", disabled: []string{"block"},
+			wantOutbox:     []string{"Block"},
+			wantDeliveries: []delivery{{Recipient: aliceInbox, Type: "Block"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openSending(t)
+			config.Cfg.DisabledNotifications = tt.disabled
+			// Another follower, which stays.
+			saveFollower(t, s, saveBob(t, s))
+			var follow *OutboxObject
+			var incomingFollow *InboxObject
+			if tt.isRelated {
+				follow = saveFollowOf(t, s, alice, "follow")
+				incomingFollow = saveFollower(t, s, alice)
+			}
+
+			if err := SendBlock(context.Background(), s, remoteActorID); err != nil {
+				t.Fatalf("want: SendBlock(%q) returns no error; got: %v", remoteActorID, err)
+			}
+
+			checkCommitted(t, outboxTypesQuery, tt.wantOutbox...)
+			checkSent(t, s, "Block", sentActivity{
+				Object: RawObject{
+					"@context": ASExtendedCtx, "type": "Block", "actor": mediaBaseURL,
+					"object": remoteActorID,
+				},
+				ActivityObjectAPID: remoteActorID,
+				Visibility:         VisibilityDirect,
+			})
+			if tt.isRelated {
+				checkUndone(t, s, follow,
+					withoutContext(localActivity("Follow", "follow", remoteActorID)))
+				checkSent(t, s, "Reject", sentActivity{
+					Object: RawObject{
+						"@context": ASCtx, "type": "Reject", "actor": mediaBaseURL,
+						"object": incomingFollow.APIDColumn,
+					},
+					ActivityObjectAPID:     incomingFollow.APIDColumn,
+					RelatesToInboxObjectID: &incomingFollow.ID,
+					Visibility:             VisibilityDirect,
+				})
+			}
+			checkCommitted(t, blockedQuery, remoteActorID)
+			checkCommitted(t, followingQuery)
+			checkCommitted(t, followersQuery, bobID)
+			checkDeliveries(t, tt.wantDeliveries...)
+			checkCommitted(t, notificationRowsQuery, tt.wantNotifications...)
+		})
+	}
+}
+
+// interactionTest is a case of SendLike or SendAnnounce about a note of alice.
+type interactionTest struct {
+	name string
+	// apID is the ID of the note.
+	apID string
+	// isSaved saves the note in the inbox before the call. Else the call fetches it.
+	isSaved bool
+}
+
+// setInteraction saves the note of tt, or serves it for the fetch.
+func setInteraction(
+	t testing.TB, s *database.Session, alice *Actor, tt interactionTest, visibility VisibilityEnum,
+) {
+	t.Helper()
+	note := noteObject(tt.apID, remoteActorID, remoteThreadID, nil)
+	if !tt.isSaved {
+		setHTTPSig(t)
+		testserver.NewProxy(t, map[string]testserver.Response{fetchedNoteRoute: jsonBody(t, note)})
+		return
+	}
+	row := inboxRow(alice, note)
+	row.VisibilityColumn = visibility
+	insertAndCommit(t, s, row)
+}
+
+// committedInbox returns the committed inbox object apID.
+func committedInbox(t testing.TB, s *database.Session, apID string) *InboxObject {
+	t.Helper()
+	checkCommitted(t, inboxIDsQuery, apID)
+	row := storedInbox(t, s, apID)
+	if row == nil {
+		t.Fatalf("want: GetInboxObjectByAPID(%q) returns an object; got: nil", apID)
+	}
+	return row
+}
+
+func TestSendLike(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	tests := []interactionTest{
+		{name: "saved object", apID: remoteNoteID, isSaved: true},
+		{name: "fetched object", apID: fetchedNoteID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openSending(t)
+			setInteraction(t, s, alice, tt, VisibilityPublic)
+
+			if err := SendLike(context.Background(), s, tt.apID); err != nil {
+				t.Fatalf("want: SendLike(%q) returns no error; got: %v", tt.apID, err)
+			}
+
+			note := committedInbox(t, s, tt.apID)
+			// A fetched object is not in the stream.
+			if note.IsHiddenFromStream != !tt.isSaved {
+				t.Errorf("want: SendLike(%q) leaves IsHiddenFromStream %v; got: %v",
+					tt.apID, !tt.isSaved, note.IsHiddenFromStream)
+			}
+			like := checkSent(t, s, "Like", sentActivity{
+				Object: RawObject{
+					"@context": ASCtx, "type": "Like", "actor": mediaBaseURL, "object": tt.apID,
+				},
+				ActivityObjectAPID:     tt.apID,
+				RelatesToInboxObjectID: &note.ID,
+				Visibility:             VisibilityDirect,
+			})
+			if diff := cmp.Diff(&like.APIDColumn, note.LikedViaOutboxObjectAPID); diff != "" {
+				t.Errorf("SendLike(%q) LikedViaOutboxObjectAPID returned diff (-want,+got):\n%s",
+					tt.apID, diff)
+			}
+			checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Like"})
+		})
+	}
+}
+
+func TestSendAnnounce(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	tests := []struct {
+		interactionTest
+		visibility VisibilityEnum
+		// hasFollowers makes alice, the author, and bob followers.
+		hasFollowers   bool
+		wantDeliveries []delivery
+	}{
+		{
+			interactionTest: interactionTest{
+				name: "unlisted object, author follows", apID: remoteNoteID, isSaved: true,
+			},
+			visibility:   VisibilityUnlisted,
+			hasFollowers: true,
+			// One delivery to alice, who is a follower and the author.
+			wantDeliveries: []delivery{
+				{Recipient: sharedInboxURL, Type: "Announce"},
+				{Recipient: bobInbox, Type: "Announce"},
+			},
+		},
+		{
+			interactionTest: interactionTest{name: "fetched object, no followers", apID: fetchedNoteID},
+			visibility:      VisibilityPublic,
+			wantDeliveries:  []delivery{{Recipient: sharedInboxURL, Type: "Announce"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openSending(t)
+			setInteraction(t, s, alice, tt.interactionTest, tt.visibility)
+			if tt.hasFollowers {
+				saveFollower(t, s, alice)
+				saveFollower(t, s, saveBob(t, s))
+			}
+
+			if err := SendAnnounce(context.Background(), s, tt.apID); err != nil {
+				t.Fatalf("want: SendAnnounce(%q) returns no error; got: %v", tt.apID, err)
+			}
+
+			note := storedInbox(t, s, tt.apID)
+			if note == nil {
+				t.Fatalf("want: GetInboxObjectByAPID(%q) returns an object; got: nil", tt.apID)
+			}
+			announce := checkSent(t, s, "Announce", sentActivity{
+				Object: RawObject{
+					"@context": ASCtx, "type": "Announce", "actor": mediaBaseURL, "object": tt.apID,
+					"to": []any{ASPublic}, "cc": []any{localFollowers, remoteActorID},
+				},
+				ActivityObjectAPID:     tt.apID,
+				RelatesToInboxObjectID: &note.ID,
+				Visibility:             VisibilityPublic,
+			})
+			// It reads outside the session, so it sees only a committed mark.
+			checkCommitted(t,
+				"SELECT announced_via_outbox_object_ap_id FROM inbox WHERE ap_type = 'Note'",
+				announce.APIDColumn)
+			checkDeliveries(t, tt.wantDeliveries...)
+		})
+	}
+}
+
+// checkFollowSent checks the rows of a new Follow of alice.
+func checkFollowSent(t testing.TB, s *database.Session, alice *Actor) {
+	t.Helper()
+	checkSent(t, s, "Follow", sentActivity{
+		Object: RawObject{
+			"@context": ASCtx, "type": "Follow", "actor": mediaBaseURL, "object": remoteActorID,
+		},
+		ActivityObjectAPID: remoteActorID,
+		RelatesToActorID:   &alice.ID,
+		Visibility:         VisibilityDirect,
+	})
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Follow"})
+	// The Accept of the followed actor adds the row of following.
+	checkCommitted(t, followingQuery)
+}
+
+func TestSendFollow(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+
+	if err := SendFollow(context.Background(), s, remoteActorID); err != nil {
+		t.Fatalf("want: SendFollow(%q) returns no error; got: %v", remoteActorID, err)
+	}
+
+	checkFollowSent(t, s, alice)
+}
+
+func TestSendFollowNoCommit(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+
+	if err := SendFollowNoCommit(context.Background(), s, remoteActorID); err != nil {
+		t.Fatalf("want: SendFollowNoCommit(%q) returns no error; got: %v", remoteActorID, err)
+	}
+
+	checkCommitted(t, outboxTypesQuery)
+	checkDeliveries(t)
+	if err := s.Commit(context.Background()); err != nil {
+		t.Fatalf("want: Session.Commit() after SendFollowNoCommit() returns no error; got: %v", err)
+	}
+	checkFollowSent(t, s, alice)
+}
+
+// saveInteraction saves a note of alice that the local actor liked and announced, and the
+// activity of the type apType that did it.
+func saveInteraction(
+	t testing.TB, s *database.Session, alice *Actor, activity RawObject,
+) (*InboxObject, *OutboxObject) {
+	t.Helper()
+	note := inboxRow(alice, noteObject(remoteNoteID, remoteActorID, remoteThreadID, nil))
+	note.LikedViaOutboxObjectAPID = new(mediaBaseURL + "/o/like")
+	note.AnnouncedViaOutboxObjectAPID = new(mediaBaseURL + "/o/announce")
+	insertAndCommit(t, s, note)
+	row := outboxRow(activity)
+	row.RelatesToInboxObjectID = &note.ID
+	insertAndCommit(t, s, row)
+	return note, row
+}
+
+func TestSendUndoOfALike(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	_, like := saveInteraction(t, s, alice, localActivity("Like", "like", remoteNoteID))
+
+	if err := SendUndo(context.Background(), s, like.APIDColumn); err != nil {
+		t.Fatalf("want: SendUndo(%q) returns no error; got: %v", like.APIDColumn, err)
+	}
+
+	checkUndone(t, s, like, withoutContext(localActivity("Like", "like", remoteNoteID)))
+	checkCommitted(t, "SELECT liked_via_outbox_object_ap_id FROM inbox", "NULL")
+	checkCommitted(t, "SELECT announced_via_outbox_object_ap_id FROM inbox",
+		mediaBaseURL+"/o/announce")
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Undo"})
+	checkCommitted(t, notificationRowsQuery)
+}
+
+func TestSendUndoOfAnAnnounce(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	announceActivity := func() RawObject {
+		announce := localActivity("Announce", "announce", remoteNoteID)
+		announce["to"] = []any{ASPublic}
+		announce["cc"] = []any{localFollowers, remoteActorID}
+		return announce
+	}
+	_, announce := saveInteraction(t, s, alice, announceActivity())
+	saveFollower(t, s, saveBob(t, s))
+
+	if err := SendUndo(context.Background(), s, announce.APIDColumn); err != nil {
+		t.Fatalf("want: SendUndo(%q) returns no error; got: %v", announce.APIDColumn, err)
+	}
+
+	checkUndone(t, s, announce, withoutContext(announceActivity()))
+	checkCommitted(t,
+		"SELECT announced_via_outbox_object_ap_id FROM inbox WHERE ap_type = 'Note'", "NULL")
+	checkCommitted(t,
+		"SELECT liked_via_outbox_object_ap_id FROM inbox WHERE ap_type = 'Note'",
+		mediaBaseURL+"/o/like")
+	// The recipients of the Announce, not of the Undo, which has none.
+	checkDeliveries(t,
+		delivery{Recipient: sharedInboxURL, Type: "Undo"},
+		delivery{Recipient: bobInbox, Type: "Undo"})
+	checkCommitted(t, notificationRowsQuery)
+}
+
+func TestSendUndoOfAFollow(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	follow := saveFollowOf(t, s, alice, "follow")
+	saveFollowOf(t, s, saveBob(t, s), "follow-bob")
+
+	if err := SendUndo(context.Background(), s, follow.APIDColumn); err != nil {
+		t.Fatalf("want: SendUndo(%q) returns no error; got: %v", follow.APIDColumn, err)
+	}
+
+	checkUndone(t, s, follow, withoutContext(localActivity("Follow", "follow", remoteActorID)))
+	checkCommitted(t, followingQuery, bobID)
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Undo"})
+	checkCommitted(t, notificationRowsQuery)
+}
+
+// saveFollowRequest saves a Follow of actor that waits for the review of the user, and
+// returns it with the ID of its notification.
+func saveFollowRequest(t testing.TB, s *database.Session, actor *Actor) (*InboxObject, int64) {
+	t.Helper()
+	follow := inboxRow(actor, RawObject{
+		"id": actor.APID() + "/follow", "type": "Follow", "object": mediaBaseURL,
+	})
+	insertAndCommit(t, s, follow)
+	notification := &Notification{
+		NotificationType: new(NotificationTypePendingIncomingFollower),
+		ActorID:          &actor.ID,
+		InboxObjectID:    &follow.ID,
+	}
+	insertAndCommit(t, s, notification)
+	return follow, notification.ID
+}
+
+// reviewQuery reads the review of the follow request.
+const reviewQuery = `SELECT 'accepted=' || coalesce(is_accepted, '-') ||
+	' rejected=' || coalesce(is_rejected, '-') FROM notifications
+	WHERE notification_type = 'PENDING_INCOMING_FOLLOWER'`
+
+func TestSendAccept(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	follow, notificationID := saveFollowRequest(t, s, alice)
+
+	if err := SendAccept(context.Background(), s, notificationID); err != nil {
+		t.Fatalf("want: SendAccept(%d) returns no error; got: %v", notificationID, err)
+	}
+
+	checkSent(t, s, "Accept", sentActivity{
+		Object: RawObject{
+			"@context": ASCtx, "type": "Accept", "actor": mediaBaseURL, "object": follow.APIDColumn,
+		},
+		ActivityObjectAPID:     follow.APIDColumn,
+		RelatesToInboxObjectID: &follow.ID,
+		Visibility:             VisibilityDirect,
+	})
+	got := followerRows(t, s)
+	want := []Follower{{ActorID: alice.ID, InboxObjectID: follow.ID, APActorID: remoteActorID}}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("SendAccept(%d) followers returned diff (-want,+got):\n%s", notificationID, diff)
+	}
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Accept"})
+	checkCommitted(t, reviewQuery, "accepted=1 rejected=-")
+	checkCommitted(t, notificationRowsQuery,
+		"PENDING_INCOMING_FOLLOWER actor="+remoteActorID+" outbox=- inbox="+follow.APIDColumn,
+		"NEW_FOLLOWER actor="+remoteActorID+" outbox=- inbox=-")
+}
+
+// followerRows returns the columns of the followers that the tests compare.
+func followerRows(t testing.TB, s *database.Session) []Follower {
+	t.Helper()
+	followers, err := getFollowers(context.Background(), s)
+	if err != nil {
+		t.Fatalf("want: getFollowers() returns no error; got: %v", err)
+	}
+	rows := []Follower{}
+	for _, follower := range followers {
+		rows = append(rows, Follower{
+			ActorID:       follower.ActorID,
+			InboxObjectID: follower.InboxObjectID,
+			APActorID:     follower.APActorID,
+		})
+	}
+	return rows
+}
+
+func TestSendReject(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openSending(t)
+	follow, notificationID := saveFollowRequest(t, s, alice)
+
+	if err := SendReject(context.Background(), s, notificationID); err != nil {
+		t.Fatalf("want: SendReject(%d) returns no error; got: %v", notificationID, err)
+	}
+
+	checkSent(t, s, "Reject", sentActivity{
+		Object: RawObject{
+			"@context": ASCtx, "type": "Reject", "actor": mediaBaseURL, "object": follow.APIDColumn,
+		},
+		ActivityObjectAPID:     follow.APIDColumn,
+		RelatesToInboxObjectID: &follow.ID,
+		Visibility:             VisibilityDirect,
+	})
+	checkCommitted(t, followersQuery)
+	checkDeliveries(t, delivery{Recipient: aliceInbox, Type: "Reject"})
+	checkCommitted(t, reviewQuery, "accepted=- rejected=1")
+	checkCommitted(t, notificationRowsQuery,
+		"PENDING_INCOMING_FOLLOWER actor="+remoteActorID+" outbox=- inbox="+follow.APIDColumn,
+		"REJECTED_FOLLOWER actor="+remoteActorID+" outbox=- inbox=-")
 }
