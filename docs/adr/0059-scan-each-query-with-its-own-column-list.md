@@ -9,6 +9,8 @@ Accepted
 Amends
 [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
 
+Amended by [0069](0069-read-a-full-actor-with-one-function.md)
+
 ## Context
 
 ADR
