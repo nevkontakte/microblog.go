@@ -6,6 +6,8 @@ Date: 2026-11-22
 
 Accepted
 
+Amended by [0072](0072-decode-webp-and-read-image-metadata-with-pure-go-libraries.md)
+
 ## Context
 
 The original depends on 38 Python packages at run time (`pyproject.toml`). The kit's

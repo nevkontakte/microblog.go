@@ -127,7 +127,8 @@ a module that this table does not name. To use another module, ask for an amendm
 | mf2py                                | `willnorris.com/go/microformats`             |
 | PyLD                                 | `github.com/piprate/json-gold`               |
 | Pillow (decode, resize)              | `image`, `golang.org/x/image`                |
-| Pillow (WebP encode)                 | `github.com/gen2brain/webp`                  |
+| Pillow (WebP decode, encode)         | `github.com/kolesa-team/go-webp/v2`          |
+| Pillow (EXIF orientation)            | `github.com/bep/imagemeta`                   |
 | blurhash-python                      | `github.com/buckket/go-blurhash`             |
 | `unicodedata.normalize`              | `golang.org/x/text/unicode/norm`             |
 | feedgen                              | `encoding/xml`                               |
@@ -181,6 +182,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   custom writer that copies the output of bs4.
 - **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md)). The JSON-LD
   contexts come from the captured copies, never from the network.
+- **Pillow, the package.** The port of a behavior of Pillow goes in `internal/pillow`:
+  decoding, the EXIF orientation, the conversion to RGB and the size of a thumbnail. The
+  media proxy of `app/main.py` uses the same functions as `app/uploads.py`.
 - **Pillow, lossy encodes.** A lossy re-encode of an upload or of a resized image of the
   media proxy can differ within a pixel threshold
   ([0022](../docs/adr/0022-allow-lossy-image-re-encodes-to-differ.md),
