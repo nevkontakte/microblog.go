@@ -34,6 +34,8 @@ import (
 )
 
 // UploadDir is the directory of the uploaded files. InitUploads sets it.
+//
+// TODO(port): global state from the original (UPLOAD_DIR), for a change after parity.
 var UploadDir string
 
 // InitUploads calculates the values that app/uploads.py calculates at import time. Call
@@ -58,15 +60,15 @@ func SaveUpload(ctx context.Context, dbSession *database.Session, f *multipart.F
 	defer file.Close()
 
 	// Compute the hash
-	h, err := blake2b.New256(nil)
+	hasher, err := blake2b.New256(nil)
 	if err != nil {
 		return nil, fmt.Errorf("make a BLAKE2b hash: %w", err)
 	}
-	if _, err := io.Copy(h, file); err != nil {
+	if _, err := io.Copy(hasher, file); err != nil {
 		return nil, fmt.Errorf("hash the upload %q: %w", f.Filename, err)
 	}
 
-	contentHash := hex.EncodeToString(h.Sum(nil))
+	contentHash := hex.EncodeToString(hasher.Sum(nil))
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("seek in the upload %q: %w", f.Filename, err)
 	}
@@ -183,13 +185,13 @@ func SaveUpload(ctx context.Context, dbSession *database.Session, f *multipart.F
 		}
 		hash, err := blurhash.Encode(4, 3, rgbImage)
 		if err != nil {
-			return nil, fmt.Errorf("blurhash of %s: %w", destFilename, err)
+			return nil, fmt.Errorf("compute the blurhash of %s: %w", destFilename, err)
 		}
 		imageBlurhash = &hash
 
 		size := destinationImage.Bounds().Size()
-		w, ht := int64(size.X), int64(size.Y)
-		width, height = &w, &ht
+		w, h := int64(size.X), int64(size.Y)
+		width, height = &w, &h
 		var thumbnail bytes.Buffer
 		err = webp.Encode(&thumbnail, pillow.Thumbnail(destinationImage, 740), webpOptions)
 		if err == nil {
@@ -264,4 +266,4 @@ func UploadToAttachment(upload *Upload, filename string, altText string) RawObje
 	return attachment
 }
 
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=4
