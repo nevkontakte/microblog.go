@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,6 +59,23 @@ func TestServer(t *testing.T) {
 	want := []string{"/page?a=1", "/redirect", "/page", "/case", "/other"}
 	if diff := cmp.Diff(want, srv.Requests()); diff != "" {
 		t.Errorf("Server.Requests() returned diff (-want,+got):\n%s", diff)
+	}
+}
+
+func TestServerBodies(t *testing.T) {
+	srv := testserver.New(t, nil)
+
+	for _, body := range []string{"first", "", "third"} {
+		resp, err := http.Post(srv.URL("/inbox"), "text/plain", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("want: POST /inbox with %q returns no error; got: %v", body, err)
+		}
+		defer resp.Body.Close()
+	}
+
+	want := []string{"first", "", "third"}
+	if diff := cmp.Diff(want, srv.Bodies()); diff != "" {
+		t.Errorf("Server.Bodies() returned diff (-want,+got):\n%s", diff)
 	}
 }
 

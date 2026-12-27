@@ -5,13 +5,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
 
 	"github.com/nevkontakte/microblog.go/internal/database"
+	"github.com/nevkontakte/microblog.go/internal/testserver"
 )
 
 // The URLs that receive the deliveries. The proxy refuses https, so they are http.
@@ -31,6 +34,64 @@ func openDeliveries(t testing.TB) (*database.Session, *OutboxObject) {
 	follow := outboxRow(localActivity("Follow", "follow", remoteActorID))
 	insertAndCommit(t, s, follow)
 	return s, follow
+}
+
+// processNext fetches the next delivery, which must exist, and processes it.
+func processNext(t testing.TB, s *database.Session) {
+	t.Helper()
+	ctx := context.Background()
+	next, err := FetchNextOutgoingActivity(ctx, s)
+	if err != nil {
+		t.Fatalf("want: FetchNextOutgoingActivity() returns no error; got: %v", err)
+	}
+	if next == nil {
+		t.Fatalf("want: FetchNextOutgoingActivity() returns a delivery; got: nil")
+	}
+	if err := ProcessNextOutgoingActivity(ctx, s, next); err != nil {
+		t.Fatalf("want: ProcessNextOutgoingActivity() returns no error; got: %v", err)
+	}
+}
+
+// committedDelivery reads the delivery id in a new session, so it sees only committed
+// values.
+func committedDelivery(t testing.TB, id int64) *OutgoingActivity {
+	t.Helper()
+	delivery := &OutgoingActivity{}
+	err := newTestSession(t).QueryRow(context.Background(), outgoingActivityDest(delivery),
+		selectOutgoingActivity+"WHERE outgoing_activity.id = ?", id)
+	if err != nil {
+		t.Fatalf("want: QueryRow() of the delivery %d returns no error; got: %v", id, err)
+	}
+	return delivery
+}
+
+// deliveryResult is the part of a processed delivery that the tests compare.
+type deliveryResult struct {
+	IsSent    bool
+	IsErrored bool
+	Tries     int64
+	// StatusCode is 0 and Response is "" where the row has NULL.
+	StatusCode int64
+	Response   string
+	HasError   bool
+}
+
+// checkResult compares the committed delivery id with want.
+func checkResult(t testing.TB, id int64, want deliveryResult) {
+	t.Helper()
+	row := committedDelivery(t, id)
+	got := deliveryResult{
+		IsSent: row.IsSent, IsErrored: row.IsErrored, Tries: row.Tries, HasError: row.Error != nil,
+	}
+	if row.LastStatusCode != nil {
+		got.StatusCode = *row.LastStatusCode
+	}
+	if row.LastResponse != nil {
+		got.Response = *row.LastResponse
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() result returned diff (-want,+got):\n%s", diff)
+	}
 }
 
 // checkBetween checks that got, a time that the call returned or stored, is in the range
@@ -61,6 +122,274 @@ func TestNewOutgoingActivity(t *testing.T) {
 	checkCommitted(t,
 		"SELECT id || ' ' || recipient || ' ' || outbox_object_id FROM outgoing_activity",
 		fmt.Sprintf("%d %s %d", got.ID, deliveryInboxURL, follow.ID))
+}
+
+// test_process_next_outgoing_activity__no_next_activity
+func TestFetchNextOutgoingActivityWithoutDeliveries(t *testing.T) {
+	s, _ := openBoxes(t)
+
+	got, err := FetchNextOutgoingActivity(context.Background(), s)
+	if err != nil {
+		t.Fatalf("want: FetchNextOutgoingActivity() returns no error; got: %v", err)
+	}
+	if got != nil {
+		t.Errorf("want: FetchNextOutgoingActivity() returns nil; got: %+v", got)
+	}
+}
+
+// test_process_next_outgoing_activity__server_200
+func TestProcessNextOutgoingActivityServer200(t *testing.T) {
+	s, follow := openDeliveries(t)
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		deliveryInboxRoute: {Status: http.StatusNoContent},
+	})
+	delivery := &OutgoingActivity{Recipient: deliveryInboxURL, OutboxObjectID: &follow.ID}
+	insertAndCommit(t, s, delivery)
+
+	processNext(t, s)
+
+	if diff := cmp.Diff([]string{deliveryInboxURL}, proxy.Requests()); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() requests returned diff (-want,+got):\n%s", diff)
+	}
+	checkResult(t, delivery.ID, deliveryResult{IsSent: true, Tries: 1, StatusCode: 204})
+}
+
+// test_process_next_outgoing_activity__webmention
+func TestProcessNextOutgoingActivityWebmention(t *testing.T) {
+	s, follow := openDeliveries(t)
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		deliveryWebmentionRoute: {Status: http.StatusNoContent},
+	})
+	delivery := &OutgoingActivity{
+		Recipient: deliveryWebmentionURL, OutboxObjectID: &follow.ID,
+		WebmentionTarget: new("http://remote.test/post"),
+	}
+	insertAndCommit(t, s, delivery)
+
+	processNext(t, s)
+
+	if diff := cmp.Diff([]string{deliveryWebmentionURL}, proxy.Requests()); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() requests returned diff (-want,+got):\n%s", diff)
+	}
+	checkResult(t, delivery.ID, deliveryResult{IsSent: true, Tries: 1, StatusCode: 204})
+}
+
+// test_process_next_outgoing_activity__error_500
+func TestProcessNextOutgoingActivityError500(t *testing.T) {
+	s, follow := openDeliveries(t)
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		deliveryInboxRoute: {Status: http.StatusInternalServerError, Body: "oops"},
+	})
+	delivery := &OutgoingActivity{Recipient: deliveryInboxURL, OutboxObjectID: &follow.ID}
+	insertAndCommit(t, s, delivery)
+
+	processNext(t, s)
+
+	if diff := cmp.Diff([]string{deliveryInboxURL}, proxy.Requests()); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() requests returned diff (-want,+got):\n%s", diff)
+	}
+	checkResult(t, delivery.ID, deliveryResult{
+		Tries: 1, StatusCode: 500, Response: "oops", HasError: true,
+	})
+}
+
+// test_process_next_outgoing_activity__errored
+func TestProcessNextOutgoingActivityErrored(t *testing.T) {
+	s, follow := openDeliveries(t)
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		deliveryInboxRoute: {Status: http.StatusInternalServerError, Body: "oops"},
+	})
+	delivery := &OutgoingActivity{
+		Recipient: deliveryInboxURL, OutboxObjectID: &follow.ID, Tries: maxRetries - 1,
+	}
+	insertAndCommit(t, s, delivery)
+
+	processNext(t, s)
+
+	if diff := cmp.Diff([]string{deliveryInboxURL}, proxy.Requests()); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() requests returned diff (-want,+got):\n%s", diff)
+	}
+	checkResult(t, delivery.ID, deliveryResult{
+		IsErrored: true, Tries: maxRetries, StatusCode: 500, Response: "oops", HasError: true,
+	})
+	// And it is skipped from processing.
+	got, err := FetchNextOutgoingActivity(context.Background(), s)
+	if err != nil {
+		t.Fatalf("want: FetchNextOutgoingActivity() returns no error; got: %v", err)
+	}
+	if got != nil {
+		t.Errorf("want: FetchNextOutgoingActivity() skips the errored delivery; got: %+v", got)
+	}
+}
+
+// test_process_next_outgoing_activity__connect_error
+func TestProcessNextOutgoingActivityConnectError(t *testing.T) {
+	s, follow := openDeliveries(t)
+	proxy := testserver.NewProxy(t, map[string]testserver.Response{
+		deliveryInboxRoute: {Status: testserver.StatusAbort},
+	})
+	delivery := &OutgoingActivity{Recipient: deliveryInboxURL, OutboxObjectID: &follow.ID}
+	insertAndCommit(t, s, delivery)
+
+	processNext(t, s)
+
+	if diff := cmp.Diff([]string{deliveryInboxURL}, proxy.Requests()); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() requests returned diff (-want,+got):\n%s", diff)
+	}
+	checkResult(t, delivery.ID, deliveryResult{Tries: 1, HasError: true})
+}
+
+func TestProcessNextOutgoingActivityStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		retryAfter string
+		// wantErrored is true when there is no other try. Else wantWait is the time from
+		// the try to the next one.
+		wantErrored bool
+		wantWait    time.Duration
+	}{
+		{name: "429 with Retry-After", status: 429, retryAfter: "120", wantWait: 2 * time.Minute},
+		{name: "429 without Retry-After", status: 429, wantWait: 2 * time.Second},
+		{name: "401", status: 401, wantWait: 2 * time.Second},
+		{name: "other 4xx", status: 403, wantErrored: true},
+		{name: "5xx", status: 502, wantWait: 2 * time.Second},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, follow := openDeliveries(t)
+			response := testserver.Response{Status: tt.status, Body: "no"}
+			if tt.retryAfter != "" {
+				response.Header = http.Header{"Retry-After": {tt.retryAfter}}
+			}
+			testserver.NewProxy(t, map[string]testserver.Response{deliveryInboxRoute: response})
+			delivery := &OutgoingActivity{Recipient: deliveryInboxURL, OutboxObjectID: &follow.ID}
+			insertAndCommit(t, s, delivery)
+
+			before := time.Now()
+			processNext(t, s)
+			after := time.Now()
+
+			checkResult(t, delivery.ID, deliveryResult{
+				IsErrored: tt.wantErrored, Tries: 1, StatusCode: int64(tt.status), Response: "no",
+				HasError: true,
+			})
+			got := committedDelivery(t, delivery.ID).NextTry
+			if tt.wantErrored {
+				if got != nil {
+					t.Errorf("want: ProcessNextOutgoingActivity() sets no next try for %d; got: %v",
+						tt.status, got)
+				}
+				return
+			}
+			checkBetween(t, "ProcessNextOutgoingActivity()", got,
+				before.Add(tt.wantWait), after.Add(tt.wantWait))
+		})
+	}
+}
+
+// setSigning gives the test the LD signature key of the local actor, an empty cache of
+// signed payloads and the captured JSON-LD contexts. Call it after openDeliveries, which
+// makes the key file.
+func setSigning(t testing.TB) {
+	t.Helper()
+	setCapturedContexts(t)
+	oldKey, oldCache := outgoingKey, ldSigCache
+	t.Cleanup(func() { outgoingKey, ldSigCache = oldKey, oldCache })
+	ldSigCache = NewTTLCache[string, RawObject](5, 5*time.Minute, time.Now)
+	if err := InitOutgoingActivities(); err != nil {
+		t.Fatalf("want: InitOutgoingActivities() returns no error; got: %v", err)
+	}
+}
+
+// deliverBody queues a delivery of object to the path /inbox of srv, processes it and
+// returns the body that srv got.
+func deliverBody(
+	t testing.TB, s *database.Session, srv *testserver.Server, object *OutboxObject,
+) string {
+	t.Helper()
+	insertAndCommit(t, s, &OutgoingActivity{Recipient: srv.URL("/inbox"), OutboxObjectID: &object.ID})
+	processNext(t, s)
+
+	bodies := srv.Bodies()
+	if len(bodies) == 0 {
+		t.Fatalf("want: ProcessNextOutgoingActivity() sends a request; got: none")
+	}
+	return bodies[len(bodies)-1]
+}
+
+// newInbox starts a server that accepts each delivery to its path /inbox.
+func newInbox(t testing.TB) *testserver.Server {
+	t.Helper()
+	return testserver.New(t, map[string]testserver.Response{"/inbox": {Status: http.StatusNoContent}})
+}
+
+// decodeBody returns the JSON object of the body of a delivery.
+func decodeBody(t testing.TB, body string) RawObject {
+	t.Helper()
+	var payload RawObject
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		t.Fatalf("want: json.Unmarshal(%s) returns no error; got: %v", body, err)
+	}
+	return payload
+}
+
+func TestProcessNextOutgoingActivitySignsAPublicCreate(t *testing.T) {
+	s, _ := openDeliveries(t)
+	setSigning(t)
+	setKeyCache(t)
+	keyCache.Put(outgoingKey.KeyID(), outgoingKey)
+	note := saveLocalNote(t, s)
+
+	payload := decodeBody(t, deliverBody(t, s, newInbox(t), note))
+
+	signature, ok := asObject(payload["signature"])
+	if !ok || signature["type"] != "RsaSignature2017" {
+		t.Fatalf("want: ProcessNextOutgoingActivity() sends an RsaSignature2017 signature; got: %v",
+			payload["signature"])
+	}
+	verified, err := VerifySignature(context.Background(), s, payload)
+	if err != nil {
+		t.Fatalf("want: VerifySignature() of the delivery returns no error; got: %v", err)
+	}
+	if !verified {
+		t.Errorf("want: VerifySignature() of the delivery returns true; got: false")
+	}
+}
+
+func TestProcessNextOutgoingActivityReusesTheSignedPayload(t *testing.T) {
+	s, _ := openDeliveries(t)
+	setSigning(t)
+	note := saveLocalNote(t, s)
+	inbox := newInbox(t)
+
+	first := deliverBody(t, s, inbox, note)
+	// A new signature of the same object in the same second has the same bytes, so change
+	// the object to see that the payload comes from the cache.
+	note.ObjectData["content"] = "<p>Changed</p>"
+	if err := s.Update(context.Background(), note, "ap_object"); err != nil {
+		t.Fatalf("want: Session.Update() of the note returns no error; got: %v", err)
+	}
+	second := deliverBody(t, s, inbox, note)
+
+	if diff := cmp.Diff(first, second); diff != "" {
+		t.Errorf("ProcessNextOutgoingActivity() second body returned diff (-want,+got):\n%s", diff)
+	}
+}
+
+func TestProcessNextOutgoingActivityDoesNotSignANonPublicCreate(t *testing.T) {
+	s, _ := openDeliveries(t)
+	setSigning(t)
+	note := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID, nil))
+	note.VisibilityColumn = VisibilityUnlisted
+	insertAndCommit(t, s, note)
+
+	payload := decodeBody(t, deliverBody(t, s, newInbox(t), note))
+
+	if payload["type"] != "Create" || payload["signature"] != nil {
+		t.Errorf("want: ProcessNextOutgoingActivity() sends a Create without a signature; got: %v",
+			payload)
+	}
 }
 
 // The expected values of the dates and of the values that are not a time come from
