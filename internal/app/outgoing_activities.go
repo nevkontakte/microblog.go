@@ -199,13 +199,11 @@ func FetchNextOutgoingActivity(
 	if err != nil {
 		return nil, fmt.Errorf("count the deliveries that are due: %w", err)
 	}
-	if qCount > 0 {
-		slog.InfoContext(ctx, fmt.Sprintf("%d outgoing activities ready to process", qCount))
-	}
 	if qCount == 0 {
 		// logger.debug("No activities to process")
 		return nil, nil
 	}
+	slog.InfoContext(ctx, fmt.Sprintf("%d outgoing activities ready to process", qCount))
 
 	nextActivity := &OutgoingActivity{}
 	err = dbSession.QueryRow(ctx, outgoingActivityDest(nextActivity),
