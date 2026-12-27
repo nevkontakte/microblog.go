@@ -347,7 +347,8 @@ func SendDelete(ctx context.Context, dbSession *database.Session, apObjectID str
 		return fmt.Errorf("save the Delete of %s: %w", apObjectID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Delete of %s: the new outbox object has no ID",
+			apObjectID)
 	}
 
 	outboxObjectToDelete.IsDeleted = true
@@ -943,7 +944,8 @@ func SendMove(ctx context.Context, dbSession *database.Session, target string) e
 		return fmt.Errorf("save the Move to %s: %w", target, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Move to %s: the new outbox object has no ID",
+			target)
 	}
 
 	recipients, err := getFollowersRecipients(ctx, dbSession, nil)
@@ -989,7 +991,8 @@ func SendSelfDestruct(ctx context.Context, dbSession *database.Session) error {
 		return fmt.Errorf("save the Delete of the local actor: %w", err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return errors.New(
+			"Should never happen: save the Delete of the local actor: the new outbox object has no ID")
 	}
 
 	recipients, err := ComputeAllKnownRecipients(ctx, dbSession)
@@ -1032,8 +1035,9 @@ type SendCreateOptions struct {
 	PollType *string
 	// PollAnswers are the names of the answers of a Question. nil and empty are the same.
 	PollAnswers []string
-	// PollDurationInMinutes is the number of minutes that a Question takes votes, or nil.
-	PollDurationInMinutes *int
+	// PollDuration is how long a Question takes votes, from the time of the post. Zero
+	// means none, and then SendCreate returns an error for a Question.
+	PollDuration time.Duration
 	// Name is the title of an Article, or nil.
 	Name *string
 }
@@ -1047,11 +1051,11 @@ type SendCreateOptions struct {
 // ID of the object that it replies to, or nil; "" goes into the object as "" but counts
 // as no reply. visibility sets the recipients. opts gives the other properties.
 //
-// It returns an error when inReplyTo names an unknown object, when a Question has fewer
-// than 2 answers or no duration, when an Article has no name, when the text or the
-// recipients cannot be processed, and the errors of the database. A failure to find the
-// conversation of the replied object is only logged, unless ctx is done. It panics when a
-// Question has no poll type or visibility is not a known value.
+// It returns an error when visibility is not a known value, when inReplyTo names an
+// unknown object, when a Question has fewer than 2 answers, no poll type or no duration,
+// when an Article has no name, when the text or the recipients cannot be processed, and
+// the errors of the database. A failure to find the conversation of the replied object is
+// only logged, unless ctx is done.
 func SendCreate(
 	ctx context.Context, dbSession *database.Session, apType string, source string,
 	uploads []UploadWithName, inReplyTo *string, visibility VisibilityEnum,
@@ -1066,7 +1070,6 @@ func SendCreate(
 	if err != nil {
 		return "", nil, fmt.Errorf("render the source of the new %s: %w", apType, err)
 	}
-	attachments := []any{}
 
 	var inReplyToObject AnyboxObject
 	if inReplyTo != nil && *inReplyTo != "" {
@@ -1100,6 +1103,7 @@ func SendCreate(
 		}
 	}
 
+	attachments := []any{}
 	for _, upload := range uploads {
 		altText := ""
 		if upload.Alt != nil {
@@ -1108,8 +1112,7 @@ func SendCreate(
 		attachments = append(attachments, UploadToAttachment(upload.Upload, upload.Filename, altText))
 	}
 
-	to := []any{}
-	cc := []any{}
+	var to, cc []any
 	mentionedActorAPIDs := []any{}
 	for _, actor := range mentionedActors {
 		mentionedActorAPIDs = append(mentionedActorAPIDs, actor.APID())
@@ -1128,13 +1131,13 @@ func SendCreate(
 		to = mentionedActorAPIDs
 		cc = []any{}
 	default:
-		panic(fmt.Sprintf("Unhandled visibility %s", visibility))
+		return "", nil, fmt.Errorf("Unhandled visibility %s", visibility)
 	}
 
 	var slug *string
 	objectURL := OutboxObjectID(noteID)
 
-	extraObjAttrs := RawObject{}
+	var extraObjAttrs RawObject
 	switch apType {
 	case "Question":
 		if len(opts.PollAnswers) < 2 {
@@ -1144,10 +1147,10 @@ func SendCreate(
 		}
 
 		if opts.PollType == nil || *opts.PollType == "" {
-			panic("Mising poll_type")
+			return "", nil, errors.New("Mising poll_type")
 		}
 
-		if opts.PollDurationInMinutes == nil || *opts.PollDurationInMinutes == 0 {
+		if opts.PollDuration == 0 {
 			// BUG(port): the admin form with a poll duration of 0 gives a 500.
 			return "", nil, errors.New("Missing poll_duration_in_minutes")
 		}
@@ -1160,10 +1163,9 @@ func SendCreate(
 				"replies": RawObject{"type": "Collection", "totalItems": 0},
 			})
 		}
-		duration := time.Duration(*opts.PollDurationInMinutes) * time.Minute
 		extraObjAttrs = RawObject{
 			"votersCount":  0,
-			"endTime":      pyISOFormatZ(datetime.Now().Add(duration)),
+			"endTime":      pyISOFormatZ(datetime.Now().Add(opts.PollDuration)),
 			*opts.PollType: answers,
 		}
 	case "Article":
@@ -1219,23 +1221,25 @@ func SendCreate(
 		return "", nil, fmt.Errorf("save the new %s: %w", apType, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return "", nil, fmt.Errorf(
+			"Should never happen: save the new %s: the new outbox object has no ID", apType)
 	}
 
 	for _, tag := range tags {
-		if tag["type"] == "Hashtag" {
-			tagName, ok := tag["name"].(string)
-			if !ok {
-				return "", nil, fmt.Errorf("read the name of a hashtag: %v is not a string", tag["name"])
-			}
-			taggedObject := &TaggedOutboxObject{
-				// The first character is the ASCII "#".
-				Tag:            text.PyLower(tagName[1:]),
-				OutboxObjectID: outboxObject.ID,
-			}
-			if err := dbSession.Insert(ctx, taggedObject); err != nil {
-				return "", nil, fmt.Errorf("insert the hashtag %s: %w", tagName, err)
-			}
+		if tag["type"] != "Hashtag" {
+			continue
+		}
+		tagName, ok := tag["name"].(string)
+		if !ok {
+			return "", nil, fmt.Errorf("read the name of a hashtag: %v is not a string", tag["name"])
+		}
+		taggedObject := &TaggedOutboxObject{
+			// The first character is the ASCII "#".
+			Tag:            text.PyLower(tagName[1:]),
+			OutboxObjectID: outboxObject.ID,
+		}
+		if err := dbSession.Insert(ctx, taggedObject); err != nil {
+			return "", nil, fmt.Errorf("insert the hashtag %s: %w", tagName, err)
 		}
 	}
 
@@ -1277,13 +1281,14 @@ func SendCreate(
 				return "", nil, fmt.Errorf("find the Webmention endpoint of a link of the new %s: %w", apType, err)
 			}
 			slog.InfoContext(ctx, fmt.Sprintf("target=%q webmention_endpoint=%q", target, webmentionEndpoint))
-			if webmentionEndpoint != "" {
-				if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
-					OutboxObjectID:   &outboxObject.ID,
-					WebmentionTarget: &target,
-				}); err != nil {
-					return "", nil, fmt.Errorf("queue the Webmention of %s: %w", target, err)
-				}
+			if webmentionEndpoint == "" {
+				continue
+			}
+			if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
+				OutboxObjectID:   &outboxObject.ID,
+				WebmentionTarget: &target,
+			}); err != nil {
+				return "", nil, fmt.Errorf("queue the Webmention of %s: %w", target, err)
 			}
 		}
 	}
@@ -1401,7 +1406,8 @@ func SendVote(
 			return "", fmt.Errorf("save a vote on %s: %w", inReplyTo, err)
 		}
 		if outboxObject.ID == 0 {
-			panic("Should never happen")
+			return "", fmt.Errorf(
+				"Should never happen: save a vote on %s: the new outbox object has no ID", inReplyTo)
 		}
 
 		recipients, err := computeRecipients(ctx, dbSession, note)
@@ -1572,13 +1578,14 @@ func SendUpdate(
 				return "", fmt.Errorf("find the Webmention endpoint of a link of %s: %w", apID, err)
 			}
 			slog.InfoContext(ctx, fmt.Sprintf("target=%q webmention_endpoint=%q", target, webmentionEndpoint))
-			if webmentionEndpoint != "" {
-				if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
-					OutboxObjectID:   &outboxObject.ID,
-					WebmentionTarget: &target,
-				}); err != nil {
-					return "", fmt.Errorf("queue the Webmention of the update for %s: %w", target, err)
-				}
+			if webmentionEndpoint == "" {
+				continue
+			}
+			if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
+				OutboxObjectID:   &outboxObject.ID,
+				WebmentionTarget: &target,
+			}); err != nil {
+				return "", fmt.Errorf("queue the Webmention of the update for %s: %w", target, err)
 			}
 		}
 	}
@@ -2726,4 +2733,4 @@ func GetRepliesTree(
 	return rootNode, nil
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
