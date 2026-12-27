@@ -22,28 +22,6 @@ type NewOutgoingActivityOptions struct {
 	WebmentionTarget *string
 }
 
-// selectOutgoingActivity reads all the columns of a delivery. A query adds its WHERE
-// clause, and scans a row into outgoingActivityDest.
-const selectOutgoingActivity = `SELECT outgoing_activity.id, outgoing_activity.created_at,
-	outgoing_activity.recipient, outgoing_activity.outbox_object_id,
-	outgoing_activity.inbox_object_id, outgoing_activity.webmention_target,
-	outgoing_activity.tries, outgoing_activity.next_try, outgoing_activity.last_try,
-	outgoing_activity.last_status_code, outgoing_activity.last_response,
-	outgoing_activity.is_sent, outgoing_activity.is_errored, outgoing_activity.error
-	FROM outgoing_activity
-`
-
-// outgoingActivityDest gives the scan destinations of a selectOutgoingActivity row, which
-// set the fields of a.
-func outgoingActivityDest(a *OutgoingActivity) []any {
-	return []any{
-		&a.ID, database.Time(&a.CreatedAt), &a.Recipient, &a.OutboxObjectID, &a.InboxObjectID,
-		&a.WebmentionTarget, &a.Tries, database.NullTime(&a.NextTry),
-		database.NullTime(&a.LastTry), &a.LastStatusCode, &a.LastResponse, &a.IsSent,
-		&a.IsErrored, &a.Error,
-	}
-}
-
 // NewOutgoingActivity adds a delivery of an activity to recipient, and returns the new row
 // with the values of the database. recipient is the URL of an inbox, or the target of a
 // Webmention. It flushes the session, and does not commit.
