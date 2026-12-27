@@ -233,32 +233,32 @@ func ExternalURLs(ctx context.Context, dbSession *database.Session, ro BaseObjec
 			if !ok {
 				return nil, fmt.Errorf("read the href of a mention of %s: %v is not a string", apID, tag["href"])
 			}
-			if href != LocalActor.APID() {
-				mentionedActor, err := FetchActor(ctx, dbSession, href, true)
-				var fetchErr *FetchError
-				var notAnObjectErr *NotAnObjectError
-				if errors.As(err, &fetchErr) || errors.As(err, &notAnObjectErr) {
-					tagsHrefs[href] = struct{}{}
-					continue
-				}
-				if err != nil {
-					return nil, fmt.Errorf("fetch the mentioned actor %s: %w", href, err)
-				}
-
-				mentionedURL, err := mentionedActor.URL()
-				if err != nil {
-					return nil, fmt.Errorf("read the URL of the mentioned actor %s: %w", href, err)
-				}
-				tagsHrefs[mentionedURL] = struct{}{}
-				tagsHrefs[mentionedActor.APID()] = struct{}{}
-			} else {
+			if href == LocalActor.APID() {
 				tagsHrefs[LocalActor.APID()] = struct{}{}
 				localURL, err := LocalActor.URL()
 				if err != nil {
 					return nil, fmt.Errorf("read the URL of the local actor: %w", err)
 				}
 				tagsHrefs[localURL] = struct{}{}
+				continue
 			}
+			mentionedActor, err := FetchActor(ctx, dbSession, href, true)
+			var fetchErr *FetchError
+			var notAnObjectErr *NotAnObjectError
+			if errors.As(err, &fetchErr) || errors.As(err, &notAnObjectErr) {
+				tagsHrefs[href] = struct{}{}
+				continue
+			}
+			if err != nil {
+				return nil, fmt.Errorf("fetch the mentioned actor %s: %w", href, err)
+			}
+
+			mentionedURL, err := mentionedActor.URL()
+			if err != nil {
+				return nil, fmt.Errorf("read the URL of the mentioned actor %s: %w", href, err)
+			}
+			tagsHrefs[mentionedURL] = struct{}{}
+			tagsHrefs[mentionedActor.APID()] = struct{}{}
 		}
 	}
 
@@ -292,24 +292,25 @@ func ExternalURLs(ctx context.Context, dbSession *database.Session, ro BaseObjec
 				slog.ErrorContext(ctx, "Failed to check "+h, "err", err)
 				continue
 			}
+			if ph.Scheme != "http" && ph.Scheme != "https" || text.PyLower(ph.Hostname()) == noteHost {
+				continue
+			}
+			err = urlcheck.CheckURL(ctx, h)
+			var invalidURLErr *urlcheck.InvalidURLError
+			if errors.As(err, &invalidURLErr) {
+				continue
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, fmt.Errorf("check the link %s of %s: %w", h, apID, err)
+				}
+				slog.ErrorContext(ctx, "Failed to check "+h, "err", err)
+				continue
+			}
 			mimetype := mime.TypeByExtension(path.Ext(ph.Path))
-			if (ph.Scheme == "http" || ph.Scheme == "https") && text.PyLower(ph.Hostname()) != noteHost {
-				err := urlcheck.CheckURL(ctx, h)
-				var invalidURLErr *urlcheck.InvalidURLError
-				if errors.As(err, &invalidURLErr) {
-					continue
-				}
-				if err != nil {
-					if ctx.Err() != nil {
-						return nil, fmt.Errorf("check the link %s of %s: %w", h, apID, err)
-					}
-					slog.ErrorContext(ctx, "Failed to check "+h, "err", err)
-					continue
-				}
-				kind, _, _ := strings.Cut(mimetype, "/")
-				if mimetype == "" || !slices.Contains([]string{"image", "video", "audio"}, kind) {
-					urls[h] = struct{}{}
-				}
+			kind, _, _ := strings.Cut(mimetype, "/")
+			if mimetype == "" || !slices.Contains([]string{"image", "video", "audio"}, kind) {
+				urls[h] = struct{}{}
 			}
 		}
 	}
@@ -329,14 +330,14 @@ func ogMetaFromURL(ctx context.Context, rawURL string) (*OpenGraphMeta, error) {
 	defer client.CloseIdleConnections()
 	resp, err := client.Get(ctx, rawURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("get the page for its OG meta: %w", err)
+		return nil, fmt.Errorf("get the page %s for its OG meta: %w", rawURL, err)
 	}
 
 	if err := resp.RaiseForStatus(); err != nil {
 		return nil, fmt.Errorf("check the status of the page %s: %w", rawURL, err)
 	}
 
-	if ct := resp.Header.Get("Content-Type"); ct == "" || !strings.HasPrefix(ct, "text/html") {
+	if !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
 		return nil, nil
 	}
 
@@ -377,28 +378,30 @@ func OGMetaFromNote(ctx context.Context, dbSession *database.Session, ro *Remote
 		if err != nil && ctx.Err() != nil {
 			return nil, fmt.Errorf("get the OG meta of %s: %w", pageURL, err)
 		}
-		if errors.Is(ogCtx.Err(), context.DeadlineExceeded) {
+		switch {
+		case errors.Is(ogCtx.Err(), context.DeadlineExceeded):
 			slog.InfoContext(ctx, "Timing out fetching "+pageURL)
-		} else if err != nil {
+		case err != nil:
 			slog.ErrorContext(ctx, "Failed scrap OG meta for "+pageURL, "err", err)
 		}
 
-		if maybeOGMeta != nil {
-			entry := map[string]any{
-				"url":         maybeOGMeta.URL,
-				"title":       maybeOGMeta.Title,
-				"image":       nil,
-				"description": nil,
-				"site_name":   maybeOGMeta.SiteName,
-			}
-			if maybeOGMeta.Image != nil {
-				entry["image"] = *maybeOGMeta.Image
-			}
-			if maybeOGMeta.Description != nil {
-				entry["description"] = *maybeOGMeta.Description
-			}
-			ogMeta = append(ogMeta, entry)
+		if maybeOGMeta == nil {
+			continue
 		}
+		entry := map[string]any{
+			"url":         maybeOGMeta.URL,
+			"title":       maybeOGMeta.Title,
+			"image":       nil,
+			"description": nil,
+			"site_name":   maybeOGMeta.SiteName,
+		}
+		if maybeOGMeta.Image != nil {
+			entry["image"] = *maybeOGMeta.Image
+		}
+		if maybeOGMeta.Description != nil {
+			entry["description"] = *maybeOGMeta.Description
+		}
+		ogMeta = append(ogMeta, entry)
 	}
 
 	return ogMeta, nil
