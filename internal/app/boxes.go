@@ -23,6 +23,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/datetime"
 	"github.com/nevkontakte/microblog.go/internal/text"
+	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
 
 // The AnyboxObject of the original is in models.go (rulebook §4).
@@ -309,6 +310,103 @@ func SendBlock(ctx context.Context, dbSession *database.Session, apActorID strin
 
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the block of %s: %w", apActorID, err)
+	}
+	return nil
+}
+
+// SendDelete deletes the outbox object with the ID apObjectID, queues a Delete for its
+// recipients, updates the reply count of the object that it replies to, and commits.
+//
+// It returns an error when the outbox has no such object, when the recipients cannot be
+// computed, and the errors of the database.
+func SendDelete(ctx context.Context, dbSession *database.Session, apObjectID string) error {
+	outboxObjectToDelete, err := GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("look up the object %s to delete: %w", apObjectID, err)
+	}
+	if outboxObjectToDelete == nil {
+		// BUG(port): the admin delete of an unknown object gives a 500.
+		return fmt.Errorf("%s not found in the outbox, cannot delete it", apObjectID)
+	}
+
+	deleteID := AllocateOutboxID()
+	// FIXME addressing
+	deleteActivity := RawObject{
+		"@context": ASExtendedCtx,
+		"id":       OutboxObjectID(deleteID),
+		"type":     "Delete",
+		"actor":    config.ID,
+		"object": RawObject{
+			"type": "Tombstone",
+			"id":   apObjectID,
+		},
+	}
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, deleteID, deleteActivity,
+		SaveOutboxObjectOptions{RelatesToOutboxObjectID: &outboxObjectToDelete.ID})
+	if err != nil {
+		return fmt.Errorf("save the Delete of %s: %w", apObjectID, err)
+	}
+	if outboxObject.ID == 0 {
+		panic("Should never happen")
+	}
+
+	outboxObjectToDelete.IsDeleted = true
+	if err := dbSession.Update(ctx, outboxObjectToDelete, "is_deleted"); err != nil {
+		return fmt.Errorf("mark %s as deleted: %w", apObjectID, err)
+	}
+
+	// Compute the original recipients
+	recipients, err := computeRecipients(ctx, dbSession, outboxObjectToDelete.APObject())
+	if err != nil {
+		return fmt.Errorf("compute the recipients of the Delete of %s: %w", apObjectID, err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Delete for %s: %w", rcp, err)
+		}
+	}
+
+	// Revert side effects
+	inReplyTo, err := outboxObjectToDelete.InReplyTo()
+	if err != nil {
+		return fmt.Errorf("read the inReplyTo of the deleted object %s: %w", apObjectID, err)
+	}
+	if inReplyTo != nil && *inReplyTo != "" {
+		repliedObject, err := GetAnyboxObjectByAPID(ctx, dbSession, *inReplyTo)
+		if err != nil {
+			return fmt.Errorf("look up the object %s that the deleted object replies to: %w", *inReplyTo, err)
+		}
+		switch replied := repliedObject.(type) {
+		case *OutboxObject:
+			// Different helper here because we also count webmentions
+			newRepliesCount, err := GetOutboxRepliesCount(ctx, dbSession, replied)
+			if err != nil {
+				return fmt.Errorf("count the replies of the local object %s: %w", *inReplyTo, err)
+			}
+			replied.RepliesCount = newRepliesCount
+			if err := dbSession.Update(ctx, replied, "replies_count"); err != nil {
+				return fmt.Errorf("update the replies count of the local object %s after the delete: %w",
+					*inReplyTo, err)
+			}
+		case *InboxObject:
+			newRepliesCount, err := getRepliesCount(ctx, dbSession, replied.APIDColumn)
+			if err != nil {
+				return fmt.Errorf("count the replies of the remote object %s: %w", *inReplyTo, err)
+			}
+			replied.RepliesCount = newRepliesCount
+			if err := dbSession.Update(ctx, replied, "replies_count"); err != nil {
+				return fmt.Errorf("update the replies count of the remote object %s after the delete: %w",
+					*inReplyTo, err)
+			}
+		default:
+			slog.InfoContext(ctx, *inReplyTo+" not found")
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the delete of %s: %w", apObjectID, err)
 	}
 	return nil
 }
@@ -822,6 +920,673 @@ func FetchConversationRoot(
 	}
 
 	return FetchConversationRoot(ctx, dbSession, inReplyToObject, false, depth+1)
+}
+
+// SendMove tells the followers that the account moved to the actor with the ID target,
+// records the new address for the profile, and commits.
+//
+// It returns an error when the address cannot be written, and the errors of
+// SaveOutboxObject, of the recipients and of the database.
+func SendMove(ctx context.Context, dbSession *database.Session, target string) error {
+	moveID := AllocateOutboxID()
+	obj := RawObject{
+		"@context": ASCtx,
+		"type":     "Move",
+		"id":       OutboxObjectID(moveID),
+		"actor":    LocalActor.APID(),
+		"object":   LocalActor.APID(),
+		"target":   target,
+	}
+
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, moveID, obj, SaveOutboxObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("save the Move to %s: %w", target, err)
+	}
+	if outboxObject.ID == 0 {
+		panic("Should never happen")
+	}
+
+	recipients, err := getFollowersRecipients(ctx, dbSession, nil)
+	if err != nil {
+		return fmt.Errorf("compute the recipients of the Move to %s: %w", target, err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Move for %s: %w", rcp, err)
+		}
+	}
+
+	// Store the moved to in order to update the profile
+	if err := config.SetMovedTo(target); err != nil {
+		return fmt.Errorf("store the new address %s: %w", target, err)
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the move to %s: %w", target, err)
+	}
+	return nil
+}
+
+// SendSelfDestruct queues a Delete of the local actor for all the known actors, and
+// commits.
+//
+// It returns the errors of SaveOutboxObject, of the recipients and of the database.
+func SendSelfDestruct(ctx context.Context, dbSession *database.Session) error {
+	deleteID := AllocateOutboxID()
+	deleteActivity := RawObject{
+		"@context": ASExtendedCtx,
+		"id":       OutboxObjectID(deleteID),
+		"type":     "Delete",
+		"actor":    config.ID,
+		"object":   config.ID,
+		"to":       []any{ASPublic},
+	}
+	outboxObject, err := SaveOutboxObject(
+		ctx, dbSession, deleteID, deleteActivity, SaveOutboxObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("save the Delete of the local actor: %w", err)
+	}
+	if outboxObject.ID == 0 {
+		panic("Should never happen")
+	}
+
+	recipients, err := ComputeAllKnownRecipients(ctx, dbSession)
+	if err != nil {
+		return fmt.Errorf("compute the recipients of the Delete of the local actor: %w", err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return fmt.Errorf("queue the Delete of the local actor for %s: %w", rcp, err)
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the Delete of the local actor: %w", err)
+	}
+	return nil
+}
+
+// UploadWithName is an upload that a new object attaches. It is one tuple of the uploads
+// argument of send_create in the original.
+type UploadWithName struct {
+	// Upload is the saved file. It must not be nil.
+	Upload *Upload
+	// Filename is the file name in the URL of the attachment.
+	Filename string
+	// Alt is the alternative text of the attachment, or nil.
+	Alt *string
+}
+
+// SendCreateOptions gives the optional arguments of SendCreate.
+type SendCreateOptions struct {
+	// ContentWarning is the "summary" of the object, or nil. nil federates as null, and
+	// "" as "".
+	ContentWarning *string
+	// IsSensitive is the "sensitive" of the object.
+	IsSensitive bool
+	// PollType is the key of the answers of a Question, "oneOf" or "anyOf", or nil.
+	PollType *string
+	// PollAnswers are the names of the answers of a Question. nil and empty are the same.
+	PollAnswers []string
+	// PollDurationInMinutes is the number of minutes that a Question takes votes, or nil.
+	PollDurationInMinutes *int
+	// Name is the title of an Article, or nil.
+	Name *string
+}
+
+// SendCreate publishes a new object, queues it and its Webmentions for delivery, commits,
+// updates the reply count of the replied object, and commits again. It returns the public
+// ID of the object and its row.
+//
+// apType is the ActivityPub type, for example "Note", "Article" or "Question". source is
+// the Markdown text of the user. uploads are the attachments, in order. inReplyTo is the
+// ID of the object that it replies to, or nil; "" goes into the object as "" but counts
+// as no reply. visibility sets the recipients. opts gives the other properties.
+//
+// It returns an error when inReplyTo names an unknown object, when a Question has fewer
+// than 2 answers or no duration, when an Article has no name, when the text or the
+// recipients cannot be processed, and the errors of the database. A failure to find the
+// conversation of the replied object is only logged, unless ctx is done. It panics when a
+// Question has no poll type or visibility is not a known value.
+func SendCreate(
+	ctx context.Context, dbSession *database.Session, apType string, source string,
+	uploads []UploadWithName, inReplyTo *string, visibility VisibilityEnum,
+	opts SendCreateOptions,
+) (string, *OutboxObject, error) {
+	noteID := AllocateOutboxID()
+	published := datetime.Now().Truncate(time.Second).Format("2006-01-02T15:04:05Z")
+	// The second random UUID of the original has the form of an outbox ID.
+	apContext := config.ID + "/contexts/" + AllocateOutboxID()
+	conversation := apContext
+	content, tags, mentionedActors, err := Markdownify(ctx, dbSession, source, true, true)
+	if err != nil {
+		return "", nil, fmt.Errorf("render the source of the new %s: %w", apType, err)
+	}
+	attachments := []any{}
+
+	var inReplyToObject AnyboxObject
+	if inReplyTo != nil && *inReplyTo != "" {
+		inReplyToObject, err = GetAnyboxObjectByAPID(ctx, dbSession, *inReplyTo)
+		if err != nil {
+			return "", nil, fmt.Errorf("look up the object %s to reply to: %w", *inReplyTo, err)
+		}
+		if inReplyToObject == nil {
+			// BUG(port): a reply to an unknown object gives a 500.
+			return "", nil, fmt.Errorf("Invalid in reply to in_reply_to='%s': the object to reply to is unknown",
+				*inReplyTo)
+		}
+		repliedContext, err := inReplyToObject.APContext()
+		if err != nil {
+			return "", nil, fmt.Errorf("read the context of the replied object %s: %w", *inReplyTo, err)
+		}
+		if repliedContext == nil || *repliedContext == "" {
+			slog.WarnContext(ctx, "Replied object "+*inReplyTo+" has no context")
+			root, err := FetchConversationRoot(ctx, dbSession, inReplyToObject, false, 0)
+			switch {
+			case err == nil:
+				conversation = root
+			case ctx.Err() != nil:
+				return "", nil, fmt.Errorf("find the conversation of %s: %w", *inReplyTo, err)
+			default:
+				slog.ErrorContext(ctx, "Failed to fetch convo root "+*inReplyTo, "error", err)
+			}
+		} else {
+			apContext = *repliedContext
+			conversation = *repliedContext
+		}
+	}
+
+	for _, upload := range uploads {
+		altText := ""
+		if upload.Alt != nil {
+			altText = *upload.Alt
+		}
+		attachments = append(attachments, UploadToAttachment(upload.Upload, upload.Filename, altText))
+	}
+
+	to := []any{}
+	cc := []any{}
+	mentionedActorAPIDs := []any{}
+	for _, actor := range mentionedActors {
+		mentionedActorAPIDs = append(mentionedActorAPIDs, actor.APID())
+	}
+	switch visibility {
+	case VisibilityPublic:
+		to = []any{ASPublic}
+		cc = append([]any{config.BaseURL + "/followers"}, mentionedActorAPIDs...)
+	case VisibilityUnlisted:
+		to = []any{config.BaseURL + "/followers"}
+		cc = append([]any{ASPublic}, mentionedActorAPIDs...)
+	case VisibilityFollowersOnly:
+		to = []any{config.BaseURL + "/followers"}
+		cc = mentionedActorAPIDs
+	case VisibilityDirect:
+		to = mentionedActorAPIDs
+		cc = []any{}
+	default:
+		panic(fmt.Sprintf("Unhandled visibility %s", visibility))
+	}
+
+	var slug *string
+	objectURL := OutboxObjectID(noteID)
+
+	extraObjAttrs := RawObject{}
+	switch apType {
+	case "Question":
+		if len(opts.PollAnswers) < 2 {
+			// BUG(port): a client that posts a Question to the outbox gets a 500,
+			// because that route passes no answers.
+			return "", nil, errors.New("Question must have at least 2 possible answers")
+		}
+
+		if opts.PollType == nil || *opts.PollType == "" {
+			panic("Mising poll_type")
+		}
+
+		if opts.PollDurationInMinutes == nil || *opts.PollDurationInMinutes == 0 {
+			// BUG(port): the admin form with a poll duration of 0 gives a 500.
+			return "", nil, errors.New("Missing poll_duration_in_minutes")
+		}
+
+		answers := []any{}
+		for _, answer := range opts.PollAnswers {
+			answers = append(answers, RawObject{
+				"type":    "Note",
+				"name":    answer,
+				"replies": RawObject{"type": "Collection", "totalItems": 0},
+			})
+		}
+		duration := time.Duration(*opts.PollDurationInMinutes) * time.Minute
+		extraObjAttrs = RawObject{
+			"votersCount":  0,
+			"endTime":      pyISOFormatZ(datetime.Now().Add(duration)),
+			*opts.PollType: answers,
+		}
+	case "Article":
+		if opts.Name == nil || *opts.Name == "" {
+			// BUG(port): a client that posts an Article to the outbox gets a 500,
+			// because that route passes no name.
+			return "", nil, errors.New("Article must have a name")
+		}
+
+		articleSlug := text.Slugify(*opts.Name)
+		slug = &articleSlug
+		objectURL = config.BaseURL + "/articles/" + noteID[:7] + "/" + articleSlug
+		extraObjAttrs = RawObject{"name": *opts.Name}
+	}
+
+	objectTags := []any{}
+	for _, tag := range DedupTags(tags) {
+		objectTags = append(objectTags, tag)
+	}
+	// A RawObject holds JSON values, not pointers.
+	var summary, replyTo any
+	if opts.ContentWarning != nil {
+		summary = *opts.ContentWarning
+	}
+	if inReplyTo != nil {
+		replyTo = *inReplyTo
+	}
+	obj := RawObject{
+		"@context":     ASExtendedCtx,
+		"type":         apType,
+		"id":           OutboxObjectID(noteID),
+		"attributedTo": config.ID,
+		"content":      content,
+		"to":           to,
+		"cc":           cc,
+		"published":    published,
+		"context":      apContext,
+		"conversation": apContext,
+		"url":          objectURL,
+		"tag":          objectTags,
+		"summary":      summary,
+		"inReplyTo":    replyTo,
+		"sensitive":    opts.IsSensitive,
+		"attachment":   attachments,
+	}
+	maps.Copy(obj, extraObjAttrs)
+	outboxObject, err := SaveOutboxObject(ctx, dbSession, noteID, obj, SaveOutboxObjectOptions{
+		Source:       &source,
+		Conversation: &conversation,
+		Slug:         slug,
+	})
+	if err != nil {
+		return "", nil, fmt.Errorf("save the new %s: %w", apType, err)
+	}
+	if outboxObject.ID == 0 {
+		panic("Should never happen")
+	}
+
+	for _, tag := range tags {
+		if tag["type"] == "Hashtag" {
+			tagName, ok := tag["name"].(string)
+			if !ok {
+				return "", nil, fmt.Errorf("read the name of a hashtag: %v is not a string", tag["name"])
+			}
+			taggedObject := &TaggedOutboxObject{
+				// The first character is the ASCII "#".
+				Tag:            text.PyLower(tagName[1:]),
+				OutboxObjectID: outboxObject.ID,
+			}
+			if err := dbSession.Insert(ctx, taggedObject); err != nil {
+				return "", nil, fmt.Errorf("insert the hashtag %s: %w", tagName, err)
+			}
+		}
+	}
+
+	for _, upload := range uploads {
+		outboxObjectAttachment := &OutboxObjectAttachment{
+			Filename:       upload.Filename,
+			Alt:            upload.Alt,
+			OutboxObjectID: outboxObject.ID,
+			UploadID:       upload.Upload.ID,
+		}
+		if err := dbSession.Insert(ctx, outboxObjectAttachment); err != nil {
+			return "", nil, fmt.Errorf("insert the attachment %s: %w", upload.Filename, err)
+		}
+	}
+
+	recipients, err := computeRecipients(ctx, dbSession, obj)
+	if err != nil {
+		return "", nil, fmt.Errorf("compute the recipients of the new %s: %w", apType, err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return "", nil, fmt.Errorf("queue the new %s for %s: %w", apType, rcp, err)
+		}
+	}
+
+	// If the note is public, check if we need to send any webmentions
+	if visibility == VisibilityPublic {
+		externalURLs, err := ExternalURLs(ctx, dbSession, outboxObject)
+		if err != nil {
+			return "", nil, fmt.Errorf("find the links of the new %s: %w", apType, err)
+		}
+		possibleTargets := slices.Sorted(maps.Keys(externalURLs))
+		slog.InfoContext(ctx, fmt.Sprintf("webmentions possible targert %q", possibleTargets))
+		for _, target := range possibleTargets {
+			webmentionEndpoint, err := webmention.DiscoverWebmentionEndpoint(ctx, target)
+			if err != nil {
+				return "", nil, fmt.Errorf("find the Webmention endpoint of a link of the new %s: %w", apType, err)
+			}
+			slog.InfoContext(ctx, fmt.Sprintf("target=%q webmention_endpoint=%q", target, webmentionEndpoint))
+			if webmentionEndpoint != "" {
+				if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
+					OutboxObjectID:   &outboxObject.ID,
+					WebmentionTarget: &target,
+				}); err != nil {
+					return "", nil, fmt.Errorf("queue the Webmention of %s: %w", target, err)
+				}
+			}
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return "", nil, fmt.Errorf("commit the new %s: %w", apType, err)
+	}
+
+	// Refresh the replies counter if needed
+	if inReplyToObject != nil {
+		repliedAPID, err := inReplyToObject.APID()
+		if err != nil {
+			return "", nil, fmt.Errorf("read the ID of the replied object: %w", err)
+		}
+		// BUG(port): for a local object, this count leaves out the Webmention replies,
+		// which GetOutboxRepliesCount adds.
+		newRepliesCount, err := getRepliesCount(ctx, dbSession, repliedAPID)
+		if err != nil {
+			return "", nil, fmt.Errorf("count the replies of %s: %w", repliedAPID, err)
+		}
+		if inReplyToObject.IsFromOutbox() {
+			if _, err := dbSession.Exec(ctx,
+				"UPDATE outbox SET replies_count = ? WHERE outbox.ap_id = ?", newRepliesCount, repliedAPID,
+			); err != nil {
+				return "", nil, fmt.Errorf("update the replies count of the local object %s after the new reply: %w",
+					repliedAPID, err)
+			}
+		} else if inReplyToObject.IsFromInbox() {
+			if _, err := dbSession.Exec(ctx,
+				"UPDATE inbox SET replies_count = ? WHERE inbox.ap_id = ?", newRepliesCount, repliedAPID,
+			); err != nil {
+				return "", nil, fmt.Errorf("update the replies count of the remote object %s after the new reply: %w",
+					repliedAPID, err)
+			}
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return "", nil, fmt.Errorf("commit the replies count after the new %s: %w", apType, err)
+	}
+
+	return noteID, outboxObject, nil
+}
+
+// pyISOFormatZ is t.isoformat().replace("+00:00", "Z") for an aware UTC time of Python,
+// which has microseconds. It writes no fraction when the microseconds are 0.
+func pyISOFormatZ(t time.Time) string {
+	t = t.Truncate(time.Microsecond)
+	if t.Nanosecond() == 0 {
+		return t.Format("2006-01-02T15:04:05Z")
+	}
+	return t.Format("2006-01-02T15:04:05.000000Z")
+}
+
+// SendVote votes on the poll with the ID inReplyTo, with one object for each name in
+// names, commits, and returns the public ID of the last vote. It also records names as
+// the answers of the local actor. names must not be nil, because it is stored as a JSON
+// list.
+//
+// It returns an error when the inbox does not have the poll, when the poll has no
+// context, when names is empty (after the commit), and the errors of the recipients and
+// of the database.
+func SendVote(
+	ctx context.Context, dbSession *database.Session, inReplyTo string, names []string,
+) (string, error) {
+	slog.InfoContext(ctx, fmt.Sprintf("Send vote %q", names))
+	published := datetime.Now().Truncate(time.Second).Format("2006-01-02T15:04:05Z")
+
+	inReplyToObject, err := GetInboxObjectByAPID(ctx, dbSession, inReplyTo)
+	if err != nil {
+		return "", fmt.Errorf("look up the poll %s: %w", inReplyTo, err)
+	}
+	if inReplyToObject == nil {
+		// BUG(port): a vote for an unknown object gives a 500.
+		return "", fmt.Errorf("Invalid in reply to in_reply_to='%s': the poll to vote in is unknown",
+			inReplyTo)
+	}
+	if inReplyToObject.APContextColumn == nil || *inReplyToObject.APContextColumn == "" {
+		// BUG(port): a vote on a remote Question without context or conversation gives
+		// a 500.
+		return "", errors.New("Object has no context")
+	}
+	apContext := *inReplyToObject.APContextColumn
+
+	// TODO: ensure the name are valid?
+
+	// Save the answers
+	inReplyToObject.VotedForAnswers = names
+	if err := dbSession.Update(ctx, inReplyToObject, "voted_for_answers"); err != nil {
+		return "", fmt.Errorf("save the answers to the poll %s: %w", inReplyTo, err)
+	}
+
+	to := []any{inReplyToObject.ActorRelation.APID()}
+
+	var voteID string
+	for _, name := range names {
+		voteID = AllocateOutboxID()
+		note := RawObject{
+			"@context":     ASExtendedCtx,
+			"type":         "Note",
+			"id":           OutboxObjectID(voteID),
+			"attributedTo": config.ID,
+			"name":         name,
+			"to":           to,
+			"cc":           []any{},
+			"published":    published,
+			"context":      apContext,
+			"conversation": apContext,
+			"url":          OutboxObjectID(voteID),
+			"inReplyTo":    inReplyTo,
+		}
+		outboxObject, err := SaveOutboxObject(
+			ctx, dbSession, voteID, note, SaveOutboxObjectOptions{IsTransient: true})
+		if err != nil {
+			return "", fmt.Errorf("save a vote on %s: %w", inReplyTo, err)
+		}
+		if outboxObject.ID == 0 {
+			panic("Should never happen")
+		}
+
+		recipients, err := computeRecipients(ctx, dbSession, note)
+		if err != nil {
+			return "", fmt.Errorf("compute the recipients of a vote on %s: %w", inReplyTo, err)
+		}
+		for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+			if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+				OutboxObjectID: &outboxObject.ID,
+			}); err != nil {
+				return "", fmt.Errorf("queue a vote for %s: %w", rcp, err)
+			}
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit the votes on %s: %w", inReplyTo, err)
+	}
+	if len(names) == 0 {
+		// BUG(port): a vote without answers stores the empty list, and then gives a 500.
+		return "", fmt.Errorf("no vote on %s: local variable 'vote_id' referenced before assignment", inReplyTo)
+	}
+	return voteID, nil
+}
+
+// SendUpdate replaces the content of the outbox object with the ID apID by the Markdown
+// text source, keeps the old version as a revision, queues an Update and the Webmentions,
+// commits, and returns the public ID of the object. Nothing in the original calls it.
+//
+// It returns an error when the outbox has no such object, when the text or the recipients
+// cannot be processed, and the errors of the database.
+func SendUpdate(
+	ctx context.Context, dbSession *database.Session, apID string, source string,
+) (string, error) {
+	outboxObject, err := GetOutboxObjectByAPID(ctx, dbSession, apID)
+	if err != nil {
+		return "", fmt.Errorf("look up the object %s to update: %w", apID, err)
+	}
+	if outboxObject == nil {
+		return "", fmt.Errorf("%s not found", apID)
+	}
+
+	oldObject := outboxObject.APObject()
+	var oldSource any
+	if outboxObject.Source != nil {
+		oldSource = *outboxObject.Source
+	}
+	oldUpdated := oldObject["published"]
+	if oldObject.Truthy("updated") {
+		oldUpdated = oldObject["updated"]
+	}
+	// BUG(port): from the second edit on, the new revision is not stored. SQLAlchemy does
+	// not see a change of the list that it loaded.
+	storeRevisions := len(outboxObject.Revisions) == 0
+	revisions := append(outboxObject.Revisions, map[string]any{
+		"ap_object": oldObject,
+		"source":    oldSource,
+		"updated":   oldUpdated,
+	})
+
+	updated := datetime.Now().Truncate(time.Second).Format("2006-01-02T15:04:05Z")
+	content, tags, _, err := Markdownify(ctx, dbSession, source, true, true)
+	if err != nil {
+		return "", fmt.Errorf("render the new source of %s: %w", apID, err)
+	}
+
+	to, ok := oldObject["to"]
+	if !ok {
+		return "", fmt.Errorf("update %s: the object has no to", apID)
+	}
+	cc, ok := oldObject["cc"]
+	if !ok {
+		return "", fmt.Errorf("update %s: the object has no cc", apID)
+	}
+	published, ok := oldObject["published"]
+	if !ok {
+		return "", fmt.Errorf("update %s: the object has no published", apID)
+	}
+	objectURL, err := outboxObject.URL()
+	if err != nil {
+		return "", fmt.Errorf("read the URL of %s: %w", apID, err)
+	}
+	// A RawObject holds JSON values, not pointers.
+	var apContext, summary, inReplyTo any
+	if outboxObject.APContextColumn != nil {
+		apContext = *outboxObject.APContextColumn
+	}
+	oldSummary, err := outboxObject.Summary()
+	if err != nil {
+		return "", fmt.Errorf("read the summary of %s: %w", apID, err)
+	}
+	if oldSummary != nil {
+		summary = *oldSummary
+	}
+	oldInReplyTo, err := outboxObject.InReplyTo()
+	if err != nil {
+		return "", fmt.Errorf("read the inReplyTo of the updated object %s: %w", apID, err)
+	}
+	if oldInReplyTo != nil {
+		inReplyTo = *oldInReplyTo
+	}
+	sensitive, err := outboxObject.Sensitive()
+	if err != nil {
+		return "", fmt.Errorf("read the sensitive flag of %s: %w", apID, err)
+	}
+	attachment, ok := oldObject["attachment"]
+	if !ok {
+		return "", fmt.Errorf("update %s: the object has no attachment", apID)
+	}
+	objectTags := []any{}
+	for _, tag := range tags {
+		objectTags = append(objectTags, tag)
+	}
+	note := RawObject{
+		"@context":     ASExtendedCtx,
+		"type":         outboxObject.APTypeColumn,
+		"id":           outboxObject.APIDColumn,
+		"attributedTo": config.ID,
+		"content":      content,
+		"to":           to,
+		"cc":           cc,
+		"published":    published,
+		"context":      apContext,
+		"conversation": apContext,
+		"url":          objectURL,
+		"tag":          objectTags,
+		"summary":      summary,
+		"inReplyTo":    inReplyTo,
+		"sensitive":    sensitive,
+		"attachment":   attachment,
+		"updated":      updated,
+	}
+
+	outboxObject.ObjectData = ObjectData(note)
+	outboxObject.Source = &source
+	outboxObject.Revisions = revisions
+	columns := []string{"ap_object", "source"}
+	if storeRevisions {
+		columns = append(columns, "revisions")
+	}
+	if err := dbSession.Update(ctx, outboxObject, columns...); err != nil {
+		return "", fmt.Errorf("store the new version of %s: %w", apID, err)
+	}
+
+	recipients, err := computeRecipients(ctx, dbSession, note)
+	if err != nil {
+		return "", fmt.Errorf("compute the recipients of the Update of %s: %w", apID, err)
+	}
+	for _, rcp := range slices.Sorted(maps.Keys(recipients)) {
+		if _, err := NewOutgoingActivity(ctx, dbSession, rcp, NewOutgoingActivityOptions{
+			OutboxObjectID: &outboxObject.ID,
+		}); err != nil {
+			return "", fmt.Errorf("queue the Update for %s: %w", rcp, err)
+		}
+	}
+
+	// If the note is public, check if we need to send any webmentions
+	if outboxObject.VisibilityColumn == VisibilityPublic {
+		externalURLs, err := ExternalURLs(ctx, dbSession, outboxObject)
+		if err != nil {
+			return "", fmt.Errorf("find the links of the updated object %s: %w", apID, err)
+		}
+		possibleTargets := slices.Sorted(maps.Keys(externalURLs))
+		slog.InfoContext(ctx, fmt.Sprintf("webmentions possible targert %q", possibleTargets))
+		for _, target := range possibleTargets {
+			webmentionEndpoint, err := webmention.DiscoverWebmentionEndpoint(ctx, target)
+			if err != nil {
+				return "", fmt.Errorf("find the Webmention endpoint of a link of %s: %w", apID, err)
+			}
+			slog.InfoContext(ctx, fmt.Sprintf("target=%q webmention_endpoint=%q", target, webmentionEndpoint))
+			if webmentionEndpoint != "" {
+				if _, err := NewOutgoingActivity(ctx, dbSession, webmentionEndpoint, NewOutgoingActivityOptions{
+					OutboxObjectID:   &outboxObject.ID,
+					WebmentionTarget: &target,
+				}); err != nil {
+					return "", fmt.Errorf("queue the Webmention of the update for %s: %w", target, err)
+				}
+			}
+		}
+	}
+
+	if err := dbSession.Commit(ctx); err != nil {
+		return "", fmt.Errorf("commit the update of %s: %w", apID, err)
+	}
+	return outboxObject.PublicID, nil
 }
 
 // computeRecipients returns the set of the inbox URLs that must get apObject, from its
@@ -1961,4 +2726,4 @@ func GetRepliesTree(
 	return rootNode, nil
 }
 
-// PORT STATUS: confidence=medium todos=0
+// PORT STATUS: confidence=medium todos=1
