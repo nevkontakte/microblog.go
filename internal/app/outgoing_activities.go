@@ -71,13 +71,15 @@ func isLocalActorUpdated(ctx context.Context) (bool, error) {
 	}
 	actorHashCache := filepath.Join(config.RootDir, "data", "local_actor_hash.dat")
 
-	if _, err := os.Stat(actorHashCache); errors.Is(err, fs.ErrNotExist) {
+	_, err = os.Stat(actorHashCache)
+	if errors.Is(err, fs.ErrNotExist) {
 		slog.InfoContext(ctx, "Initializing local actor hash cache")
 		if err := os.WriteFile(actorHashCache, actorHash, 0o666); err != nil {
 			return false, fmt.Errorf("initialize the hash cache of the local actor: %w", err)
 		}
 		return false, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return false, fmt.Errorf("stat the hash cache of the local actor: %w", err)
 	}
 
