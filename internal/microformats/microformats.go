@@ -8,7 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 
@@ -44,12 +44,12 @@ func FetchAndParse(ctx context.Context, url string) (map[string]any, string, err
 	if err != nil {
 		return nil, "", fmt.Errorf("fetch %s for its microformats: %w", url, err)
 	}
-	if resp.StatusCode == 404 || resp.StatusCode == 410 {
-		return nil, "", fmt.Errorf("fetch %s: %w", url, &URLNotFoundOrGoneError{})
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return nil, "", fmt.Errorf(
+			"fetch %s: got status %d: %w", url, resp.StatusCode, &URLNotFoundOrGoneError{})
 	}
 
 	if err := resp.RaiseForStatus(); err != nil {
-		slog.ErrorContext(ctx, fmt.Sprintf("Failed to parse microformats for %s: got %d", url, resp.StatusCode))
 		return nil, "", fmt.Errorf("check the status of %s for its microformats: %w", url, err)
 	}
 
