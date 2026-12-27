@@ -763,3 +763,58 @@ func TestSavedObjectsReadTheColumns(t *testing.T) {
 		}
 	})
 }
+
+func TestOneActorOrNil(t *testing.T) {
+	tests := []struct {
+		name string
+		// objects are the actors in the database, all with the handle remoteActorHandle.
+		objects []RawObject
+		// wantFirst tells if the result is the actor of the first object. Else it is nil.
+		wantFirst bool
+		wantErr   bool
+	}{
+		{name: "no actor"},
+		{name: "one actor", objects: []RawObject{remoteActorObject(nil)}, wantFirst: true},
+		{
+			// The handle column has no unique index, so two actors can have one handle.
+			name: "two actors",
+			objects: []RawObject{
+				remoteActorObject(nil),
+				remoteActorObject(RawObject{"id": "https://remote.test/users/alice2"}),
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testdb.Open(t)
+			s := newTestSession(t)
+			var saved []*Actor
+			for _, object := range tt.objects {
+				actor := savedActor(t, object, 0)
+				insertAndCommit(t, s, actor)
+				saved = append(saved, actor)
+			}
+
+			got, err := oneActorOrNil(s.Query(context.Background(),
+				selectActor+"WHERE actor.handle = ?", remoteActorHandle))
+
+			if tt.wantErr {
+				if err == nil {
+					t.Errorf("want: oneActorOrNil() returns an error; got: nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("want: oneActorOrNil() returns no error; got: %v", err)
+			}
+			var want *Actor
+			if tt.wantFirst {
+				want = saved[0]
+			}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("oneActorOrNil() returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}

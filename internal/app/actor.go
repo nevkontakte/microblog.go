@@ -5,7 +5,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -564,21 +563,15 @@ func SaveActor(
 	if err := dbSession.Insert(ctx, actor); err != nil {
 		return nil, fmt.Errorf("insert the actor %s: %w", apID, err)
 	}
-	err = dbSession.QueryRow(ctx,
-		[]any{
-			&actor.ID, database.Time(&actor.CreatedAt), database.Time(&actor.UpdatedAt),
-			&actor.APIDColumn, database.JSON(&actor.ActorObject), &actor.APTypeColumn,
-			&actor.HandleColumn, &actor.IsBlocked, &actor.IsDeleted,
-			&actor.AreAnnouncesHiddenFromStream,
-		},
-		"SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, actor.ap_actor, "+
-			"actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, "+
-			"actor.are_announces_hidden_from_stream FROM actor WHERE actor.id = ?",
-		actor.ID)
+	savedActor, err := oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.id = ?", actor.ID))
 	if err != nil {
 		return nil, fmt.Errorf("refresh the actor %s: %w", apID, err)
 	}
-	return actor, nil
+	if savedActor == nil {
+		return nil, fmt.Errorf("the inserted actor %s is missing", apID)
+	}
+	return savedActor, nil
 }
 
 // FetchActor returns the saved actor with the ID actorID. It refreshes an actor that was
@@ -596,23 +589,12 @@ func FetchActor(
 		return nil, errors.New("local actor should not be fetched")
 	}
 
-	existingActor := &Actor{}
-	err := dbSession.QueryRow(ctx,
-		[]any{
-			&existingActor.ID, database.Time(&existingActor.CreatedAt),
-			database.Time(&existingActor.UpdatedAt), &existingActor.APIDColumn,
-			database.JSON(&existingActor.ActorObject), &existingActor.APTypeColumn,
-			&existingActor.HandleColumn, &existingActor.IsBlocked, &existingActor.IsDeleted,
-			&existingActor.AreAnnouncesHiddenFromStream,
-		},
-		"SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, actor.ap_actor, "+
-			"actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, "+
-			"actor.are_announces_hidden_from_stream FROM actor WHERE actor.ap_id = ?",
-		actorID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("query the actor %s: %w", actorID, err)
+	existingActor, err := oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.ap_id = ?", actorID))
+	if err != nil {
+		return nil, fmt.Errorf("look up the actor %s: %w", actorID, err)
 	}
-	if err == nil {
+	if existingActor != nil {
 		if existingActor.IsDeleted {
 			return nil, &ObjectNotFoundError{&FetchError{URL: actorID + " was deleted"}}
 		}
@@ -650,23 +632,12 @@ func FetchActor(
 	// TODO(port): after parity, refuse an ID on another host than actorID. Now a server
 	// can send the document of an actor of another server, and replace its saved key and
 	// inbox (as Mastodon's CVE-2024-23832).
-	existingActorByURL := &Actor{}
-	err = dbSession.QueryRow(ctx,
-		[]any{
-			&existingActorByURL.ID, database.Time(&existingActorByURL.CreatedAt),
-			database.Time(&existingActorByURL.UpdatedAt), &existingActorByURL.APIDColumn,
-			database.JSON(&existingActorByURL.ActorObject), &existingActorByURL.APTypeColumn,
-			&existingActorByURL.HandleColumn, &existingActorByURL.IsBlocked,
-			&existingActorByURL.IsDeleted, &existingActorByURL.AreAnnouncesHiddenFromStream,
-		},
-		"SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, actor.ap_actor, "+
-			"actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, "+
-			"actor.are_announces_hidden_from_stream FROM actor WHERE actor.ap_id = ?",
-		apID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("query the fetched actor %s: %w", apID, err)
+	existingActorByURL, err := oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.ap_id = ?", apID))
+	if err != nil {
+		return nil, fmt.Errorf("look up the fetched actor %s: %w", apID, err)
 	}
-	if err == nil {
+	if existingActorByURL != nil {
 		// Update the actor as we had to fetch it anyway
 		ra, err := NewRemoteActor(ctx, apActor, nil)
 		if err != nil {
