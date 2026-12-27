@@ -201,6 +201,14 @@ func saveFollower(t testing.TB, s *database.Session, actor *Actor) *InboxObject 
 	return follow
 }
 
+// deliver calls SaveToInbox with raw, sent by its own actor.
+func deliver(t testing.TB, s *database.Session, raw RawObject) {
+	t.Helper()
+	if err := SaveToInbox(context.Background(), s, raw, remoteActorID); err != nil {
+		t.Fatalf("want: SaveToInbox(%v) returns no error; got: %v", raw, err)
+	}
+}
+
 // storedInbox returns the inbox object apID, or nil.
 func storedInbox(t testing.TB, s *database.Session, apID string) *InboxObject {
 	t.Helper()
@@ -938,6 +946,757 @@ func TestGetRepliesTreeShapes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRevertSideEffectForDeletedObject(t *testing.T) {
+	tests := []struct {
+		name string
+		// object is the deleted object of the inbox.
+		object RawObject
+		// wantLocal is "replies,likes,shares" of the local note, which starts at 5,5,5.
+		wantLocal string
+		// wantRemote is the replies count of the remote note, which starts at 5.
+		wantRemote string
+	}{
+		{
+			name: "reply to a local object",
+			object: noteObject("https://remote.test/notes/2", remoteActorID, localThreadID,
+				RawObject{"inReplyTo": localNoteID}),
+			wantLocal: "0,5,5", wantRemote: "5",
+		},
+		{
+			name: "reply to a remote object",
+			object: noteObject("https://remote.test/notes/2", remoteActorID, remoteThreadID,
+				RawObject{"inReplyTo": remoteNoteID}),
+			wantLocal: "5,5,5", wantRemote: "0",
+		},
+		{name: "like", object: activity("Like", "like", localNoteID), wantLocal: "5,0,5", wantRemote: "5"},
+		{name: "announce", object: activity("Announce", "announce", localNoteID), wantLocal: "5,5,0", wantRemote: "5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			local := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID, nil))
+			local.RepliesCount, local.LikesCount, local.AnnouncesCount = 5, 5, 5
+			insertAndCommit(t, s, local)
+			remote := inboxRow(alice, noteObject(remoteNoteID, remoteActorID, remoteThreadID, nil))
+			remote.RepliesCount = 5
+			insertAndCommit(t, s, remote)
+			deleted := inboxRow(alice, tt.object)
+			deleted.RelatesToOutboxObjectID = &local.ID
+			insertAndCommit(t, s, deleted)
+			insertAndCommit(t, s, &Notification{InboxObjectID: &deleted.ID})
+			about := outboxRow(RawObject{
+				"id": mediaBaseURL + "/o/about", "type": "Like", "object": deleted.APIDColumn,
+			})
+			insertAndCommit(t, s, about)
+			ctx := context.Background()
+
+			if err := RevertSideEffectForDeletedObject(ctx, s, nil, deleted, nil); err != nil {
+				t.Fatalf("want: RevertSideEffectForDeletedObject(%v) returns no error; got: %v", tt.object, err)
+			}
+			if err := s.Commit(ctx); err != nil {
+				t.Fatalf("want: Session.Commit() returns no error; got: %v", err)
+			}
+
+			checkCommitted(t, `SELECT replies_count || ',' || likes_count || ',' || announces_count
+				FROM outbox WHERE public_id = 'aaaa'`, tt.wantLocal)
+			checkCommittedWith(t, "SELECT replies_count FROM inbox WHERE ap_id = ?", []any{remoteNoteID}, tt.wantRemote)
+			checkCommitted(t, "SELECT count(*) FROM notifications", "0")
+			checkCommitted(t, "SELECT is_deleted FROM outbox WHERE public_id = 'about'", "1")
+		})
+	}
+}
+
+func TestSaveToInboxLike(t *testing.T) {
+	s, _ := openBoxes(t)
+	saveLocalNote(t, s)
+	like := activity("Like", "like", localNoteID)
+
+	deliver(t, s, like)
+	// A duplicate changes nothing.
+	deliver(t, s, like)
+
+	checkCommitted(t, inboxIDsQuery, "https://remote.test/activities/like")
+	checkCommitted(t, "SELECT likes_count FROM outbox", "1")
+	checkCommitted(t, notificationsQuery, string(NotificationTypeLike))
+}
+
+func TestSaveToInboxAnnounceOfALocalObject(t *testing.T) {
+	s, _ := openBoxes(t)
+	saveLocalNote(t, s)
+
+	deliver(t, s, activity("Announce", "announce", localNoteID))
+
+	checkCommitted(t, "SELECT announces_count FROM outbox", "1")
+	checkCommitted(t, notificationsQuery, string(NotificationTypeAnnounce))
+}
+
+func TestSaveToInboxStoresNothing(t *testing.T) {
+	const unknown = mediaBaseURL + "/o/unknown"
+	tests := []struct {
+		name string
+		raw  RawObject
+	}{
+		{"like of an unknown object", activity("Like", "1", unknown)},
+		{"reaction to an unknown object", activity("EmojiReact", "1", unknown)},
+		{"view", activity("View", "1", unknown)},
+		{"follow of another actor", activity("Follow", "1", bobID)},
+		{"block of another actor", activity("Block", "1", bobID)},
+		{"create of a cache file", activity("Create", "1", map[string]any{"type": "CacheFile", "id": "https://remote.test/cache/1"})},
+		{"transient activity", RawObject{"type": "Add", "actor": remoteActorID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+
+			deliver(t, s, tt.raw)
+
+			checkCommitted(t, inboxIDsQuery)
+			checkCommitted(t, notificationsQuery)
+		})
+	}
+}
+
+func TestSaveToInboxFromABlockedServer(t *testing.T) {
+	s, _ := openBoxes(t)
+	saveLocalNote(t, s)
+	old := config.BlockedServers
+	t.Cleanup(func() { config.BlockedServers = old })
+	config.BlockedServers = map[string]struct{}{"remote.test": {}}
+
+	deliver(t, s, activity("Like", "like", localNoteID))
+
+	checkCommitted(t, inboxIDsQuery)
+}
+
+func TestSaveToInboxFromABlockedActor(t *testing.T) {
+	s, alice := openBoxes(t)
+	saveLocalNote(t, s)
+	block := inboxRow(alice, activity("Block", "block", mediaBaseURL))
+	insertAndCommit(t, s, block)
+	alice.IsBlocked = true
+	if err := s.Update(context.Background(), alice, "is_blocked"); err != nil {
+		t.Fatalf("want: Session.Update() of the actor returns no error; got: %v", err)
+	}
+	if err := s.Commit(context.Background()); err != nil {
+		t.Fatalf("want: Session.Commit() returns no error; got: %v", err)
+	}
+
+	deliver(t, s, activity("Like", "like", localNoteID))
+	checkCommitted(t, inboxIDsQuery, block.APIDColumn)
+
+	// An Undo is the one activity that a blocked actor can send.
+	deliver(t, s, activity("Undo", "undo", block.APIDColumn))
+	checkCommitted(t, inboxIDsQuery, block.APIDColumn, "https://remote.test/activities/undo")
+	checkCommitted(t, notificationsQuery, string(NotificationTypeUnblocked))
+}
+
+func TestSaveToInboxFromAGoneActor(t *testing.T) {
+	setInstance(t)
+	testdb.Open(t)
+	setHTTPSig(t)
+	testserver.NewProxy(t, nil)
+	s := newTestSession(t)
+	raw := activity("Delete", "delete", remoteActorHTTPID)
+	raw["actor"] = remoteActorHTTPID
+
+	if err := SaveToInbox(context.Background(), s, raw, remoteActorHTTPID); err != nil {
+		t.Fatalf("want: SaveToInbox(%v) returns no error; got: %v", raw, err)
+	}
+
+	checkCommitted(t, inboxIDsQuery)
+	checkCommitted(t, "SELECT ap_id FROM actor")
+}
+
+func TestSaveToInboxForwarded(t *testing.T) {
+	const id = "http://remote.test/activities/flag"
+	fetched := RawObject{"id": id, "type": "Flag", "actor": remoteActorID, "summary": "fetched"}
+	tests := []struct {
+		name string
+		// response is the object at id, or nil when there is none.
+		response   RawObject
+		wantStored []string
+		wantErr    string
+	}{
+		{name: "stores the fetched activity", response: fetched, wantStored: []string{"fetched"}},
+		{name: "another object at the ID", response: RawObject{"id": remoteActorID}},
+		{name: "not fetchable", wantErr: "Invalid LD sig"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			saveBob(t, s)
+			setHTTPSig(t)
+			routes := map[string]testserver.Response{}
+			if tt.response != nil {
+				routes["remote.test/activities/flag"] = jsonBody(t, tt.response)
+			}
+			testserver.NewProxy(t, routes)
+			raw := RawObject{"id": id, "type": "Flag", "actor": remoteActorID, "summary": "forwarded"}
+
+			err := SaveToInbox(context.Background(), s, raw, bobID)
+
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("want: SaveToInbox(%v) returns an error with %q; got: %v", raw, tt.wantErr, err)
+				}
+			} else if err != nil {
+				t.Fatalf("want: SaveToInbox(%v) returns no error; got: %v", raw, err)
+			}
+			checkCommitted(t, "SELECT json_extract(ap_object, '$.summary') FROM inbox", tt.wantStored...)
+		})
+	}
+}
+
+func TestSaveToInboxFollow(t *testing.T) {
+	s, _ := openBoxes(t)
+	old := config.ManuallyApprovesFollowers
+	t.Cleanup(func() { config.ManuallyApprovesFollowers = old })
+	config.ManuallyApprovesFollowers = true
+
+	deliver(t, s, activity("Follow", "follow", mediaBaseURL))
+
+	checkCommitted(t, inboxIDsQuery, "https://remote.test/activities/follow")
+	checkCommitted(t, notificationsQuery, string(NotificationTypePendingIncomingFollower))
+	checkCommitted(t, "SELECT ap_actor_id FROM follower")
+}
+
+func TestSaveToInboxBlock(t *testing.T) {
+	s, _ := openBoxes(t)
+
+	deliver(t, s, activity("Block", "block", mediaBaseURL))
+
+	checkCommitted(t, inboxIDsQuery, "https://remote.test/activities/block")
+	checkCommitted(t, notificationsQuery, string(NotificationTypeBlocked))
+}
+
+func TestSaveToInboxUndo(t *testing.T) {
+	const activityID = "https://remote.test/activities/first"
+	tests := []struct {
+		name string
+		// first is the activity to undo.
+		first RawObject
+		// wantCounts is "likes,shares" of the local note after the Undo.
+		wantCounts        string
+		wantNotifications []string
+	}{
+		{
+			// BUG(port): the recount leaves out the undone Like and then subtracts one.
+			name: "like", first: activity("Like", "first", localNoteID), wantCounts: "-1,0",
+			wantNotifications: []string{"LIKE", "UNDO_LIKE"},
+		},
+		{
+			name: "announce", first: activity("Announce", "first", localNoteID), wantCounts: "0,0",
+			wantNotifications: []string{"ANNOUNCE", "UNDO_ANNOUNCE"},
+		},
+		{
+			name: "block", first: activity("Block", "first", mediaBaseURL), wantCounts: "0,0",
+			wantNotifications: []string{"BLOCKED", "UNBLOCKED"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			saveLocalNote(t, s)
+			deliver(t, s, tt.first)
+
+			deliver(t, s, activity("Undo", "undo", activityID))
+
+			checkCommittedWith(t, "SELECT is_deleted FROM inbox WHERE ap_id = ?", []any{activityID}, "1")
+			checkCommitted(t, "SELECT likes_count || ',' || announces_count FROM outbox", tt.wantCounts)
+			checkCommitted(t, notificationsQuery, tt.wantNotifications...)
+		})
+	}
+}
+
+func TestSaveToInboxUndoFollow(t *testing.T) {
+	s, alice := openBoxes(t)
+	follow := saveFollower(t, s, alice)
+
+	deliver(t, s, activity("Undo", "undo", follow.APIDColumn))
+
+	checkCommitted(t, "SELECT ap_actor_id FROM follower")
+	checkCommitted(t, notificationsQuery, string(NotificationTypeUnfollow))
+}
+
+func TestSaveToInboxUndoOfAnotherActor(t *testing.T) {
+	s, _ := openBoxes(t)
+	follow := saveFollower(t, s, saveBob(t, s))
+
+	deliver(t, s, activity("Undo", "undo", follow.APIDColumn))
+
+	checkCommitted(t, "SELECT ap_actor_id FROM follower", bobID)
+	checkCommitted(t, "SELECT is_deleted FROM inbox WHERE ap_type = 'Follow'", "0")
+}
+
+func TestSaveToInboxDeleteOfAnObject(t *testing.T) {
+	tests := []struct {
+		name        string
+		byAuthor    bool
+		wantDeleted string
+	}{
+		{"by its actor", true, "1"},
+		{"by another actor", false, "0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, author := openBoxes(t)
+			if !tt.byAuthor {
+				author = saveBob(t, s)
+			}
+			saveRemoteNote(t, s, author)
+
+			deliver(t, s, activity("Delete", "delete", remoteNoteID))
+
+			checkCommitted(t, "SELECT is_deleted FROM inbox WHERE ap_type = 'Note'", tt.wantDeleted)
+		})
+	}
+}
+
+func TestSaveToInboxDeleteOfAnActor(t *testing.T) {
+	s, alice := openBoxes(t)
+	saveFollower(t, s, alice)
+	saveFollowing(t, s, alice)
+	saveRemoteNote(t, s, alice)
+
+	deliver(t, s, activity("Delete", "delete", remoteActorID))
+
+	checkCommitted(t, "SELECT is_deleted FROM actor", "1")
+	checkCommitted(t, "SELECT ap_actor_id FROM follower")
+	checkCommitted(t, "SELECT ap_actor_id FROM following")
+	checkCommitted(t, "SELECT is_deleted FROM outbox WHERE ap_type = 'Follow'", "1")
+	checkCommitted(t, "SELECT DISTINCT is_deleted FROM inbox", "1")
+}
+
+func TestSaveToInboxCreate(t *testing.T) {
+	const reply = "https://remote.test/notes/reply"
+	tests := []struct {
+		name       string
+		changes    RawObject
+		isFollowed bool
+		// wantNote is "hidden from the stream,conversation" of the saved note.
+		wantNote          string
+		wantLocalReplies  string
+		wantRemoteReplies string
+		wantNotifications []string
+	}{
+		{
+			name: "reply to a local object that mentions the local actor",
+			changes: RawObject{
+				"inReplyTo": localNoteID, "context": localThreadID,
+				"tag": []any{map[string]any{"type": "Mention", "href": mediaBaseURL, "name": localHandle}},
+			},
+			wantNote: "0," + localThreadID, wantLocalReplies: "1", wantRemoteReplies: "0",
+			wantNotifications: []string{"MENTION"},
+		},
+		{
+			name: "reply to a remote object", changes: RawObject{"inReplyTo": remoteNoteID}, isFollowed: true,
+			wantNote: "1," + remoteThreadID, wantLocalReplies: "0", wantRemoteReplies: "1",
+		},
+		{
+			name: "post of a followed actor", isFollowed: true,
+			wantNote: "0," + remoteThreadID, wantLocalReplies: "0", wantRemoteReplies: "0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			saveLocalNote(t, s)
+			saveRemoteNote(t, s, alice)
+			if tt.isFollowed {
+				saveFollowing(t, s, alice)
+			}
+			note := noteObject(reply, remoteActorID, remoteThreadID, tt.changes)
+
+			deliver(t, s, activity("Create", "create", map[string]any(note)))
+
+			checkCommittedWith(t, `SELECT is_hidden_from_stream || ',' || conversation FROM inbox
+				WHERE ap_id = ?`, []any{reply}, tt.wantNote)
+			checkCommitted(t, "SELECT replies_count FROM outbox WHERE public_id = 'aaaa'", tt.wantLocalReplies)
+			checkCommittedWith(t, "SELECT replies_count FROM inbox WHERE ap_id = ?", []any{remoteNoteID},
+				tt.wantRemoteReplies)
+			checkCommitted(t, notificationsQuery, tt.wantNotifications...)
+			// The Create is linked to the note.
+			checkCommitted(t, `SELECT n.ap_id FROM inbox c JOIN inbox n ON n.id = c.relates_to_inbox_object_id
+				WHERE c.ap_type = 'Create'`, reply)
+		})
+	}
+}
+
+func TestSaveToInboxCreateOfADeletedObject(t *testing.T) {
+	tests := []struct {
+		name           string
+		deletedByActor bool
+		wantDeleted    string
+	}{
+		{"deleted by its actor", true, "1"},
+		{"deleted by another actor", false, "0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, deleter := openBoxes(t)
+			if !tt.deletedByActor {
+				deleter = saveBob(t, s)
+			}
+			insertAndCommit(t, s, inboxRow(deleter, activity("Delete", "delete", remoteNoteID)))
+			note := noteObject(remoteNoteID, remoteActorID, remoteThreadID, nil)
+
+			deliver(t, s, activity("Create", "create", map[string]any(note)))
+
+			checkCommitted(t, "SELECT is_deleted FROM inbox WHERE ap_type = 'Create'", tt.wantDeleted)
+			checkCommitted(t, "SELECT ap_id FROM inbox WHERE ap_type = 'Note'")
+		})
+	}
+}
+
+func TestSaveToInboxCreateForAnotherActor(t *testing.T) {
+	s, _ := openBoxes(t)
+	note := noteObject(remoteNoteID, bobID, remoteThreadID, nil)
+	create := activity("Create", "create", map[string]any(note))
+
+	err := SaveToInbox(context.Background(), s, create, remoteActorID)
+
+	if err == nil || !strings.Contains(err.Error(), "does not match activity") {
+		t.Errorf("want: SaveToInbox(%v) returns an actor mismatch error; got: %v", create, err)
+	}
+}
+
+func TestSaveToInboxPollAnswer(t *testing.T) {
+	const questionID = mediaBaseURL + "/o/aaaa"
+	tests := []struct {
+		name    string
+		answer  string
+		endTime string
+		// wantPoll is "voters,votes for yes" of the question.
+		wantPoll    string
+		wantAnswers []string
+	}{
+		{"valid answer", "yes", "2999-01-01T00:00:00Z", "1,1", []string{"yes"}},
+		{"unknown answer", "maybe", "2999-01-01T00:00:00Z", "0,0", nil},
+		{"ended poll", "yes", "2000-01-01T00:00:00Z", "0,0", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			option := func(name string) any {
+				return map[string]any{
+					"type": "Note", "name": name,
+					"replies": map[string]any{"type": "Collection", "totalItems": 0},
+				}
+			}
+			insertAndCommit(t, s, outboxRow(noteObject(questionID, mediaBaseURL, localThreadID, RawObject{
+				"type": "Question", "oneOf": []any{option("yes"), option("no")}, "votersCount": 0,
+				"endTime": tt.endTime, "cc": []any{localFollowers},
+			})))
+			vote := noteObject(remoteNoteID, remoteActorID, localThreadID, RawObject{
+				"inReplyTo": questionID, "name": tt.answer, "content": nil,
+				"to": []any{mediaBaseURL},
+			})
+
+			deliver(t, s, activity("Create", "create", map[string]any(vote)))
+
+			checkCommitted(t, `SELECT json_extract(ap_object, '$.votersCount') || ',' ||
+				json_extract(ap_object, '$.oneOf[0].replies.totalItems') FROM outbox`, tt.wantPoll)
+			checkCommitted(t, "SELECT name FROM poll_answer", tt.wantAnswers...)
+			checkCommitted(t, "SELECT count(*) FROM inbox WHERE is_transient", map[bool]string{
+				true: "1", false: "0",
+			}[len(tt.wantAnswers) > 0])
+			// A vote is not a reply.
+			checkCommitted(t, "SELECT replies_count FROM outbox", "0")
+		})
+	}
+}
+
+func TestSaveToInboxRead(t *testing.T) {
+	s, _ := openBoxes(t)
+	setHTTPSig(t)
+	const noteURL = "http://remote.test/notes/2"
+	testserver.NewProxy(t, map[string]testserver.Response{
+		"remote.test/notes/2": jsonBody(t, noteObject(noteURL, remoteActorID, remoteThreadID, nil)),
+	})
+
+	deliver(t, s, activity("Read", "read1", noteURL))
+	// The second Read of the note saves only the activity.
+	deliver(t, s, activity("Read", "read2", noteURL))
+
+	checkCommitted(t, inboxIDsQuery,
+		"https://remote.test/activities/read1", noteURL, "https://remote.test/activities/read2")
+}
+
+func TestSaveToInboxUpdateOfANote(t *testing.T) {
+	tests := []struct {
+		name     string
+		byAuthor bool
+		want     string
+	}{
+		{"by its actor", true, "<p>Edited</p>"},
+		{"by another actor", false, "<p>Hello</p>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, author := openBoxes(t)
+			if !tt.byAuthor {
+				author = saveBob(t, s)
+			}
+			saveRemoteNote(t, s, author)
+			note := noteObject(remoteNoteID, author.APID(), remoteThreadID,
+				RawObject{"content": "<p>Edited</p>"})
+
+			deliver(t, s, activity("Update", "update", map[string]any(note)))
+
+			checkCommitted(t, "SELECT json_extract(ap_object, '$.content') FROM inbox WHERE ap_type = 'Note'",
+				tt.want)
+		})
+	}
+}
+
+func TestSaveToInboxUpdateOfAnActor(t *testing.T) {
+	tests := []struct {
+		name     string
+		changes  RawObject
+		wantName string
+		wantErr  bool
+	}{
+		{"of the sender", RawObject{"name": "Alice B"}, "Alice B", false},
+		{"of another actor", RawObject{"id": bobID, "name": "Mallory"}, "Alice", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			testserver.NewProxy(t, remoteActorRoutes(t, remoteActorObject(nil)))
+			update := activity("Update", "update", map[string]any(remoteActorObject(tt.changes)))
+
+			err := SaveToInbox(context.Background(), s, update, remoteActorID)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("want: SaveToInbox(%v) returns an error: %v; got: %v", update, tt.wantErr, err)
+			}
+			checkCommitted(t, "SELECT json_extract(ap_actor, '$.name') FROM actor", tt.wantName)
+		})
+	}
+}
+
+func TestSaveToInboxActorPayload(t *testing.T) {
+	tests := []struct {
+		name     string
+		sender   string
+		wantName string
+	}{
+		{"from the actor", remoteActorID, "Alice B"},
+		{"from another actor", bobID, "Alice"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			testserver.NewProxy(t, remoteActorRoutes(t, remoteActorObject(nil)))
+			payload := remoteActorObject(RawObject{"name": "Alice B"})
+
+			if err := SaveToInbox(context.Background(), s, payload, tt.sender); err != nil {
+				t.Fatalf("want: SaveToInbox(%v, %q) returns no error; got: %v", payload, tt.sender, err)
+			}
+
+			checkCommitted(t, "SELECT json_extract(ap_actor, '$.name') FROM actor", tt.wantName)
+		})
+	}
+}
+
+// These are the Moves that change nothing. A Move that changes the following collection
+// queues deliveries.
+func TestSaveToInboxMoveThatIsIgnored(t *testing.T) {
+	tests := []struct {
+		name        string
+		object      string
+		target      any
+		alsoKnownAs any
+	}{
+		{"object is not the actor", bobID, bobID, []any{remoteActorID}},
+		{"no target", remoteActorID, nil, []any{remoteActorID}},
+		{"no alias", remoteActorID, bobID, nil},
+		{"actor is not followed", remoteActorID, bobID, []any{remoteActorID}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			insertAndCommit(t, s, savedActor(t,
+				remoteActorObject(RawObject{"id": bobID, "alsoKnownAs": tt.alsoKnownAs}), 0))
+			move := activity("Move", "move", tt.object)
+			if tt.target != nil {
+				move["target"] = tt.target
+			}
+
+			deliver(t, s, move)
+
+			checkCommitted(t, inboxIDsQuery, "https://remote.test/activities/move")
+			checkCommitted(t, notificationsQuery)
+			checkCommitted(t, "SELECT ap_id FROM outbox")
+		})
+	}
+}
+
+func TestSaveToInboxAnswerToFollow(t *testing.T) {
+	tests := []struct {
+		apType string
+		// isFollowing tells whether the actor is followed before the answer.
+		isFollowing      bool
+		wantFollowing    []string
+		wantNotification NotificationType
+	}{
+		{"Accept", false, []string{remoteActorID}, NotificationTypeFollowRequestAccepted},
+		{"Reject", true, nil, NotificationTypeFollowRequestRejected},
+	}
+	for _, tt := range tests {
+		t.Run(tt.apType, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			// The outbox of the actor cannot be fetched after an Accept. This is only logged.
+			setHTTPSig(t)
+			testserver.NewProxy(t, nil)
+			var follow *OutboxObject
+			if tt.isFollowing {
+				follow = saveFollowing(t, s, alice)
+			} else {
+				follow = outboxRow(RawObject{
+					"id": mediaBaseURL + "/o/follow", "type": "Follow", "object": remoteActorID,
+				})
+				insertAndCommit(t, s, follow)
+			}
+
+			deliver(t, s, activity(tt.apType, "answer", follow.APIDColumn))
+
+			checkCommitted(t, "SELECT ap_actor_id FROM following", tt.wantFollowing...)
+			checkCommitted(t, notificationsQuery, string(tt.wantNotification))
+		})
+	}
+}
+
+func TestSaveToInboxAnnounceOfASavedObject(t *testing.T) {
+	tests := []struct {
+		name       string
+		isFollowed bool
+		// noteAge is the time since the publication of the shared note.
+		noteAge time.Duration
+		// isNoteShown tells whether the stream shows the note itself.
+		isNoteShown bool
+		// hasRecentShare tells whether the stream already shows a recent share of the note.
+		hasRecentShare bool
+		wantHidden     string
+	}{
+		{name: "from a followed actor", isFollowed: true, noteAge: 2 * time.Hour, isNoteShown: true, wantHidden: "0"},
+		{name: "from another actor", noteAge: 2 * time.Hour, wantHidden: "1"},
+		{name: "of a recent post", isFollowed: true, isNoteShown: true, wantHidden: "1"},
+		{name: "of a recent post that is hidden", isFollowed: true, wantHidden: "0"},
+		{name: "after another share", isFollowed: true, noteAge: 2 * time.Hour, hasRecentShare: true, wantHidden: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			if tt.isFollowed {
+				saveFollowing(t, s, alice)
+			}
+			note := inboxRow(alice, noteObject(remoteNoteID, remoteActorID, remoteThreadID, nil))
+			note.APPublishedAtColumn = time.Now().UTC().Add(-tt.noteAge)
+			note.IsHiddenFromStream = !tt.isNoteShown
+			insertAndCommit(t, s, note)
+			if tt.hasRecentShare {
+				share := inboxRow(alice, activity("Announce", "earlier", remoteNoteID))
+				share.RelatesToInboxObjectID = &note.ID
+				share.APPublishedAtColumn = time.Now().UTC()
+				insertAndCommit(t, s, share)
+			}
+
+			deliver(t, s, activity("Announce", "announce", remoteNoteID))
+
+			checkCommitted(t, `SELECT is_hidden_from_stream FROM inbox
+				WHERE ap_id = 'https://remote.test/activities/announce'`, tt.wantHidden)
+		})
+	}
+}
+
+func TestSaveToInboxAnnounceOfAnUnknownObject(t *testing.T) {
+	const noteURL = "http://remote.test/notes/2"
+	tests := []struct {
+		name         string
+		hidesShares  bool
+		isBlocked    bool
+		wantNote     []string
+		wantAnnounce string
+	}{
+		{name: "shown", wantNote: []string{"1"}, wantAnnounce: "0"},
+		{name: "shares of the actor are hidden", hidesShares: true, wantNote: []string{"1"}, wantAnnounce: "1"},
+		{name: "blocked author", isBlocked: true, wantAnnounce: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			saveFollowing(t, s, alice)
+			author := saveBob(t, s)
+			author.IsBlocked = tt.isBlocked
+			alice.AreAnnouncesHiddenFromStream = tt.hidesShares
+			ctx := context.Background()
+			if err := s.Update(ctx, author, "is_blocked"); err != nil {
+				t.Fatalf("want: Session.Update() of the author returns no error; got: %v", err)
+			}
+			if err := s.Update(ctx, alice, "are_announces_hidden_from_stream"); err != nil {
+				t.Fatalf("want: Session.Update() of the actor returns no error; got: %v", err)
+			}
+			if err := s.Commit(ctx); err != nil {
+				t.Fatalf("want: Session.Commit() returns no error; got: %v", err)
+			}
+			setHTTPSig(t)
+			testserver.NewProxy(t, map[string]testserver.Response{
+				"remote.test/notes/2": jsonBody(t, noteObject(noteURL, bobID, remoteThreadID, nil)),
+			})
+
+			deliver(t, s, activity("Announce", "announce", noteURL))
+
+			checkCommitted(t, "SELECT is_hidden_from_stream FROM inbox WHERE ap_type = 'Note'", tt.wantNote...)
+			checkCommitted(t, "SELECT is_hidden_from_stream FROM inbox WHERE ap_type = 'Announce'",
+				tt.wantAnnounce)
+		})
+	}
+}
+
+func TestPrefetchActorOutbox(t *testing.T) {
+	s, alice := openBoxes(t)
+	setHTTPSig(t)
+	const outboxURL = "http://remote.test/users/alice/outbox"
+	alice.ActorObject["outbox"] = outboxURL
+
+	routes := map[string]testserver.Response{}
+	items := []any{}
+	// addItem adds an activity to the outbox.
+	addItem := func(name, apType string, object any) {
+		id := "http://remote.test/activities/" + name
+		raw := activity(apType, name, object)
+		raw["id"] = id
+		routes["remote.test/activities/"+name] = jsonBody(t, raw)
+		items = append(items, id)
+	}
+	addItem("like", "Like", remoteNoteID)
+	// The first note is a reply. The sixth is after the limit of 5.
+	for _, name := range []string{"1", "2", "3", "4", "5", "6"} {
+		changes := RawObject{}
+		if name == "1" {
+			changes["inReplyTo"] = remoteNoteID
+		}
+		note := noteObject("https://remote.test/notes/p"+name, remoteActorID, remoteThreadID, changes)
+		addItem(name, "Create", map[string]any(note))
+	}
+	routes["remote.test/users/alice/outbox"] = jsonBody(t, RawObject{
+		"type": "OrderedCollection", "orderedItems": items,
+	})
+	testserver.NewProxy(t, routes)
+	ctx := context.Background()
+
+	if err := prefetchActorOutbox(ctx, s, alice); err != nil {
+		t.Fatalf("want: prefetchActorOutbox() returns no error; got: %v", err)
+	}
+	if err := s.Commit(ctx); err != nil {
+		t.Fatalf("want: Session.Commit() returns no error; got: %v", err)
+	}
+
+	checkCommitted(t, "SELECT substr(ap_id, -2) || ',' || is_hidden_from_stream FROM inbox ORDER BY id",
+		"p1,1", "p2,0", "p3,0", "p4,0", "p5,0")
 }
 
 func TestSendCreate(t *testing.T) {
@@ -2132,4 +2891,228 @@ func TestSendSelfDestruct(t *testing.T) {
 	checkDeliveries(t,
 		delivery{Recipient: sharedInboxURL, Type: "Delete", APID: deleteIDs[0]},
 		delivery{Recipient: aliceInbox, Type: "Delete", APID: deleteIDs[0]})
+}
+
+const (
+	daveID         = "https://remote.test/users/dave"
+	forwardedReply = "https://remote.test/notes/reply"
+)
+
+// saveForwardFollowers makes four followers: the actor author, two actors with one
+// shared inbox, and dave, who has no shared inbox.
+func saveForwardFollowers(t testing.TB, s *database.Session, author *Actor) {
+	t.Helper()
+	saveFollower(t, s, author)
+	saveFollower(t, s, saveRecipient(t, s, bobID, bobHandle, sharedInboxURL))
+	saveFollower(t, s, saveRecipient(t, s, carolID, carolHandle, sharedInboxURL))
+	saveFollower(t, s, saveRecipient(t, s, daveID, "@dave@remote.test", ""))
+}
+
+// deliverSignedFrom calls SaveToInbox with raw, which has an LD signature that cannot be
+// verified, sent by senderID. A sender other than the actor of raw makes SaveToInbox
+// fetch raw from its ID, so the proxy serves it there.
+func deliverSignedFrom(t testing.TB, s *database.Session, raw RawObject, route, senderID string) {
+	t.Helper()
+	setHTTPSig(t)
+	testserver.NewProxy(t, map[string]testserver.Response{route: jsonBody(t, raw)})
+	if err := SaveToInbox(context.Background(), s, raw, senderID); err != nil {
+		t.Fatalf("want: SaveToInbox(%v, %q) returns no error; got: %v", raw, senderID, err)
+	}
+}
+
+func TestSaveToInboxFollowIsAccepted(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, _ := openBoxes(t)
+	saveRecipient(t, s, bobID, bobHandle, sharedInboxURL)
+	follow := activity("Follow", "follow", mediaBaseURL)
+	follow["actor"] = bobID
+
+	if err := SaveToInbox(context.Background(), s, follow, bobID); err != nil {
+		t.Fatalf("want: SaveToInbox(%v) returns no error; got: %v", follow, err)
+	}
+
+	const followID = "https://remote.test/activities/follow"
+	checkCommitted(t, `SELECT f.ap_actor_id || ', ' || i.ap_id FROM follower f
+		JOIN inbox i ON i.id = f.inbox_object_id`, bobID+", "+followID)
+	checkCommitted(t, `SELECT o.ap_type || ', ' || json_extract(o.ap_object, '$.actor') || ', ' ||
+		o.activity_object_ap_id || ', ' || i.ap_id FROM outbox o
+		JOIN inbox i ON i.id = o.relates_to_inbox_object_id`,
+		"Accept, "+mediaBaseURL+", "+followID+", "+followID)
+	// The Accept goes to the inbox of the actor, not to its shared inbox.
+	checkDeliveries(t, delivery{Recipient: bobInbox, Type: "Accept"})
+	checkCommitted(t, notificationRowsQuery,
+		string(NotificationTypeNewFollower)+" actor="+bobID+" outbox=- inbox=-")
+}
+
+func TestSaveToInboxMove(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	undoOld := delivery{Recipient: aliceInbox, Type: "Undo"}
+	tests := []struct {
+		name              string
+		followsNewAccount bool
+		wantDeliveries    []delivery
+		wantNewFollows    []string
+		// wantFollowing is the following collection after the Move. A new Follow adds
+		// no row before its Accept.
+		wantFollowing []string
+	}{
+		{
+			name:           "follows the new account",
+			wantDeliveries: []delivery{undoOld, {Recipient: bobInbox, Type: "Follow"}},
+			wantNewFollows: []string{bobID + ", " + bobID},
+		},
+		{
+			name: "already follows the new account", followsNewAccount: true,
+			wantDeliveries: []delivery{undoOld},
+			wantFollowing:  []string{bobID},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			saveFollowing(t, s, alice)
+			bob := savedActor(t, remoteActorObject(RawObject{
+				"id": bobID, "inbox": bobID + "/inbox",
+				"endpoints":   map[string]any{"sharedInbox": sharedInboxURL},
+				"alsoKnownAs": []any{remoteActorID},
+			}), 0)
+			insertAndCommit(t, s, bob)
+			if tt.followsNewAccount {
+				follow := outboxRow(RawObject{
+					"id": mediaBaseURL + "/o/follow-new", "type": "Follow", "object": bobID,
+				})
+				follow.RelatesToActorID = &bob.ID
+				insertAndCommit(t, s, follow)
+				insertAndCommit(t, s, &Following{
+					ActorID: bob.ID, OutboxObjectID: follow.ID, APActorID: bobID,
+				})
+			}
+			move := activity("Move", "move", remoteActorID)
+			move["target"] = bobID
+
+			deliver(t, s, move)
+
+			// In the order of the original: the Undo comes before the new Follow.
+			diff := cmp.Diff(tt.wantDeliveries, queuedDeliveries(t),
+				cmpopts.IgnoreFields(delivery{}, "APID"))
+			if diff != "" {
+				t.Errorf("the queued deliveries returned diff (-want,+got):\n%s", diff)
+			}
+			checkCommitted(t, `SELECT u.ap_type || ', ' || u.activity_object_ap_id || ', ' ||
+				old.is_deleted FROM outbox old
+				JOIN outbox u ON u.id = old.undone_by_outbox_object_id
+				WHERE u.relates_to_outbox_object_id = old.id`,
+				"Undo, "+mediaBaseURL+"/o/follow, 1")
+			checkCommittedWith(t, `SELECT activity_object_ap_id || ', ' || a.ap_id FROM outbox
+				JOIN actor a ON a.id = outbox.relates_to_actor_id
+				WHERE ap_type = 'Follow' AND outbox.ap_id NOT IN (?, ?)`,
+				[]any{mediaBaseURL + "/o/follow", mediaBaseURL + "/o/follow-new"}, tt.wantNewFollows...)
+			checkCommitted(t, followingQuery, tt.wantFollowing...)
+			checkCommitted(t, notificationRowsQuery, string(NotificationTypeMove)+" actor="+bobID+
+				" outbox=- inbox=https://remote.test/activities/move")
+		})
+	}
+}
+
+func TestSaveToInboxPollAnswerSendsUpdate(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openBoxes(t)
+	saveFollower(t, s, alice)
+	saveFollower(t, s, saveRecipient(t, s, bobID, bobHandle, sharedInboxURL))
+	option := map[string]any{
+		"type": "Note", "name": "yes",
+		"replies": map[string]any{"type": "Collection", "totalItems": 0},
+	}
+	insertAndCommit(t, s, outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID, RawObject{
+		"type": "Question", "oneOf": []any{option}, "votersCount": 0,
+		"endTime": "2999-01-01T00:00:00Z", "cc": []any{localFollowers},
+	})))
+	vote := noteObject(remoteNoteID, remoteActorID, localThreadID, RawObject{
+		"inReplyTo": localNoteID, "name": "yes", "content": nil, "to": []any{mediaBaseURL},
+	})
+
+	deliver(t, s, activity("Create", "create", map[string]any(vote)))
+
+	// The poll itself is delivered, to the shared inboxes of the followers.
+	checkDeliveries(t,
+		delivery{Recipient: sharedInboxURL, Type: "Question"},
+		delivery{Recipient: aliceInbox, Type: "Question"})
+}
+
+func TestSaveToInboxForwardsLocalReply(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	const createID = "http://remote.test/activities/create"
+	forwarded := delivery{Recipient: sharedInboxURL, InboxAPID: createID}
+	toDave := delivery{Recipient: daveID + "/inbox", InboxAPID: createID}
+	tests := []struct {
+		name   string
+		sender string
+		want   []delivery
+	}{
+		{
+			name: "from its actor", sender: remoteActorID,
+			want: []delivery{forwarded, toDave},
+		},
+		{
+			name: "forwarded by a follower", sender: daveID,
+			want: []delivery{forwarded},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			saveLocalNote(t, s)
+			saveForwardFollowers(t, s, alice)
+			note := noteObject(forwardedReply, remoteActorID, localThreadID,
+				RawObject{"inReplyTo": localNoteID})
+			create := activity("Create", "create", map[string]any(note))
+			create["id"] = createID
+			create["signature"] = map[string]any{"type": "RsaSignature2017"}
+
+			deliverSignedFrom(t, s, create, "remote.test/activities/create", tt.sender)
+
+			checkDeliveries(t, tt.want...)
+		})
+	}
+}
+
+func TestSaveToInboxForwardsDeleteOfLocalReply(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	const deleteID = "http://remote.test/activities/delete"
+	forwarded := delivery{Recipient: sharedInboxURL, InboxAPID: deleteID}
+	toDave := delivery{Recipient: daveID + "/inbox", InboxAPID: deleteID}
+	tests := []struct {
+		name   string
+		sender string
+		want   []delivery
+	}{
+		{
+			name: "from its actor", sender: remoteActorID,
+			want: []delivery{forwarded, toDave},
+		},
+		{
+			name: "forwarded by a follower", sender: daveID,
+			want: []delivery{forwarded},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			localNote := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID, nil))
+			localNote.RepliesCount = 1
+			insertAndCommit(t, s, localNote)
+			insertAndCommit(t, s, inboxRow(alice, noteObject(forwardedReply, remoteActorID,
+				localThreadID, RawObject{"inReplyTo": localNoteID})))
+			saveForwardFollowers(t, s, alice)
+			del := activity("Delete", "delete", forwardedReply)
+			del["id"] = deleteID
+			del["signature"] = map[string]any{"type": "RsaSignature2017"}
+
+			deliverSignedFrom(t, s, del, "remote.test/activities/delete", tt.sender)
+
+			checkDeliveries(t, tt.want...)
+			checkCommittedWith(t, "SELECT is_deleted FROM inbox WHERE ap_id = ?", []any{forwardedReply}, "1")
+			checkCommitted(t, "SELECT replies_count FROM outbox", "0")
+		})
+	}
 }
