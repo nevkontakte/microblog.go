@@ -267,13 +267,14 @@ fake federation peer).
 
 ## Model plan (your decision at this gate)
 
-| Phase                             | Recommended                                                                                 | Why                                                                              |
-| --------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Rulebook authorship + amendments  | `claude-opus-5-5`                                                                           | One-time work. A wrong storage-format or signature rule spreads into every file. |
-| Judge build (00b) + its reviewers | `claude-opus-5-5`                                                                           | The judge is the exit condition. A comparator bug produces false verdicts.       |
-| Skeptic reviewers (Step 1/3)      | `claude-opus-5-5` for `httpsig/ldsig/models/boxes/indieauth`. `claude-sonnet-5-5` elsewhere | Protocol and storage sites are where a silent divergence breaks federation.      |
-| Translation implementers          | `claude-sonnet-5-5`                                                                         | High volume, and two reviewers plus `go build` stand behind them.                |
-| Fixers                            | `claude-sonnet-5-5`                                                                         | The compiler and the judge are the real referees.                                |
+| Phase                              | Recommended                                                                                 | Why                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Rulebook authorship + amendments   | `claude-opus-5-5`                                                                           | One-time work. A wrong storage-format or signature rule spreads into every file.             |
+| Judge build (00b) + its reviewers  | `claude-opus-5-5`                                                                           | The judge is the exit condition. A comparator bug produces false verdicts.                   |
+| Skeptic reviewers (Step 1/3)       | `claude-opus-5-5` for `httpsig/ldsig/models/boxes/indieauth`. `claude-sonnet-5-5` elsewhere | Protocol and storage sites are where a silent divergence breaks federation.                  |
+| Review judge (translation, step 3) | `claude-opus-5-5`                                                                           | A wrong verdict drops a real finding or sends a false one to the fixer. It reads few tokens. |
+| Translation implementers           | `claude-sonnet-5-5`                                                                         | High volume, and two reviewers plus `go build` stand behind them.                            |
+| Fixers                             | `claude-sonnet-5-5`                                                                         | The compiler and the judge are the real referees.                                            |
 
 ## Verdict
 
