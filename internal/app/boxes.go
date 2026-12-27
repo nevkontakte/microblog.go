@@ -230,6 +230,7 @@ func SendBlock(ctx context.Context, dbSession *database.Session, apActorID strin
 		actor.APID())
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		// The actor is not followed.
 	case err != nil:
 		return fmt.Errorf("query the Follow of %s: %w", apActorID, err)
 	default:
@@ -247,6 +248,7 @@ func SendBlock(ctx context.Context, dbSession *database.Session, apActorID strin
 		actor.APID())
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		// The actor is not a follower.
 	case err != nil:
 		return fmt.Errorf("query the follower %s: %w", apActorID, err)
 	default:
@@ -278,7 +280,8 @@ func SendBlock(ctx context.Context, dbSession *database.Session, apActorID strin
 		return fmt.Errorf("save the Block of %s: %w", apActorID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Block of %s: the new outbox object has no ID",
+			apActorID)
 	}
 
 	inboxURL, err := actor.InboxURL()
@@ -366,7 +369,8 @@ func SendLike(ctx context.Context, dbSession *database.Session, apObjectID strin
 		return fmt.Errorf("save the Like of %s: %w", apObjectID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Like of %s: the new outbox object has no ID",
+			apObjectID)
 	}
 
 	inboxObject.LikedViaOutboxObjectAPID = &outboxObject.APIDColumn
@@ -454,7 +458,8 @@ func SendAnnounce(ctx context.Context, dbSession *database.Session, apObjectID s
 		return fmt.Errorf("save the Announce of %s: %w", apObjectID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Announce of %s: the new outbox object has no ID",
+			apObjectID)
 	}
 
 	inboxObject.AnnouncedViaOutboxObjectAPID = &outboxObject.APIDColumn
@@ -520,7 +525,8 @@ func SendFollowNoCommit(
 		return fmt.Errorf("save the Follow of %s: %w", apActorID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Follow of %s: the new outbox object has no ID",
+			apActorID)
 	}
 
 	inboxURL, err := actor.InboxURL()
@@ -586,7 +592,8 @@ func sendUndo(ctx context.Context, dbSession *database.Session, apObjectID strin
 		return fmt.Errorf("save the Undo of %s: %w", apObjectID, err)
 	}
 	if outboxObject.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: save the Undo of %s: the new outbox object has no ID",
+			apObjectID)
 	}
 
 	outboxObjectToUndo.UndoneByOutboxObjectID = &outboxObject.ID
@@ -730,7 +737,8 @@ func sendUndo(ctx context.Context, dbSession *database.Session, apObjectID strin
 		}
 
 	default:
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: cannot undo the %s activity %s",
+			outboxObjectToUndo.APTypeColumn, apObjectID)
 	}
 
 	// called should commit
@@ -1495,7 +1503,7 @@ func sendAccept(
 		return fmt.Errorf("save the Accept of %s: %w", inboxObject.APIDColumn, err)
 	}
 	if outboxActivity.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: the Accept of %s has no ID", inboxObject.APIDColumn)
 	}
 	inboxURL, err := fromActor.InboxURL()
 	if err != nil {
@@ -1556,7 +1564,7 @@ func sendReject(
 	ctx context.Context, dbSession *database.Session, fromActor *Actor,
 	inboxObject *InboxObject,
 ) error {
-	// Reply with an Accept
+	// Reply with a Reject
 	replyID := AllocateOutboxID()
 	reply := RawObject{
 		"@context": ASCtx,
@@ -1571,7 +1579,7 @@ func sendReject(
 		return fmt.Errorf("save the Reject of %s: %w", inboxObject.APIDColumn, err)
 	}
 	if outboxActivity.ID == 0 {
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: the Reject of %s has no ID", inboxObject.APIDColumn)
 	}
 	inboxURL, err := fromActor.InboxURL()
 	if err != nil {
@@ -1953,4 +1961,4 @@ func GetRepliesTree(
 	return rootNode, nil
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
