@@ -1,7 +1,6 @@
 package judge
 
 import (
-	"bytes"
 	"crypto/hmac"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -10,8 +9,6 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
-	"image"
-	"image/png"
 	"net/http"
 	"net/url"
 	"os"
@@ -627,11 +624,14 @@ func today() int64 { return time.Now().Unix() / 86400 }
 
 // smallPNG is a 2×2 image, so the original makes a thumbnail of it.
 func smallPNG() []byte {
-	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
-		panic(err) // an encode to memory can't fail
-	}
-	return b.Bytes()
+	// Fixed bytes: the output of image/png changes between Go versions (compress/flate),
+	// and the hash of the upload is on the wire. This is the black 2x2 gray PNG that
+	// Go 1.26 writes.
+	return []byte("\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52" +
+		"\x00\x00\x00\x02\x00\x00\x00\x02\x08\x00\x00\x00\x00\x57\xdd\x52" +
+		"\xf8\x00\x00\x00\x12\x49\x44\x41\x54\x78\x9c\x62\x62\x60\x60\x62" +
+		"\x60\x00\x04\x00\x00\xff\xff\x00\x18\x00\x05\x78\x8c\x8e\xf8\x00" +
+		"\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82")
 }
 
 // Client apps: IndieAuth, Micropub and other APIs, as a third-party client
