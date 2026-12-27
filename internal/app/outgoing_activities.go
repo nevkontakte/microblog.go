@@ -71,13 +71,15 @@ func isLocalActorUpdated(ctx context.Context) (bool, error) {
 	}
 	actorHashCache := filepath.Join(config.RootDir, "data", "local_actor_hash.dat")
 
-	if _, err := os.Stat(actorHashCache); errors.Is(err, fs.ErrNotExist) {
+	_, err = os.Stat(actorHashCache)
+	if errors.Is(err, fs.ErrNotExist) {
 		slog.InfoContext(ctx, "Initializing local actor hash cache")
 		if err := os.WriteFile(actorHashCache, actorHash, 0o666); err != nil {
 			return false, fmt.Errorf("initialize the hash cache of the local actor: %w", err)
 		}
 		return false, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return false, fmt.Errorf("stat the hash cache of the local actor: %w", err)
 	}
 
@@ -164,28 +166,6 @@ type NewOutgoingActivityOptions struct {
 	WebmentionTarget *string
 }
 
-// selectOutgoingActivity reads all the columns of a delivery. A query adds its WHERE
-// clause, and scans a row into outgoingActivityDest.
-const selectOutgoingActivity = `SELECT outgoing_activity.id, outgoing_activity.created_at,
-	outgoing_activity.recipient, outgoing_activity.outbox_object_id,
-	outgoing_activity.inbox_object_id, outgoing_activity.webmention_target,
-	outgoing_activity.tries, outgoing_activity.next_try, outgoing_activity.last_try,
-	outgoing_activity.last_status_code, outgoing_activity.last_response,
-	outgoing_activity.is_sent, outgoing_activity.is_errored, outgoing_activity.error
-	FROM outgoing_activity
-`
-
-// outgoingActivityDest gives the scan destinations of a selectOutgoingActivity row, which
-// set the fields of a.
-func outgoingActivityDest(a *OutgoingActivity) []any {
-	return []any{
-		&a.ID, database.Time(&a.CreatedAt), &a.Recipient, &a.OutboxObjectID, &a.InboxObjectID,
-		&a.WebmentionTarget, &a.Tries, database.NullTime(&a.NextTry),
-		database.NullTime(&a.LastTry), &a.LastStatusCode, &a.LastResponse, &a.IsSent,
-		&a.IsErrored, &a.Error,
-	}
-}
-
 // NewOutgoingActivity adds a delivery of an activity to recipient, and returns the new row
 // with the values of the database. recipient is the URL of an inbox, or the target of a
 // Webmention. It flushes the session, and does not commit.
@@ -236,8 +216,6 @@ func NewOutgoingActivity(
 // does not fit in an int.
 func parseRetryAfter(retryAfter string) (*time.Time, error) {
 	// Retry-After: 120
-	// BUG(port): a number so large that the time is out of range raises OverflowError in an
-	// except clause of the caller, so it stops the worker.
 	trimmed := strings.TrimSpace(retryAfter)
 	seconds, err := strconv.Atoi(trimmed)
 	// Atoi reports ErrRange before it reads the rest of the string, so test that the value is
@@ -271,6 +249,8 @@ func parseRetryAfter(retryAfter string) (*time.Time, error) {
 	now := datetime.Now()
 	earliest := time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC).Unix() - now.Unix()
 	latest := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC).Unix() - now.Unix()
+	// BUG(port): a number so large that the time is out of range raises OverflowError in an
+	// except clause of the caller, so it stops the worker.
 	if int64(seconds) < earliest || int64(seconds) > latest {
 		return nil, fmt.Errorf("add the Retry-After %q to now: date value out of range", retryAfter)
 	}
@@ -296,13 +276,13 @@ func setNextTry(outgoingActivity *OutgoingActivity, nextTry *time.Time) {
 	if outgoingActivity.Tries >= maxRetries {
 		outgoingActivity.IsErrored = true
 		outgoingActivity.NextTry = nil
-	} else {
-		if nextTry == nil {
-			backoff := expBackoff(outgoingActivity.Tries)
-			nextTry = &backoff
-		}
-		outgoingActivity.NextTry = nextTry
+		return
 	}
+	if nextTry == nil {
+		backoff := expBackoff(outgoingActivity.Tries)
+		nextTry = &backoff
+	}
+	outgoingActivity.NextTry = nextTry
 }
 
 // FetchNextOutgoingActivity returns the delivery with the earliest next try that is due,
@@ -320,13 +300,11 @@ func FetchNextOutgoingActivity(
 	if err != nil {
 		return nil, fmt.Errorf("count the deliveries that are due: %w", err)
 	}
-	if qCount > 0 {
-		slog.InfoContext(ctx, fmt.Sprintf("%d outgoing activities ready to process", qCount))
-	}
 	if qCount == 0 {
 		// logger.debug("No activities to process")
 		return nil, nil
 	}
+	slog.InfoContext(ctx, fmt.Sprintf("%d outgoing activities ready to process", qCount))
 
 	nextActivity := &OutgoingActivity{}
 	err = dbSession.QueryRow(ctx, outgoingActivityDest(nextActivity),
