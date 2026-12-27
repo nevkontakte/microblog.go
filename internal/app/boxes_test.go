@@ -1,8 +1,5 @@
 // Tests of app/boxes.py, translated in boxes.go.
 //
-// NewOutgoingActivity is not translated yet, so no test here queues a delivery. The send
-// functions are tested only up to their errors, or where the activity has no recipient.
-//
 // These tests adapt tests of the original: TestSaveToInboxCreateOfADeletedObject
 // (test_inbox__create_already_deleted_object), TestSaveToInboxFromABlockedActor
 // (test_inbox__actor_is_blocked), TestSaveToInboxBlock (test_inbox__block_activity),
@@ -2198,7 +2195,6 @@ func checkUndone(t testing.TB, s *database.Session, original *OutboxObject, undo
 }
 
 func TestSendUnblock(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	block := saveBlock(t, s, alice)
 
@@ -2213,7 +2209,6 @@ func TestSendUnblock(t *testing.T) {
 }
 
 func TestSendUnblockUndoesALiveFollow(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	follow := saveFollowOf(t, s, alice, "follow")
 
@@ -2230,7 +2225,6 @@ func TestSendUnblockUndoesALiveFollow(t *testing.T) {
 }
 
 func TestSendBlock(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	tests := []struct {
 		name string
 		// isRelated makes the local actor follow the blocked actor, and the blocked actor
@@ -2345,7 +2339,6 @@ func committedInbox(t testing.TB, s *database.Session, apID string) *InboxObject
 }
 
 func TestSendLike(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	tests := []interactionTest{
 		{name: "saved object", apID: remoteNoteID, isSaved: true},
 		{name: "fetched object", apID: fetchedNoteID},
@@ -2383,7 +2376,6 @@ func TestSendLike(t *testing.T) {
 }
 
 func TestSendAnnounce(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	tests := []struct {
 		interactionTest
 		visibility VisibilityEnum
@@ -2461,7 +2453,6 @@ func checkFollowSent(t testing.TB, s *database.Session, alice *Actor) {
 }
 
 func TestSendFollow(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 
 	if err := SendFollow(context.Background(), s, remoteActorID); err != nil {
@@ -2472,7 +2463,6 @@ func TestSendFollow(t *testing.T) {
 }
 
 func TestSendFollowNoCommit(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 
 	if err := SendFollowNoCommit(context.Background(), s, remoteActorID); err != nil {
@@ -2504,7 +2494,6 @@ func saveInteraction(
 }
 
 func TestSendUndoOfALike(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	_, like := saveInteraction(t, s, alice, localActivity("Like", "like", remoteNoteID))
 
@@ -2521,7 +2510,6 @@ func TestSendUndoOfALike(t *testing.T) {
 }
 
 func TestSendUndoOfAnAnnounce(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	announceActivity := func() RawObject {
 		announce := localActivity("Announce", "announce", remoteNoteID)
@@ -2550,7 +2538,6 @@ func TestSendUndoOfAnAnnounce(t *testing.T) {
 }
 
 func TestSendUndoOfAFollow(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	follow := saveFollowOf(t, s, alice, "follow")
 	saveFollowOf(t, s, saveBob(t, s), "follow-bob")
@@ -2588,7 +2575,6 @@ const reviewQuery = `SELECT 'accepted=' || coalesce(is_accepted, '-') ||
 	WHERE notification_type = 'PENDING_INCOMING_FOLLOWER'`
 
 func TestSendAccept(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	follow, notificationID := saveFollowRequest(t, s, alice)
 
@@ -2635,7 +2621,6 @@ func followerRows(t testing.TB, s *database.Session) []Follower {
 }
 
 func TestSendReject(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openSending(t)
 	follow, notificationID := saveFollowRequest(t, s, alice)
 
@@ -2696,7 +2681,6 @@ func newLinkedPages(t testing.TB) {
 }
 
 func TestSendCreateDeliveries(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	tests := []struct {
 		name       string
 		visibility VisibilityEnum
@@ -2751,7 +2735,6 @@ func TestSendCreateDeliveries(t *testing.T) {
 }
 
 func TestSendCreateWebmentions(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	tests := []struct {
 		name       string
 		visibility VisibilityEnum
@@ -2785,7 +2768,6 @@ func TestSendCreateWebmentions(t *testing.T) {
 }
 
 func TestSendDeleteDeliveries(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openBoxes(t)
 	saveFollower(t, s, alice)
 	// bob is not a follower, but was a recipient of the deleted note.
@@ -2808,7 +2790,6 @@ func TestSendDeleteDeliveries(t *testing.T) {
 }
 
 func TestSendUpdateDeliveries(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openBoxes(t)
 	newLinkedPages(t)
 	saveFollower(t, s, alice)
@@ -2833,7 +2814,6 @@ func TestSendUpdateDeliveries(t *testing.T) {
 }
 
 func TestSendVoteDeliveries(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openBoxes(t)
 	// A follower does not get the votes.
 	saveFollower(t, s, saveBob(t, s))
@@ -2866,7 +2846,6 @@ func TestSendVoteDeliveries(t *testing.T) {
 }
 
 func TestSendSelfDestruct(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	// The Delete goes to all known actors, not only to the followers: there are none here.
 	s, _ := openBoxes(t)
 	saveRecipient(t, s, bobID, bobHandle, sharedInboxURL)
@@ -2921,7 +2900,6 @@ func deliverSignedFrom(t testing.TB, s *database.Session, raw RawObject, route, 
 }
 
 func TestSaveToInboxFollowIsAccepted(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, _ := openBoxes(t)
 	saveRecipient(t, s, bobID, bobHandle, sharedInboxURL)
 	follow := activity("Follow", "follow", mediaBaseURL)
@@ -2945,7 +2923,6 @@ func TestSaveToInboxFollowIsAccepted(t *testing.T) {
 }
 
 func TestSaveToInboxMove(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	undoOld := delivery{Recipient: aliceInbox, Type: "Undo"}
 	tests := []struct {
 		name              string
@@ -3005,7 +2982,7 @@ func TestSaveToInboxMove(t *testing.T) {
 				"Undo, "+mediaBaseURL+"/o/follow, 1")
 			checkCommittedWith(t, `SELECT activity_object_ap_id || ', ' || a.ap_id FROM outbox
 				JOIN actor a ON a.id = outbox.relates_to_actor_id
-				WHERE ap_type = 'Follow' AND outbox.ap_id NOT IN (?, ?)`,
+				WHERE outbox.ap_type = 'Follow' AND outbox.ap_id NOT IN (?, ?)`,
 				[]any{mediaBaseURL + "/o/follow", mediaBaseURL + "/o/follow-new"}, tt.wantNewFollows...)
 			checkCommitted(t, followingQuery, tt.wantFollowing...)
 			checkCommitted(t, notificationRowsQuery, string(NotificationTypeMove)+" actor="+bobID+
@@ -3015,7 +2992,6 @@ func TestSaveToInboxMove(t *testing.T) {
 }
 
 func TestSaveToInboxPollAnswerSendsUpdate(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	s, alice := openBoxes(t)
 	saveFollower(t, s, alice)
 	saveFollower(t, s, saveRecipient(t, s, bobID, bobHandle, sharedInboxURL))
@@ -3040,7 +3016,6 @@ func TestSaveToInboxPollAnswerSendsUpdate(t *testing.T) {
 }
 
 func TestSaveToInboxForwardsLocalReply(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	const createID = "http://remote.test/activities/create"
 	forwarded := delivery{Recipient: sharedInboxURL, InboxAPID: createID}
 	toDave := delivery{Recipient: daveID + "/inbox", InboxAPID: createID}
@@ -3077,7 +3052,6 @@ func TestSaveToInboxForwardsLocalReply(t *testing.T) {
 }
 
 func TestSaveToInboxForwardsDeleteOfLocalReply(t *testing.T) {
-	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
 	const deleteID = "http://remote.test/activities/delete"
 	forwarded := delivery{Recipient: sharedInboxURL, InboxAPID: deleteID}
 	toDave := delivery{Recipient: daveID + "/inbox", InboxAPID: deleteID}
