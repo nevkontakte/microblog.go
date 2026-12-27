@@ -30,8 +30,8 @@ The port renders Markdown with `github.com/yuin/goldmark`.
 
 - The mentions, hashtags, automatic links and code fences of `CustomRenderer` become
   goldmark extensions in `internal/app/source.go`.
-- The HTML output must equal mistletoe's, byte for byte, for the inputs that the judge
-  and the stress test use. That includes newlines and attribute order.
+- The HTML output must equal mistletoe's, byte for byte, for the inputs that the judge and
+  the stress test use. That includes newlines and attribute order.
 - The gap inventory records each known difference between mistletoe 0.9 and goldmark.
   Where goldmark can't match, the BUG rule or a small post-processing step reproduces
   mistletoe's output, with a `BUG(port):` or `TODO(port):` marker.

@@ -46,6 +46,7 @@ The `TODO(port)` markers that only you can decide:
 
 1. **`internal/key`, the formats of RSA keys.** pycryptodome's `import_key` reads many
    formats. The port reads:
+
    - PKCS#1 for our own private key and its public key
    - PKIX and PKCS#1 for the public key of a remote actor. Mastodon sends PKIX.
 
@@ -60,6 +61,7 @@ The `TODO(port)` markers that only you can decide:
    name. Python's directory order is arbitrary, so the winner is too. Go sorts by name, so
    `a.gif` wins. I recommend that you accept this: the original has no defined result.
 4. **`internal/httpclient`, three questions on httpx's input:**
+
    - httpx also reads `ALL_PROXY`. Go's `ProxyFromEnvironment` does not. Does any
      deployment set it?
    - `cgi.parse_header` reads some malformed `Content-Type` values that Go refuses. The

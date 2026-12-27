@@ -8,10 +8,10 @@ Superseded by [0036](0036-translate-in-batches-of-packages.md)
 
 ## Context
 
-The kit's fan-out (`migration-kit/prompts/04-translation-kickoff.md`) translates the files of a batch
-in parallel. In the pilot of the stress test, each agent had to guess the Go API of files
-that did not exist yet. The guesses did not agree. For example, `main.go` used the
-field `WMReply` and `boxes.go` declared `WmReply`
+The kit's fan-out (`migration-kit/prompts/04-translation-kickoff.md`) translates the files
+of a batch in parallel. In the pilot of the stress test, each agent had to guess the Go
+API of files that did not exist yet. The guesses did not agree. For example, `main.go`
+used the field `WMReply` and `boxes.go` declared `WmReply`
 (`migration/stress-test/amendments.md`, S1). A table of all the shared APIs, written in
 advance, was proposed.
 
@@ -27,18 +27,18 @@ The owner rejected the table in the review of
 
 The Go packages have no import cycles (`migration/depmap/package_cycles.txt`). After the
 edges that `migration/depmap/dropped.tsv` drops, two cycles of Python files remain, both
-inside `internal/app`. A search of all the orders of each cycle found the order that
-needs the fewest names in advance:
+inside `internal/app`. A search of all the orders of each cycle found the order that needs
+the fewest names in advance:
 
-| Cycle | Order | Names declared in advance |
-|---|---|---|
-| 1 | `activitypub`, `ap_object`, `models`, `actor`, `httpsig`, `source` | `actor.Actor`, `actor.LOCAL_ACTOR`, `actor.RemoteActor`, `httpsig.auth`, `source.dedup_tags`, `source.hashtagify` |
-| 2 | `boxes`, `outgoing_activities` | `outgoing_activities.new_outgoing_activity` |
+| Cycle | Order                                                              | Names declared in advance                                                                                         |
+| ----- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
+| 1     | `activitypub`, `ap_object`, `models`, `actor`, `httpsig`, `source` | `actor.Actor`, `actor.LOCAL_ACTOR`, `actor.RemoteActor`, `httpsig.auth`, `source.dedup_tags`, `source.hashtagify` |
+| 2     | `boxes`, `outgoing_activities`                                     | `outgoing_activities.new_outgoing_activity`                                                                       |
 
 ## Decision
 
-- The translation does one file at a time, in the order of
-  `migration/depmap/order.txt`. Inside a cycle, it uses the order of the table.
+- The translation does one file at a time, in the order of `migration/depmap/order.txt`.
+  Inside a cycle, it uses the order of the table.
 - Before a cycle starts, the 7 names are declared in the Go files that own them. Each
   declaration has the signature of a one-to-one translation, the members that the earlier
   files of the cycle use, and a body that panics with `TODO(port)`. The owner reviews the

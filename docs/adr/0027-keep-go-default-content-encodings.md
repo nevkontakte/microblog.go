@@ -24,9 +24,9 @@ with gzip or without an encoding, which Go reads. The content that the port rece
 then the same as the original's; only the request header differs.
 
 The rulebook allows a tolerated difference only with the owner's approval and an ADR
-(`migration/RULEBOOK.md` §0). The owner chose Go's default in the review of the
-inventory ([#40](https://github.com/nevkontakte/microblog.go/pull/40)): "This should not
-be a problem in practice."
+(`migration/RULEBOOK.md` §0). The owner chose Go's default in the review of the inventory
+([#40](https://github.com/nevkontakte/microblog.go/pull/40)): "This should not be a
+problem in practice."
 
 ## Decision
 

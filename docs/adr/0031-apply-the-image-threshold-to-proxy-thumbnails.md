@@ -15,8 +15,8 @@ covers uploads only (`app/uploads.py`).
 The media proxy also re-encodes images. `serve_proxy_media_resized` (`app/main.py`)
 resizes a remote image with `Image.thumbnail` and saves it as lossy WebP at quality 80. No
 Go encoder gives the same bytes. Both translations of the stress test wrote a valid WebP
-with near-identical pixels, and so both broke the rulebook's rule on tolerated
-differences (`migration/stress-test/diff-main.tsv`, D28).
+with near-identical pixels, and so both broke the rulebook's rule on tolerated differences
+(`migration/stress-test/diff-main.tsv`, D28).
 
 The owner approved the extension in the review of
 [#43](https://github.com/nevkontakte/microblog.go/pull/43) (S8).

@@ -6,7 +6,8 @@ Date: 2026-12-23
 
 Accepted
 
-Amends [0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
+Amends
+[0044](0044-access-sqlite-through-database-sql-with-a-transaction-from-the-first-write.md)
 
 ## Context
 
@@ -22,8 +23,8 @@ Alembic adds a new column at the end of a table. In a database that the original
 `outbox.slug` and `outbox.conversation` are the last columns, but they are not the last
 fields of the model. So `SELECT *` with a fixed list of destinations is not safe.
 
-A shared column list for each model, with a method that gives the destinations in the
-same order, has these problems:
+A shared column list for each model, with a method that gives the destinations in the same
+order, has these problems:
 
 - A swap of two columns of the same type, in the list or in the method, reads the wrong
   data, and the compiler and the tests do not see it.
@@ -46,8 +47,8 @@ err := s.QueryRow(ctx,
 	apID)
 ```
 
-- The column list and the destinations are in the same order. For one row, they are in
-  the same call. For many rows, `Session.Query` has the column list, and the `Scan` in the
+- The column list and the destinations are in the same order. For one row, they are in the
+  same call. For many rows, `Session.Query` has the column list, and the `Scan` in the
   loop that follows it has the destinations:
 
   ```go

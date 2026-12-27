@@ -24,8 +24,8 @@ Pillow's. The stored file, the thumbnail and the blurhash computed from the stor
 then differ from the original's. The gap inventory records this
 (`migration/inventory.tsv`, `app/uploads.py`, `save_upload`).
 
-The rulebook allows a tolerated difference only with the owner's explicit approval and
-an ADR (`migration/RULEBOOK.md` §0). The owner approved this one in the review of the
+The rulebook allows a tolerated difference only with the owner's explicit approval and an
+ADR (`migration/RULEBOOK.md` §0). The owner approved this one in the review of the
 inventory ([#40](https://github.com/nevkontakte/microblog.go/pull/40)).
 
 ## Decision
@@ -33,17 +33,19 @@ inventory ([#40](https://github.com/nevkontakte/microblog.go/pull/40)).
 - The port keeps steps 1 and 2 exactly: it applies the EXIF orientation and stores no
   metadata. Palette images lose their palette as in the original (a `BUG(port)` in the
   inventory).
-- The port re-encodes JPEG and WebP with its own encoders (JPEG at quality 75, as
-  Pillow's default), and computes the blurhash from its own re-encoded file.
-- The stored bytes and the blurhash of a lossy image need not equal the original's.
-  Their pixels must be equal within a noise threshold:
-  - Images: decode both and compare per channel. The peak signal-to-noise ratio must be
-    at least 35 dB.
+- The port re-encodes JPEG and WebP with its own encoders (JPEG at quality 75, as Pillow's
+  default), and computes the blurhash from its own re-encoded file.
+- The stored bytes and the blurhash of a lossy image need not equal the original's. Their
+  pixels must be equal within a noise threshold:
+
+  - Images: decode both and compare per channel. The peak signal-to-noise ratio must be at
+    least 35 dB.
   - Blurhash: decode both strings to their 4×3 color components. Each component must be
     within 5% of the full range.
 
-  The judge normalizes attachment bytes and blurhashes of lossy images with these
-  checks, and nothing else. Lossless images and every other field stay exact.
+  The judge normalizes attachment bytes and blurhashes of lossy images with these checks,
+  and nothing else. Lossless images and every other field stay exact.
+
 - A change of either threshold needs the owner's approval, recorded here.
 
 ## Consequences

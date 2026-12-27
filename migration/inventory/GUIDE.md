@@ -9,15 +9,15 @@ confirms that a default applies to this site.
 
 Tab-separated, seven columns, no tabs or newlines inside a field:
 
-| Column | Content |
-|---|---|
-| `file` | the source file, as in `sites.tsv` |
-| `symbol` | the enclosing function or class, as in `sites.tsv` |
-| `source_construct` | `L<line>: ` and the construct, for example `L196: raise ObjectIsGoneError(url, resp)`. The line makes the key unique. |
-| `classification` | one value from the category's list below, or `UNKNOWN` |
-| `target_translation` | the Go translation that an implementer types, specific to this site |
-| `evidence` | `file:line` citations: where the value is created, where it changes, where it escapes. For a rulebook default, the line that shows the default applies. |
-| `status` | `proposed` (classifier), then `confirmed`, `revised` or `unknown` |
+| Column               | Content                                                                                                                                                 |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `file`               | the source file, as in `sites.tsv`                                                                                                                      |
+| `symbol`             | the enclosing function or class, as in `sites.tsv`                                                                                                      |
+| `source_construct`   | `L<line>: ` and the construct, for example `L196: raise ObjectIsGoneError(url, resp)`. The line makes the key unique.                                   |
+| `classification`     | one value from the category's list below, or `UNKNOWN`                                                                                                  |
+| `target_translation` | the Go translation that an implementer types, specific to this site                                                                                     |
+| `evidence`           | `file:line` citations: where the value is created, where it changes, where it escapes. For a rulebook default, the line that shows the default applies. |
+| `status`             | `proposed` (classifier), then `confirmed`, `revised` or `unknown`                                                                                       |
 
 Paths in `evidence` are relative to `reference/microblog.pub`. Cite lines that you opened.
 Write plain, short English.
@@ -30,8 +30,8 @@ Write plain, short English.
   scalar's absence differs from its zero value at some use.
 - `ZERO_VALUE`: Go `T`, with the zero value standing for `None`. Only when every use
   treats `None` and the zero value the same (cite the uses).
-- `OK_RESULT`: a function that returns `None` for "not found": Go `(T, bool)` or `*T`.
-  Say which.
+- `OK_RESULT`: a function that returns `None` for "not found": Go `(T, bool)` or `*T`. Say
+  which.
 - `NULL_COLUMN`: a nullable model column: `*T` in the row struct (rulebook §2).
 - `DEFAULT_ARG`: a parameter that defaults to `None`: name what the callers pass.
 
@@ -57,16 +57,16 @@ Write plain, short English.
   `session.Insert` at this point. Name the columns.
 - `WRITE_VISIBLE`: as `WRITE_THROUGH`, and a later query in the same session reads the
   change (cite it).
-- `SHARED_OBJECT`: the same row is reached through another reference in the session
-  (the identity map): say which struct to pass along.
+- `SHARED_OBJECT`: the same row is reached through another reference in the session (the
+  identity map): say which struct to pass along.
 - `NOT_A_ROW`: the assignment is on a plain object, not a database row.
 
 ### ROUTE: an HTTP route
 
-- `ROUTE_PLAIN`: the rulebook defaults cover it. Name the method, path, middleware and
-  the explicit calls.
-- `ROUTE_IMPLICIT`: FastAPI does something that the Go code must write out: a 422 body
-  for a missing or empty form or query field, a type conversion of a path parameter, a
+- `ROUTE_PLAIN`: the rulebook defaults cover it. Name the method, path, middleware and the
+  explicit calls.
+- `ROUTE_IMPLICIT`: FastAPI does something that the Go code must write out: a 422 body for
+  a missing or empty form or query field, a type conversion of a path parameter, a
   dependency order, a redirect quoting, a response class. Name each.
 
 ### DATETIME_FORMAT: a datetime formatted as text, or parsed from text
@@ -98,6 +98,6 @@ Write plain, short English.
 
 ## UNKNOWN
 
-When the source doesn't decide a row, classify it `UNKNOWN`. Give the most conservative
-Go translation, with `TODO(port):` and the question, so that an implementer can still
-port it.
+When the source doesn't decide a row, classify it `UNKNOWN`. Give the most conservative Go
+translation, with `TODO(port):` and the question, so that an implementer can still port
+it.

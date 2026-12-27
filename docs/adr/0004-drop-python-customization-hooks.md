@@ -11,13 +11,13 @@ Accepted
 microblog.pub loads user Python code from the data directory: `data/custom_routes.py`
 (`app/config.py:231`, extra HTTP handlers and pages) and `data/stream.py`
 (`app/config.py:283`, a custom stream visibility callback). A Go binary can't execute
-these files. The only equivalents would be an embedded interpreter or a plugin system,
-and neither is worth its cost for a single-user server.
+these files. The only equivalents would be an embedded interpreter or a plugin system, and
+neither is worth its cost for a single-user server.
 
 ## Decision
 
-The Go port supports neither hook. Their presence in `data/` is ignored. The stream
-always uses the default visibility rules.
+The Go port supports neither hook. Their presence in `data/` is ignored. The stream always
+uses the default visibility rules.
 
 ## Consequences
 

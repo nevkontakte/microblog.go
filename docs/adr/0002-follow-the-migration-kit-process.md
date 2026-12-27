@@ -11,9 +11,10 @@ Accepted
 The rewrite covers about 12.5k lines of Python (47 modules, 70 HTTP routes, 16 tables) and
 must not break a live, federating instance. A one-shot rewrite would have no exit
 condition and no way to show that the result behaves like the original. The owner chose
-the [Claude Code Migration Kit](https://github.com/anthropics/code-migration-kit-with-claude-code)
-for this. Its feasibility step (`migration/00-feasibility-report.md`) found that 0 of the 55
-existing tests can judge the Go port as written.
+the
+[Claude Code Migration Kit](https://github.com/anthropics/code-migration-kit-with-claude-code)
+for this. Its feasibility step (`migration/00-feasibility-report.md`) found that 0 of the
+55 existing tests can judge the Go port as written.
 
 ## Decision
 
@@ -30,6 +31,6 @@ and its `CLAUDE.md` is imported by ours. Concretely:
 ## Consequences
 
 - Progress is slower per step but resumable from disk and reviewable at every gate.
-- Translation can't start until the judge exists, so it front-loads harness work
-  (two servers plus a fake fediverse peer).
+- Translation can't start until the judge exists, so it front-loads harness work (two
+  servers plus a fake fediverse peer).
 - Deviations from the kit must be logged in the rulebook's deviation log.

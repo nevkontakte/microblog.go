@@ -4,16 +4,16 @@ Date: 2026-11-21. Prompt: `migration-kit/prompts/01-dependency-map.md`.
 
 ## Result
 
-| Measure | Value | Source |
-|---|---|---|
-| Files mapped | 58 | `migration/depmap/layout.tsv` |
-| File edges | 311 | `edges.tsv`, minus the header |
-| Migration batches | 41 | lines of `order.txt`, minus the comment |
-| File cycles | 2 (17 files and 2 files) | `cycles.txt` |
-| Packages | 28, plus 3 test packages | the directories in `layout.tsv` |
-| Package edges | 86 | `package_edges.tsv`, minus the header |
-| Package cycles | 0 | `package_cycles.txt` |
-| Manifest units | 55 | `tail -n +2 migration/manifest.tsv \| wc -l` |
+| Measure           | Value                    | Source                                       |
+| ----------------- | ------------------------ | -------------------------------------------- |
+| Files mapped      | 58                       | `migration/depmap/layout.tsv`                |
+| File edges        | 311                      | `edges.tsv`, minus the header                |
+| Migration batches | 41                       | lines of `order.txt`, minus the comment      |
+| File cycles       | 2 (17 files and 2 files) | `cycles.txt`                                 |
+| Packages          | 28, plus 3 test packages | the directories in `layout.tsv`              |
+| Package edges     | 86                       | `package_edges.tsv`, minus the header        |
+| Package cycles    | 0                        | `package_cycles.txt`                         |
+| Manifest units    | 55                       | `tail -n +2 migration/manifest.tsv \| wc -l` |
 
 ADR 0016 sets the scope and the package layout:
 
@@ -30,16 +30,16 @@ splits `app/` into layers of separate packages (see "Packages" below).
 
 At the file level:
 
-1. **17 files:** `app/activitypub.py`, `app/actor.py`, `app/ap_object.py`, `app/config.py`,
-   `app/customization.py`, `app/database.py`, `app/httpsig.py`, `app/media.py`,
-   `app/models.py`, `app/source.py`, `app/templates.py`, `app/utils/emoji.py`,
-   `app/utils/highlight.py`, `app/utils/privacy_replace.py`, `app/utils/url.py`,
-   `app/utils/webmentions.py`, `app/webfinger.py`.
+1. **17 files:** `app/activitypub.py`, `app/actor.py`, `app/ap_object.py`,
+   `app/config.py`, `app/customization.py`, `app/database.py`, `app/httpsig.py`,
+   `app/media.py`, `app/models.py`, `app/source.py`, `app/templates.py`,
+   `app/utils/emoji.py`, `app/utils/highlight.py`, `app/utils/privacy_replace.py`,
+   `app/utils/url.py`, `app/utils/webmentions.py`, `app/webfinger.py`.
 2. **2 files:** `app/boxes.py`, `app/outgoing_activities.py`.
 
-At the package level: none. The 17-file cycle splits across packages, because two kinds
-of its edges don't become package edges (see "Packages"). The core files that remain in
-a cycle are all in `internal/app`.
+At the package level: none. The 17-file cycle splits across packages, because two kinds of
+its edges don't become package edges (see "Packages"). The core files that remain in a
+cycle are all in `internal/app`.
 
 The kit migrates each cycle as one batch. The 17-file batch holds the core of the
 application. Most of its edges are deferred imports, inside functions or under
@@ -64,8 +64,8 @@ is the directory of its Go file. The layers, from the bottom:
 6. The HTTP server, `web`, with 6 files.
 7. The binary, `cmd/microblogpub`. The test helpers are in `apptest`.
 
-`migration/depmap/dropped.tsv` lists the six file edges that the package graph leaves
-out, each with its reason:
+`migration/depmap/dropped.tsv` lists the six file edges that the package graph leaves out,
+each with its reason:
 
 - Five edges exist only for the customization hooks that the port drops (ADR 0004):
   `config` → `customization`, and the four imports of `customization`'s page handler.
@@ -91,9 +91,9 @@ edge that isn't in the map.
 The kit's Python fixtures still give the expected output. Two runs give byte-identical
 output. The command is in the script's docstring. It runs in 0.2 s.
 
-Before the reviews, I checked five files by hand against their import lines:
-`app/key.py`, `app/ldsig.py`, `app/webfinger.py`, `app/utils/emoji.py` and `tasks.py`. The
-script matched all five.
+Before the reviews, I checked five files by hand against their import lines: `app/key.py`,
+`app/ldsig.py`, `app/webfinger.py`, `app/utils/emoji.py` and `tasks.py`. The script
+matched all five.
 
 ## Reviews
 
@@ -106,19 +106,19 @@ other half was adversarial:
   `TYPE_CHECKING` blocks, `try/except ImportError`, and `from app import module` forms.
   This reviewer also checked that the out-of-scope files add no edges.
 
-Per the model plan, a reviewer with a protocol file (`httpsig`, `ldsig`, `models`, `boxes`,
-`indieauth`) ran on `claude-opus-5-5`. The others ran on `claude-sonnet-5-5`. Each reviewer
-listed the dependencies from the source, with line numbers, and never saw the map. I
-compared their rows with the map in both directions.
+Per the model plan, a reviewer with a protocol file (`httpsig`, `ldsig`, `models`,
+`boxes`, `indieauth`) ran on `claude-opus-5-5`. The others ran on `claude-sonnet-5-5`.
+Each reviewer listed the dependencies from the source, with line numbers, and never saw
+the map. I compared their rows with the map in both directions.
 
-| Round | Reviewer | Model | Rows | Missed by the map | Invented by the map |
-|---|---|---|---|---|---|
-| 1 | A (largest) | opus | 142 | 2 non-import edges | 0 |
-| 1 | B (guarded imports) | sonnet | 82 | 0 | 0 |
-| 2 | C | opus | 89 | 0 | 0 |
-| 2 | D | opus | 118 | 0 | 1, not confirmed (below) |
-| 3 | E (test files) | opus | 104 | 0 | 0 |
-| 3 | F (test files) | opus | 92 | 0 | 0 |
+| Round | Reviewer            | Model  | Rows | Missed by the map  | Invented by the map      |
+| ----- | ------------------- | ------ | ---- | ------------------ | ------------------------ |
+| 1     | A (largest)         | opus   | 142  | 2 non-import edges | 0                        |
+| 1     | B (guarded imports) | sonnet | 82   | 0                  | 0                        |
+| 2     | C                   | opus   | 89   | 0                  | 0                        |
+| 2     | D                   | opus   | 118  | 0                  | 1, not confirmed (below) |
+| 3     | E (test files)      | opus   | 104  | 0                  | 0                        |
+| 3     | F (test files)      | opus   | 92   | 0                  | 0                        |
 
 - **Round 1, two misses, confirmed in the source:** `tasks.py:100` starts
   `uvicorn app.main:app`, and `tasks.py:174` runs `python scripts/config_wizard.py`. Both
@@ -148,21 +148,22 @@ Reviewers also reported dependencies that leave the scope. None of them is an ed
 
 ## The manifest
 
-`migration/manifest.tsv` comes from `migration-kit/scripts/make_manifest.py`. Each row
-of the layout table is one substitution, `--sub <source>=<Go file>`. I then removed the
-rows of the three empty `__init__.py` files (Go file `-`), because they have nothing to
+`migration/manifest.tsv` comes from `migration-kit/scripts/make_manifest.py`. Each row of
+the layout table is one substitution, `--sub <source>=<Go file>`. I then removed the rows
+of the three empty `__init__.py` files (Go file `-`), because they have nothing to
 translate. This leaves 55 units, and the manifest equals the layout table without those
 rows.
 
 The Go names are a proposal for the rulebook's naming rules (§4). If the rulebook changes
 them, the layout table changes, and the map and the manifest are generated again. The
-feasibility report also expects that `boxes.py`, `main.py` and `admin.py` split into
-about four units each. That split belongs to the kickoff (prompt 04), not to the map.
+feasibility report also expects that `boxes.py`, `main.py` and `admin.py` split into about
+four units each. That split belongs to the kickoff (prompt 04), not to the map.
 
 ## Next step: the draft rulebook, then the gap inventory
 
 Prompt 02 needs a draft `RULEBOOK.md` first. Estimates, from the counts above (55 units,
-12,479 lines in `app/`, 2 file cycles, 5 protocol files) and from the cost log of the earlier steps:
+12,479 lines in `app/`, 2 file cycles, 5 protocol files) and from the cost log of the
+earlier steps:
 
 - **Draft rulebook** (Opus, one session): about 3 h wall-clock and 2 h active. It needs
   decisions with ADRs: the database layer for SQLAlchemy and Alembic's head, the HTTP

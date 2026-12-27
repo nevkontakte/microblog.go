@@ -15,9 +15,9 @@ layer 3. `internal/app`, the ActivityPub core, is in layer 4 and imports them.
 The original makes HTTP requests with httpx in all of these files. Each one builds its own
 `httpx.AsyncClient`, and several catch httpx's errors (`except httpx.HTTPError`,
 `except httpx.HTTPStatusError`). The rulebook translates those errors to `ClientError`, an
-error status that our HTTP client got from another server, and `IsHTTPError`, the test
-for any httpx error (amendment 6). It also translates httpx's per-phase timeouts the same
-way at every call site (amendment 11).
+error status that our HTTP client got from another server, and `IsHTTPError`, the test for
+any httpx error (amendment 6). It also translates httpx's per-phase timeouts the same way
+at every call site (amendment 11).
 
 Amendment 6 first put `ClientError` in `internal/app/activitypub.go`, next to what it took
 to be its only user. Applying the amendment showed users in layer 3 too, which would need

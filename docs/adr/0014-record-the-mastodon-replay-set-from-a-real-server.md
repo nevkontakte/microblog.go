@@ -29,7 +29,8 @@ private keys, throwaway or not.
   containers. Through the recording proxy it follows, posts at each visibility level,
   likes, boosts, replies, votes, deletes, edits, moves, and forwards a reply. The captured
   payloads are committed as fixtures, with the Mastodon version.
-- **Mastodon's own spec fixtures** supplement it for cases that are awkward to trigger live.
+- **Mastodon's own spec fixtures** supplement it for cases that are awkward to trigger
+  live.
 - The owner's production database is **not** used.
 - No private key is committed. Everything is **re-signed at replay time** with the fake
   actor's own key: it serves the captured actor documents with its public key in place of

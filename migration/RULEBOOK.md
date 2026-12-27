@@ -65,13 +65,15 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
   port gives the same output as the original.
 - **Fidelity before speed.** A slow, correct translation is acceptable. Mark it
   `PERF(port):` with one line that describes the fast version.
-- **Style** ([0050](../docs/adr/0050-keep-the-go-style-guide-in-style-md.md)). Write Go
-  as `STYLE.md` says: errors, godocs, control flow and tests. Where `STYLE.md` and
-  the one-to-one rules of this section disagree, the translation pass follows this
-  section. The cleanup pass applies `STYLE.md` within the limits below.
-- **The cleanup pass** ([0049](../docs/adr/0049-clean-up-each-batch-after-the-translation.md)).
-  After the review, a cleanup pass applies `STYLE.md` to the translation. It keeps the
-  behavior of the translation, and it has three limits:
+- **Style** ([0050](../docs/adr/0050-keep-the-go-style-guide-in-style-md.md)). Write Go as
+  `STYLE.md` says: errors, godocs, control flow and tests. Where `STYLE.md` and the
+  one-to-one rules of this section disagree, the translation pass follows this section.
+  The cleanup pass applies `STYLE.md` within the limits below.
+- **The cleanup pass**
+  ([0049](../docs/adr/0049-clean-up-each-batch-after-the-translation.md)). After the
+  review, a cleanup pass applies `STYLE.md` to the translation. It keeps the behavior of
+  the translation, and it has three limits:
+
   1. It does not change an API signature: not the name, the parameters, or the results of
      an exported or unexported function. The owner can ask for a signature change.
   2. It extracts a helper only when the translation causes the need. When the original
@@ -81,6 +83,7 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
 
   When `STYLE.md` asks for a change that the limits do not allow, the cleanup pass reports
   it as a proposal to the owner.
+
 - **Types for values with a meaning.** Do not use a primitive type for a value that has a
   type of its own: use `time.Duration` and not `int`, `time.Month` and not `"January"`. A
   Python number of seconds or days becomes a `time.Duration`. Remove a unit from the name:
@@ -333,7 +336,8 @@ against the original's Python gives this table.
   `[\p{Nd}\p{L}\p{N}_]`.
 - `internal/text` declares the parts of `\s` once, as `PySpace`.
 - Go's `\b` is ASCII only. The one pattern with `\b`, `_URL_REGEX` in `app/source.py`,
-  keeps Go's `\b` ([0063](../docs/adr/0063-find-urls-with-the-linkify-extension-of-goldmark.md)).
+  keeps Go's `\b`
+  ([0063](../docs/adr/0063-find-urls-with-the-linkify-extension-of-goldmark.md)).
 - A character that Unicode 15.0 added can match in another way
   ([0024](../docs/adr/0024-tolerate-unicode-version-differences.md)).
 
@@ -371,9 +375,8 @@ against the original's Python gives this table.
 - **`resp.raise_for_status()`** → `resp.RaiseForStatus()`, which returns an
   `*httpclient.ClientError` for a status that is not 2xx. This is an error status that our
   client got from another server.
-  - When the same function catches the error and tests its status, test
-    `resp.IsSuccess()` and `resp.StatusCode` instead. Do not make an error only to unwrap
-    it.
+  - When the same function catches the error and tests its status, test `resp.IsSuccess()`
+    and `resp.StatusCode` instead. Do not make an error only to unwrap it.
   - `except httpx.HTTPStatusError` matches it with `errors.As`.
   - When no translated `except` catches a `ClientError`, the recover layer gives a 500.
     The port never sends the remote status.
@@ -435,14 +438,13 @@ retries a panic with backoff, as the original retries any error
 - **Each wait ends on a cancel**
   ([0056](../docs/adr/0056-end-each-wait-of-a-worker-on-a-cancel.md)). When the server
   stops, it cancels the context of the workers, and each worker must stop. So a function
-  that takes `ctx` gives it to each call that can wait: the methods of
-  `database.Session`, `httpclient` requests made with `http.NewRequestWithContext`, and
-  `exec.CommandContext` for a subprocess. A sleep or a wait on a channel is a `select` on
-  `ctx.Done()`. Such a function does not call `time.Sleep`, `context.Background()`,
-  `context.TODO()` or `context.WithoutCancel`. The one exception is a cleanup that must
-  run after a cancel, for example the rollback in `Session.Close`. It has a comment that
-  says why. No time limit applies: the worker must stop, but it can finish the current
-  call first.
+  that takes `ctx` gives it to each call that can wait: the methods of `database.Session`,
+  `httpclient` requests made with `http.NewRequestWithContext`, and `exec.CommandContext`
+  for a subprocess. A sleep or a wait on a channel is a `select` on `ctx.Done()`. Such a
+  function does not call `time.Sleep`, `context.Background()`, `context.TODO()` or
+  `context.WithoutCancel`. The one exception is a cleanup that must run after a cancel,
+  for example the rollback in `Session.Close`. It has a comment that says why. No time
+  limit applies: the worker must stop, but it can finish the current call first.
 - FastAPI's `BackgroundTasks` has one use: it closes the HTTP client of the media proxy
   after the response. It becomes a `defer`.
 
@@ -513,6 +515,7 @@ gives the reasons for these rules.
   `db:"column_name"` tag. One function per model scans its rows.
 - **Formats on disk.** These come from databases that the original wrote, and from the
   SQLite type processors of SQLAlchemy 1.4.48:
+
   - `DateTime(timezone=True)`: the text `YYYY-MM-DD HH:MM:SS.ffffff`, always with six
     fraction digits. SQLAlchemy stores the time without its offset. All the values are
     UTC. The Go codec writes UTC in this format, and reads the text as UTC.
@@ -750,9 +753,9 @@ with the class `chroma` on the `pre`
   text. The other levels use the other `...Context` functions. The context gives the
   request ID (see "HTTP").
 - Keep the level. Do not add log lines.
-- `logger.exception` becomes `slog.ErrorContext`, with the error as an attribute. When
-  the original then raises the error again, the port returns it with context and does not
-  log it (`STYLE.md`, rule 1.4).
+- `logger.exception` becomes `slog.ErrorContext`, with the error as an attribute. When the
+  original then raises the error again, the port returns it with context and does not log
+  it (`STYLE.md`, rule 1.4).
 - A value that is not a string uses Go's `%v` in place of Python's `repr`
   ([0029](../docs/adr/0029-log-values-with-go-formatting.md)). The message shows the same
   information as the original:
@@ -770,10 +773,10 @@ after parity, in a separate change (`migration-kit/prompts/06-post-parity.md`).
 
 The owner can decide, case by case, to fix a defect before parity when no test depends on
 it. An ADR records each such fix, for example
-[0051](../docs/adr/0051-fix-the-defects-of-the-webfinger-lookup.md). An agent never
-makes this decision. It applies the BUG rule, names the defect in its report, and asks the
-owner in a review comment on the line of the defect in the PR. This is not a general rule:
-the owner decides each defect.
+[0051](../docs/adr/0051-fix-the-defects-of-the-webfinger-lookup.md). An agent never makes
+this decision. It applies the BUG rule, names the defect in its report, and asks the owner
+in a review comment on the line of the defect in the PR. This is not a general rule: the
+owner decides each defect.
 
 **The error-kind rule.** A Python function can fail in two ways. Go keeps them apart:
 
@@ -906,8 +909,8 @@ table lists each collision:
   `BaseActor`, with a nil interface for `None`. Never use `*BaseActor`.
 - A parameter of type `models.Actor` becomes `*Actor`.
 - The three columns of the model `Actor` collide with the methods of `BaseActor`. The
-  methods `APID`, `APType` and `Handle` return them. The model embeds `ActorObject` as
-  its `ap_actor` column
+  methods `APID`, `APType` and `Handle` return them. The model embeds `ActorObject` as its
+  `ap_actor` column
   ([0057](../docs/adr/0057-share-the-base-actor-properties-through-an-embedded-type.md)).
 - The models `InboxObject` and `OutboxObject` embed `ObjectData` as their `ap_object`
   column

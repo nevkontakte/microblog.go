@@ -16,14 +16,14 @@ case:
 
 - **`urlparse(u).hostname`** (22 uses in 8 files). `url.Parse` and `Hostname` give the
   same host for valid URLs. Python also lower-cases the host. `url.Parse` refuses some
-  malformed URLs that `urlparse` reads: a space or a control character in the host, and
-  a bad `%` escape.
+  malformed URLs that `urlparse` reads: a space or a control character in the host, and a
+  bad `%` escape.
 - **`str.format` on a template from the config or the network** (`app/main.py:150`, the
   owner's CSP template, and `:1208`, `:1252`, the remote-follow template from another
   server's WebFinger answer). `fmt.Sprintf` cannot read Python's `{name}` syntax.
   `strings.ReplaceAll` gives the same result for every template that uses only the
-  documented field. Python also turns `{{` into `{` and `}}` into `}`, and raises an
-  error (a 500) for an unknown field.
+  documented field. Python also turns `{{` into `{` and `}}` into `}`, and raises an error
+  (a 500) for an unknown field.
 - **`urllib.parse.quote`** (`app/admin.py:64`, the return URL of the login redirect).
   `url.QueryEscape` differs only for `/` (`%2F`) and space (`+`). Both forms are valid in
   a query, and both decode to the same URL in Starlette and in Go.
