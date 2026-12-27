@@ -7,6 +7,7 @@
 package app
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -131,6 +132,179 @@ func oneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
 		return nil, fmt.Errorf("close the query of the actor: %w", err)
 	}
 	return actor, nil
+}
+
+// selectInboxObject reads all the columns of an inbox object. A query adds its WHERE
+// clause, and gives its rows to scanInboxObjects.
+const selectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,
+	inbox.actor_id, inbox.server, inbox.is_hidden_from_stream, inbox.ap_actor_id,
+	inbox.ap_type, inbox.ap_id, inbox.ap_context, inbox.ap_published_at, inbox.ap_object,
+	inbox.activity_object_ap_id, inbox.visibility, inbox.conversation,
+	inbox.has_local_mention, inbox.relates_to_inbox_object_id,
+	inbox.relates_to_outbox_object_id, inbox.undone_by_inbox_object_id,
+	inbox.liked_via_outbox_object_ap_id, inbox.announced_via_outbox_object_ap_id,
+	inbox.voted_for_answers, inbox.is_bookmarked, inbox.is_deleted, inbox.is_transient,
+	inbox.replies_count, inbox.og_meta FROM inbox
+`
+
+// scanInboxObjects returns the inbox objects in rows, the result of a selectInboxObject
+// query, without their relations. It returns err, the error of the query, when it is not
+// nil. It closes rows. When rows is empty, it returns an empty slice and no error.
+func scanInboxObjects(rows *sql.Rows, err error) ([]*InboxObject, error) {
+	if err != nil {
+		return nil, fmt.Errorf("query the inbox objects: %w", err)
+	}
+	defer rows.Close()
+	objects := []*InboxObject{}
+	for rows.Next() {
+		o := &InboxObject{}
+		err := rows.Scan(
+			&o.ID, database.Time(&o.CreatedAt), database.Time(&o.UpdatedAt), &o.ActorID,
+			&o.Server, &o.IsHiddenFromStream, &o.APActorIDColumn, &o.APTypeColumn,
+			&o.APIDColumn, &o.APContextColumn, database.Time(&o.APPublishedAtColumn),
+			database.JSON(&o.ObjectData), &o.ActivityObjectAPIDColumn, &o.VisibilityColumn,
+			&o.Conversation, &o.HasLocalMention, &o.RelatesToInboxObjectID,
+			&o.RelatesToOutboxObjectID, &o.UndoneByInboxObjectID, &o.LikedViaOutboxObjectAPID,
+			&o.AnnouncedViaOutboxObjectAPID, database.JSON(&o.VotedForAnswers),
+			&o.IsBookmarked, &o.IsDeleted, &o.IsTransient, &o.RepliesCount,
+			database.JSON(&o.OGMetaColumn),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan an inbox object: %w", err)
+		}
+		objects = append(objects, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the inbox objects: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close the query of the inbox objects: %w", err)
+	}
+	return objects, nil
+}
+
+// selectOutboxObject reads all the columns of an outbox object. A query adds its WHERE
+// clause, and gives its rows to scanOutboxObjects.
+const selectOutboxObject = `SELECT outbox.id, outbox.created_at, outbox.updated_at,
+	outbox.is_hidden_from_homepage, outbox.public_id, outbox.slug, outbox.ap_type,
+	outbox.ap_id, outbox.ap_context, outbox.ap_object, outbox.activity_object_ap_id,
+	outbox.source, outbox.revisions, outbox.ap_published_at, outbox.visibility,
+	outbox.conversation, outbox.likes_count, outbox.announces_count,
+	outbox.replies_count, outbox.webmentions_count, outbox.og_meta, outbox.is_pinned,
+	outbox.is_transient, outbox.is_deleted, outbox.relates_to_inbox_object_id,
+	outbox.relates_to_outbox_object_id, outbox.relates_to_actor_id,
+	outbox.undone_by_outbox_object_id FROM outbox
+`
+
+// scanOutboxObjects returns the outbox objects in rows, the result of a
+// selectOutboxObject query, without their relations. It returns err, the error of the
+// query, when it is not nil. It closes rows. When rows is empty, it returns an empty
+// slice and no error.
+func scanOutboxObjects(rows *sql.Rows, err error) ([]*OutboxObject, error) {
+	if err != nil {
+		return nil, fmt.Errorf("query the outbox objects: %w", err)
+	}
+	defer rows.Close()
+	objects := []*OutboxObject{}
+	for rows.Next() {
+		o := &OutboxObject{}
+		err := rows.Scan(
+			&o.ID, database.Time(&o.CreatedAt), database.Time(&o.UpdatedAt),
+			&o.IsHiddenFromHomepage, &o.PublicID, &o.Slug, &o.APTypeColumn, &o.APIDColumn,
+			&o.APContextColumn, database.JSON(&o.ObjectData), &o.ActivityObjectAPIDColumn,
+			&o.Source, database.JSON(&o.Revisions), database.Time(&o.APPublishedAtColumn),
+			&o.VisibilityColumn, &o.Conversation, &o.LikesCount, &o.AnnouncesCount,
+			&o.RepliesCount, &o.WebmentionsCount, database.JSON(&o.OGMetaColumn),
+			&o.IsPinned, &o.IsTransient, &o.IsDeleted, &o.RelatesToInboxObjectID,
+			&o.RelatesToOutboxObjectID, &o.RelatesToActorID, &o.UndoneByOutboxObjectID,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan an outbox object: %w", err)
+		}
+		objects = append(objects, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the outbox objects: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close the query of the outbox objects: %w", err)
+	}
+	return objects, nil
+}
+
+// loadOutboxObjectAttachments sets the attachments of outboxObject, each with its Upload.
+// It returns the errors of the database.
+func loadOutboxObjectAttachments(
+	ctx context.Context, dbSession *database.Session, outboxObject *OutboxObject,
+) error {
+	rows, err := dbSession.Query(ctx,
+		`SELECT outbox_object_attachment.id, outbox_object_attachment.created_at,
+			outbox_object_attachment.filename, outbox_object_attachment.alt,
+			outbox_object_attachment.outbox_object_id, outbox_object_attachment.upload_id,
+			upload.id, upload.created_at, upload.content_type, upload.content_hash,
+			upload.has_thumbnail, upload.blurhash, upload.width, upload.height
+			FROM outbox_object_attachment
+			JOIN upload ON upload.id = outbox_object_attachment.upload_id
+			WHERE outbox_object_attachment.outbox_object_id = ?`, outboxObject.ID)
+	if err != nil {
+		return fmt.Errorf("query the attachments: %w", err)
+	}
+	defer rows.Close()
+	outboxObject.OutboxObjectAttachments = []*OutboxObjectAttachment{}
+	for rows.Next() {
+		a := &OutboxObjectAttachment{Upload: &Upload{}}
+		err := rows.Scan(
+			&a.ID, database.Time(&a.CreatedAt), &a.Filename, &a.Alt, &a.OutboxObjectID,
+			&a.UploadID, &a.Upload.ID, database.Time(&a.Upload.CreatedAt), &a.Upload.ContentType,
+			&a.Upload.ContentHash, &a.Upload.HasThumbnail, &a.Upload.Blurhash, &a.Upload.Width,
+			&a.Upload.Height,
+		)
+		if err != nil {
+			return fmt.Errorf("scan an attachment: %w", err)
+		}
+		outboxObject.OutboxObjectAttachments = append(outboxObject.OutboxObjectAttachments, a)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the attachments: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close the query of the attachments: %w", err)
+	}
+	return nil
+}
+
+// loadInboxObjectRelations loads the actor of inboxObject, and the inbox object and the
+// outbox object that it relates to. A relation whose row does not exist stays nil.
+func loadInboxObjectRelations(
+	ctx context.Context, dbSession *database.Session, inboxObject *InboxObject,
+) error {
+	var err error
+	inboxObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
+		selectActor+"WHERE actor.id = ?", inboxObject.ActorID))
+	if err != nil {
+		return fmt.Errorf("load the actor: %w", err)
+	}
+	if inboxObject.RelatesToInboxObjectID != nil {
+		related, err := scanInboxObjects(dbSession.Query(ctx,
+			selectInboxObject+"WHERE inbox.id = ?", inboxObject.RelatesToInboxObjectID))
+		if err != nil {
+			return fmt.Errorf("load the related inbox object: %w", err)
+		}
+		if len(related) > 0 {
+			inboxObject.RelatesToInboxObject = related[0]
+		}
+	}
+	if inboxObject.RelatesToOutboxObjectID != nil {
+		related, err := scanOutboxObjects(dbSession.Query(ctx,
+			selectOutboxObject+"WHERE outbox.id = ?", inboxObject.RelatesToOutboxObjectID))
+		if err != nil {
+			return fmt.Errorf("load the related outbox object: %w", err)
+		}
+		if len(related) > 0 {
+			inboxObject.RelatesToOutboxObject = related[0]
+		}
+	}
+	return nil
 }
 
 // AnyboxObject is a saved object: an *InboxObject or an *OutboxObject. A nil
