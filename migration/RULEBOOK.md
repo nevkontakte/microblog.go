@@ -849,8 +849,10 @@ divides into several units still becomes one Go file.
    lines. A file never splits, so a large file is a batch by itself.
 3. Inside a batch, at most 3 subagents run at a time. A file starts only when all the
    files that it imports exist.
-4. Each batch is one PR. The owner's review of it is the gate of the batch. The next batch
-   starts after the owner merges the PR.
+4. Each batch is one PR, or a stack of PRs with one component and its tests in each
+   ([0070](../docs/adr/0070-split-a-batch-into-pull-requests-by-component.md)). The
+   owner's review of it is the gate of the batch. The next batch starts after the owner
+   merges the PR or the stack.
 5. The test files are batches at the end, because they use `internal/apptest`.
 
 **Shared helpers.** A helper that more than one file uses goes in its own package. That
