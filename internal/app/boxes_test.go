@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"path"
 	"regexp"
 	"strings"
@@ -262,6 +263,14 @@ func checkCommitted(t testing.TB, query string, want ...string) {
 	}
 }
 
+// checkCommittedWith is checkCommitted for a query with parameters. args are their values.
+func checkCommittedWith(t testing.TB, query string, args []any, want ...string) {
+	t.Helper()
+	if diff := cmp.Diff(want, committed(t, query, args...), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("committed(%q, %v) returned diff (-want,+got):\n%s", query, args, diff)
+	}
+}
+
 // jsonBody returns object as a response of a testserver.
 func jsonBody(t testing.TB, object RawObject) testserver.Response {
 	t.Helper()
@@ -303,6 +312,24 @@ func TestAllocateOutboxID(t *testing.T) {
 	}
 	if first == second {
 		t.Errorf("want: AllocateOutboxID() returns a new ID each time; got: %q twice", first)
+	}
+}
+
+func TestPyISOFormatZ(t *testing.T) {
+	tests := []struct {
+		name string
+		in   time.Time
+		want string
+	}{
+		{"no microseconds", boxesTime.Add(999 * time.Nanosecond), "2024-06-01T12:00:00Z"},
+		{"microseconds", boxesTime.Add(1500 * time.Microsecond), "2024-06-01T12:00:00.001500Z"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := pyISOFormatZ(tt.in); got != tt.want {
+				t.Errorf("want: pyISOFormatZ(%v) returns %q; got: %q", tt.in, tt.want, got)
+			}
+		})
 	}
 }
 
@@ -913,6 +940,164 @@ func TestGetRepliesTreeShapes(t *testing.T) {
 	}
 }
 
+func TestSendCreate(t *testing.T) {
+	tests := []struct {
+		name       string
+		apType     string
+		source     string
+		inReplyTo  *string
+		opts       SendCreateOptions
+		wantObject map[string]string
+	}{
+		{
+			name: "note with a hashtag", apType: "Note", source: "Hello #Go",
+			opts: SendCreateOptions{ContentWarning: new("cw")},
+			wantObject: map[string]string{
+				"$.summary": "cw", "$.tag[0].name": "#go", "$.to[0]": ASPublic, "$.cc[0]": localFollowers,
+				"$.attachment[0].name": "A cat",
+			},
+		},
+		{
+			name: "reply", apType: "Note", source: "Hello", inReplyTo: new(localNoteID),
+			wantObject: map[string]string{"$.inReplyTo": localNoteID, "$.context": localThreadID},
+		},
+		{
+			name: "poll", apType: "Question", source: "Which?",
+			opts: SendCreateOptions{
+				PollType: new("anyOf"), PollAnswers: []string{"A", "B"}, PollDuration: 5 * time.Minute,
+			},
+			wantObject: map[string]string{
+				"$.anyOf[1].name": "B", "$.anyOf[1].replies.totalItems": "0", "$.votersCount": "0",
+			},
+		},
+		{
+			name: "article", apType: "Article", source: "Text",
+			opts:       SendCreateOptions{Name: new("Hello World")},
+			wantObject: map[string]string{"$.name": "Hello World"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			saveLocalNote(t, s)
+			upload := &Upload{ContentType: "image/png", ContentHash: "abc"}
+			insertAndCommit(t, s, upload)
+			uploads := []UploadWithName{{Upload: upload, Filename: "cat.png", Alt: new("A cat")}}
+			ctx := context.Background()
+
+			publicID, got, err := SendCreate(ctx, s, tt.apType, tt.source, uploads, tt.inReplyTo,
+				VisibilityPublic, tt.opts)
+			if err != nil {
+				t.Fatalf("want: SendCreate(%q, %q) returns no error; got: %v", tt.apType, tt.source, err)
+			}
+
+			stored := storedOutbox(t, s, OutboxObjectID(publicID))
+			if stored.ID != got.ID || stored.Source == nil || *stored.Source != tt.source {
+				t.Errorf("want: SendCreate() saves the object %d with its source %q; got: %+v",
+					got.ID, tt.source, stored)
+			}
+			for jsonPath, want := range tt.wantObject {
+				var value string
+				err := database.DB.QueryRowContext(ctx,
+					"SELECT json_extract(ap_object, ?) FROM outbox WHERE id = ?", jsonPath, got.ID).Scan(&value)
+				if err != nil {
+					t.Errorf("want: the object of SendCreate(%q) has %s; got: %v", tt.apType, jsonPath, err)
+				} else if value != want {
+					t.Errorf("want: the object of SendCreate(%q) has %s %q; got: %q",
+						tt.apType, jsonPath, want, value)
+				}
+			}
+			objectURL, err := got.URL()
+			if err != nil {
+				t.Fatalf("want: URL() of the new object returns no error; got: %v", err)
+			}
+			wantURL := OutboxObjectID(publicID)
+			if tt.apType == "Article" {
+				wantURL = mediaBaseURL + "/articles/" + publicID[:7] + "/hello-world"
+			}
+			if objectURL != wantURL {
+				t.Errorf("want: SendCreate(%q) gives the URL %q; got: %q", tt.apType, wantURL, objectURL)
+			}
+			wantTags := []string{}
+			if strings.Contains(tt.source, "#Go") {
+				wantTags = []string{"go"}
+			}
+			checkCommitted(t, "SELECT tag FROM tagged_outbox_object", wantTags...)
+			checkCommitted(t, "SELECT filename FROM outbox_object_attachment", "cat.png")
+			wantReplies := "0"
+			if tt.inReplyTo != nil {
+				wantReplies = "1"
+			}
+			checkCommitted(t, "SELECT replies_count FROM outbox WHERE public_id = 'aaaa'", wantReplies)
+		})
+	}
+}
+
+func TestSendDeleteUpdatesTheRepliesCount(t *testing.T) {
+	s, alice := openBoxes(t)
+	note := inboxRow(alice, noteObject(remoteNoteID, remoteActorID, remoteThreadID, nil))
+	note.RepliesCount = 5
+	insertAndCommit(t, s, note)
+	reply := func(name string) *OutboxObject {
+		row := outboxRow(noteObject(mediaBaseURL+"/o/"+name, mediaBaseURL, remoteThreadID, RawObject{
+			"inReplyTo": remoteNoteID, "cc": []any{localFollowers},
+		}))
+		insertAndCommit(t, s, row)
+		return row
+	}
+	reply("kept")
+	deleted := reply("deleted")
+
+	if err := SendDelete(context.Background(), s, deleted.APIDColumn); err != nil {
+		t.Fatalf("want: SendDelete(%q) returns no error; got: %v", deleted.APIDColumn, err)
+	}
+
+	checkCommitted(t, "SELECT replies_count FROM inbox", "1")
+	checkCommitted(t, "SELECT is_deleted FROM outbox WHERE public_id = 'deleted'", "1")
+	checkCommitted(t, "SELECT activity_object_ap_id FROM outbox WHERE ap_type = 'Delete'", deleted.APIDColumn)
+}
+
+func TestSendUpdate(t *testing.T) {
+	s, _ := openBoxes(t)
+	row := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID,
+		RawObject{"attachment": []any{}}))
+	row.Source = new("first")
+	insertAndCommit(t, s, row)
+	ctx := context.Background()
+
+	for _, source := range []string{"second", "third"} {
+		publicID, err := SendUpdate(ctx, s, localNoteID, source)
+		if err != nil {
+			t.Fatalf("want: SendUpdate(%q) returns no error; got: %v", source, err)
+		}
+		if publicID != "aaaa" {
+			t.Errorf("want: SendUpdate(%q) returns %q; got: %q", source, "aaaa", publicID)
+		}
+	}
+
+	got := storedOutbox(t, s, localNoteID)
+	if got.Source == nil || *got.Source != "third" {
+		t.Errorf("want: SendUpdate() stores the last source %q; got: %v", "third", got.Source)
+	}
+	// BUG(port): the original does not store the revision of the second edit.
+	if len(got.Revisions) != 1 || got.Revisions[0]["source"] != "first" {
+		t.Errorf("want: SendUpdate() keeps only the revision of the first source; got: %v", got.Revisions)
+	}
+}
+
+func TestSendVoteWithoutAnswers(t *testing.T) {
+	s, alice := openBoxes(t)
+	saveRemoteNote(t, s, alice)
+
+	_, err := SendVote(context.Background(), s, remoteNoteID, []string{})
+
+	// BUG(port): the empty list is committed before the error.
+	if err == nil {
+		t.Errorf("want: SendVote(%q, []) returns an error; got: nil", remoteNoteID)
+	}
+	checkCommitted(t, "SELECT voted_for_answers FROM inbox", "[]")
+}
+
 // sendErrorTest is a call to a send function that fails before it queues a delivery.
 type sendErrorTest struct {
 	name string
@@ -978,6 +1163,61 @@ func TestSendInteractionErrors(t *testing.T) {
 			func(ctx context.Context, s *database.Session) error { return SendAccept(ctx, s, 2) },
 			"Unexpected ap_type=True",
 		},
+	}
+	runSendErrorTests(t, tests)
+}
+
+func TestSendPostErrors(t *testing.T) {
+	const unknown = mediaBaseURL + "/o/unknown"
+	create := func(apType string, inReplyTo *string, visibility VisibilityEnum, opts SendCreateOptions,
+	) func(context.Context, *database.Session) error {
+		return func(ctx context.Context, s *database.Session) error {
+			_, _, err := SendCreate(ctx, s, apType, "Hello", nil, inReplyTo, visibility, opts)
+			return err
+		}
+	}
+	vote := func(inReplyTo string) func(context.Context, *database.Session) error {
+		return func(ctx context.Context, s *database.Session) error {
+			_, err := SendVote(ctx, s, inReplyTo, []string{"yes"})
+			return err
+		}
+	}
+	answers := []string{"A", "B"}
+	tests := []sendErrorTest{
+		{
+			"delete of an unknown object",
+			func(ctx context.Context, s *database.Session) error { return SendDelete(ctx, s, unknown) },
+			"not found in the outbox",
+		},
+		{
+			"reply to an unknown object",
+			create("Note", new(unknown), VisibilityPublic, SendCreateOptions{}),
+			"Invalid in reply to",
+		},
+		{"unknown visibility", create("Note", nil, "SECRET", SendCreateOptions{}), "Unhandled visibility"},
+		{
+			"poll with one answer",
+			create("Question", nil, VisibilityPublic, SendCreateOptions{PollAnswers: []string{"A"}}),
+			"at least 2",
+		},
+		{
+			"poll without a type",
+			create("Question", nil, VisibilityPublic, SendCreateOptions{PollAnswers: answers}),
+			"poll_type",
+		},
+		{
+			"poll without a duration",
+			create("Question", nil, VisibilityPublic,
+				SendCreateOptions{PollAnswers: answers, PollType: new("oneOf")}),
+			"poll_duration_in_minutes",
+		},
+		{
+			"article without a name",
+			create("Article", nil, VisibilityPublic, SendCreateOptions{}),
+			"must have a name",
+		},
+		{"vote in an unknown poll", vote(unknown), "Invalid in reply to"},
+		{"vote in a poll without context", vote(remoteNoteID), "no context"},
 	}
 	runSendErrorTests(t, tests)
 }
@@ -1658,4 +1898,238 @@ func TestSendReject(t *testing.T) {
 	checkCommitted(t, notificationRowsQuery,
 		"PENDING_INCOMING_FOLLOWER actor="+remoteActorID+" outbox=- inbox="+follow.APIDColumn,
 		"REJECTED_FOLLOWER actor="+remoteActorID+" outbox=- inbox=-")
+}
+
+const (
+	carolID         = "https://remote.test/users/carol"
+	carolHandle     = "@carol@remote.test"
+	bobHandle       = "@bob@remote.test"
+	linkedPageURL   = "http://blog.test/post"
+	plainPageURL    = "http://plain.test/page"
+	webmentionURL   = "http://blog.test/webmention"
+	linkedPageRoute = "blog.test/post"
+)
+
+// saveRecipient saves the remote actor apID with the handle. Its inbox is apID + "/inbox".
+// sharedInbox is its shared inbox, or "" for none.
+func saveRecipient(t testing.TB, s *database.Session, apID, handle, sharedInbox string) *Actor {
+	t.Helper()
+	changes := RawObject{"id": apID, "inbox": apID + "/inbox", "url": apID + "/profile"}
+	if sharedInbox != "" {
+		changes["endpoints"] = map[string]any{"sharedInbox": sharedInbox}
+	}
+	actor := savedActor(t, remoteActorObject(changes), 0)
+	actor.HandleColumn = &handle
+	insertAndCommit(t, s, actor)
+	return actor
+}
+
+// newLinkedPages starts a proxy with a page that has a Webmention endpoint and a page that
+// has none.
+func newLinkedPages(t testing.TB) {
+	t.Helper()
+	testserver.NewProxy(t, map[string]testserver.Response{
+		linkedPageRoute: {
+			Header: http.Header{"Link": {"<" + webmentionURL + `>; rel="webmention"`}},
+		},
+		"plain.test/page": {Body: "<p>No endpoint</p>"},
+	})
+}
+
+func TestSendCreateDeliveries(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	tests := []struct {
+		name       string
+		visibility VisibilityEnum
+		source     string
+		reply      bool
+		recipients []string
+	}{
+		{
+			// Two followers have one shared inbox, which gets one delivery.
+			name: "to the followers and the mentioned actor", visibility: VisibilityPublic,
+			source:     "Hello " + carolHandle,
+			recipients: []string{sharedInboxURL, aliceInbox, carolID + "/inbox"},
+		},
+		{
+			// The original does not add the actor of the replied object by itself.
+			name: "direct reply only to the mentioned actor", visibility: VisibilityDirect,
+			source: "Hello " + carolHandle, reply: true,
+			recipients: []string{carolID + "/inbox"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openBoxes(t)
+			testserver.NewProxy(t, nil)
+			saveFollower(t, s, alice)
+			for _, name := range []string{"dave", "erin"} {
+				saveFollower(t, s, saveRecipient(t, s, "https://remote.test/users/"+name,
+					"@"+name+"@remote.test", sharedInboxURL))
+			}
+			saveRecipient(t, s, carolID, carolHandle, "")
+			var inReplyTo *string
+			if tt.reply {
+				bob := saveRecipient(t, s, bobID, bobHandle, "")
+				saveRemoteNote(t, s, bob)
+				inReplyTo = new(remoteNoteID)
+			}
+
+			publicID, _, err := SendCreate(context.Background(), s, "Note", tt.source, nil, inReplyTo,
+				tt.visibility, SendCreateOptions{})
+			if err != nil {
+				t.Fatalf("want: SendCreate(%q) returns no error; got: %v", tt.source, err)
+			}
+
+			want := []delivery{}
+			for _, recipient := range tt.recipients {
+				want = append(want,
+					delivery{Recipient: recipient, Type: "Note", APID: OutboxObjectID(publicID)})
+			}
+			checkDeliveries(t, want...)
+		})
+	}
+}
+
+func TestSendCreateWebmentions(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	tests := []struct {
+		name       string
+		visibility VisibilityEnum
+		wantQueued bool
+	}{
+		{"public note", VisibilityPublic, true},
+		{"unlisted note", VisibilityUnlisted, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := openBoxes(t)
+			newLinkedPages(t)
+			source := "See " + linkedPageURL + " and " + plainPageURL
+
+			publicID, _, err := SendCreate(context.Background(), s, "Note", source, nil, nil,
+				tt.visibility, SendCreateOptions{})
+			if err != nil {
+				t.Fatalf("want: SendCreate(%q) returns no error; got: %v", source, err)
+			}
+
+			want := []delivery{}
+			if tt.wantQueued {
+				want = append(want, delivery{
+					Recipient: webmentionURL, Type: "Note", APID: OutboxObjectID(publicID),
+					WebmentionTarget: linkedPageURL,
+				})
+			}
+			checkDeliveries(t, want...)
+		})
+	}
+}
+
+func TestSendDeleteDeliveries(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openBoxes(t)
+	saveFollower(t, s, alice)
+	// bob is not a follower, but was a recipient of the deleted note.
+	saveBob(t, s)
+	note := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID,
+		RawObject{"cc": []any{localFollowers, bobID}}))
+	insertAndCommit(t, s, note)
+
+	if err := SendDelete(context.Background(), s, localNoteID); err != nil {
+		t.Fatalf("want: SendDelete(%q) returns no error; got: %v", localNoteID, err)
+	}
+
+	deleteIDs := committed(t, "SELECT ap_id FROM outbox WHERE ap_type = 'Delete'")
+	if len(deleteIDs) != 1 {
+		t.Fatalf("want: SendDelete() saves one Delete; got: %v", deleteIDs)
+	}
+	checkDeliveries(t,
+		delivery{Recipient: aliceInbox, Type: "Delete", APID: deleteIDs[0]},
+		delivery{Recipient: bobInbox, Type: "Delete", APID: deleteIDs[0]})
+}
+
+func TestSendUpdateDeliveries(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openBoxes(t)
+	newLinkedPages(t)
+	saveFollower(t, s, alice)
+	saveRecipient(t, s, carolID, carolHandle, "")
+	note := outboxRow(noteObject(localNoteID, mediaBaseURL, localThreadID,
+		RawObject{"attachment": []any{}, "cc": []any{localFollowers}}))
+	note.Source = new("first")
+	insertAndCommit(t, s, note)
+	source := carolHandle + " see " + linkedPageURL
+
+	if _, err := SendUpdate(context.Background(), s, localNoteID, source); err != nil {
+		t.Fatalf("want: SendUpdate(%q) returns no error; got: %v", source, err)
+	}
+
+	// As in the original, the recipients stay those of the old version: carol, whom only the
+	// new text mentions, gets nothing.
+	checkDeliveries(t,
+		delivery{
+			Recipient: webmentionURL, Type: "Note", APID: localNoteID, WebmentionTarget: linkedPageURL,
+		},
+		delivery{Recipient: aliceInbox, Type: "Note", APID: localNoteID})
+}
+
+func TestSendVoteDeliveries(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	s, alice := openBoxes(t)
+	// A follower does not get the votes.
+	saveFollower(t, s, saveBob(t, s))
+	saveRemoteNote(t, s, alice)
+
+	publicID, err := SendVote(context.Background(), s, remoteNoteID, []string{"A", "B"})
+	if err != nil {
+		t.Fatalf("want: SendVote(%q) returns no error; got: %v", remoteNoteID, err)
+	}
+
+	checkCommitted(t,
+		`SELECT json_extract(ap_object, '$.name') || ' ' ||
+			json_extract(ap_object, '$.inReplyTo') || ' ' || ap_context || ' ' || is_transient
+			FROM outbox WHERE ap_type = 'Note' ORDER BY id`,
+		"A "+remoteNoteID+" "+remoteThreadID+" 1", "B "+remoteNoteID+" "+remoteThreadID+" 1")
+	checkCommitted(t,
+		`SELECT answer.value FROM inbox, json_each(inbox.voted_for_answers) AS answer
+			WHERE inbox.ap_type = 'Note' ORDER BY answer.key`, "A", "B")
+	// One delivery of each vote to the actor of the poll.
+	voteIDs := committed(t, "SELECT ap_id FROM outbox WHERE ap_type = 'Note' ORDER BY id")
+	if len(voteIDs) != 2 {
+		t.Fatalf("want: SendVote() saves two votes; got: %v", voteIDs)
+	}
+	checkDeliveries(t,
+		delivery{Recipient: aliceInbox, Type: "Note", APID: voteIDs[0]},
+		delivery{Recipient: aliceInbox, Type: "Note", APID: voteIDs[1]})
+	// The result is the public ID of the last vote.
+	checkCommittedWith(t,
+		"SELECT json_extract(ap_object, '$.name') FROM outbox WHERE public_id = ?", []any{publicID}, "B")
+}
+
+func TestSendSelfDestruct(t *testing.T) {
+	t.Skip("TODO(port): runs when NewOutgoingActivity is translated (batch 15)")
+	// The Delete goes to all known actors, not only to the followers: there are none here.
+	s, _ := openBoxes(t)
+	saveRecipient(t, s, bobID, bobHandle, sharedInboxURL)
+	gone := savedActor(t, remoteActorObject(RawObject{
+		"id": carolID, "inbox": carolID + "/inbox",
+	}), 0)
+	gone.IsDeleted = true
+	insertAndCommit(t, s, gone)
+
+	if err := SendSelfDestruct(context.Background(), s); err != nil {
+		t.Fatalf("want: SendSelfDestruct() returns no error; got: %v", err)
+	}
+
+	checkCommitted(t,
+		`SELECT ap_type || ' ' || json_extract(ap_object, '$.object') || ' ' ||
+			json_extract(ap_object, '$.to[0]') FROM outbox`,
+		"Delete "+mediaBaseURL+" "+ASPublic)
+	deleteIDs := committed(t, "SELECT ap_id FROM outbox")
+	if len(deleteIDs) != 1 {
+		t.Fatalf("want: SendSelfDestruct() saves one Delete; got: %v", deleteIDs)
+	}
+	checkDeliveries(t,
+		delivery{Recipient: sharedInboxURL, Type: "Delete", APID: deleteIDs[0]},
+		delivery{Recipient: aliceInbox, Type: "Delete", APID: deleteIDs[0]})
 }
