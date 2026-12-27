@@ -19,6 +19,7 @@ after #47.
   `app/config.py` calls it.
 
 - **Review:** you asked for smaller PRs (#48). The batch is a stack of five PRs:
+
   1. `internal/markdown`
   2. `internal/config`, part 1: the model and the loading of `profile.toml`
   3. `internal/config`, part 2: the tokens and the password check

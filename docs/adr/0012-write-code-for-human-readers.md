@@ -19,10 +19,10 @@ This is not a vibe-coded project. Code is written for human readers first:
 
 - **Quality:** correct and tested, errors handled explicitly, no dead code, no speculative
   abstractions.
-- **Readability:** plain Go and standard-library patterns, clear names, comments that explain
-  *why*, not *what*.
-- **Simplicity:** the simplest construct that does the job, and no new dependency where the
-  standard library suffices.
+- **Readability:** plain Go and standard-library patterns, clear names, comments that
+  explain _why_, not _what_.
+- **Simplicity:** the simplest construct that does the job, and no new dependency where
+  the standard library suffices.
 - **Conciseness:** no boilerplate, no repetition that a small helper would remove, and no
   generated filler.
 
@@ -33,5 +33,5 @@ Reviewers apply this bar to every PR alongside correctness. Within the structure
 
 - Agent output is reviewed for readability as well as behavior, which adds review time and
   occasional rework.
-- Code that transliterates Python idioms into awkward Go is a review finding, even when it is
-  behaviorally correct.
+- Code that transliterates Python idioms into awkward Go is a review finding, even when it
+  is behaviorally correct.

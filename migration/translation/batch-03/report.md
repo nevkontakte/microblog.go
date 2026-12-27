@@ -12,6 +12,7 @@ after #57, with the changes of this batch.
   | `internal/media`     | `app/media.py`           |      105 |        127 |            0 |
   | `internal/highlight` | `app/utils/highlight.py` |      423 |        206 |            0 |
   | `internal/database`  | `app/database.py`        |      525 |        541 |            0 |
+
   - The `internal/highlight` lines are `highlight.go` (313) and `styles.go` (110). The
     `internal/database` lines are `database.go` (369) and `codec.go` (156).
   - The batch has 1053 lines of code after the reviews (841 before). That is more than the
@@ -19,6 +20,7 @@ after #57, with the changes of this batch.
     "Database" defines, and these are one unit.
 
 - **Review:** a stack of four PRs:
+
   1. `internal/media` (#58)
   2. `internal/highlight`, ADR 0043 and ADR 0045 (#59)
   3. `internal/database` and ADR 0044 (#60)
@@ -261,6 +263,7 @@ None are open. You decided in #59 and #60:
 - **Denied commands.** The database judge tried to run `go test` and `git status` once
   each. Both are denied, and they changed nothing.
 - **My own edits after the fixers:**
+
   - doc comments on the exported names of `internal/media`
   - `go mod tidy`, which marks chroma as a direct dependency
 

@@ -10,8 +10,8 @@ Accepted
 
 microblog.pub renders Jinja2 templates and lets users override any single template by
 placing a file in `data/templates/` (`app/templates.py:42`). Go's `html/template` can't
-read Jinja2, so existing overrides can't carry over in any case. The owner wants a
-single self-contained binary.
+read Jinja2, so existing overrides can't carry over in any case. The owner wants a single
+self-contained binary.
 
 ## Decision
 

@@ -8,9 +8,8 @@ Accepted
 
 ## Context
 
-microblog.pub is licensed AGPL-3.0. This repository is a translation of it: same
-behavior, same structure, module by module. A translation is generally considered a
-derivative work.
+microblog.pub is licensed AGPL-3.0. This repository is a translation of it: same behavior,
+same structure, module by module. A translation is generally considered a derivative work.
 
 ## Decision
 
@@ -22,5 +21,5 @@ third-party files keep their own licenses next to them, such as the ADR skill un
 
 - Network users of a modified instance are entitled to its source, as with upstream.
 - The port can't be relicensed more permissively without upstream's consent.
-- The owner confirms this license by merging the PR that adds it. This record is not
-  legal advice.
+- The owner confirms this license by merging the PR that adds it. This record is not legal
+  advice.

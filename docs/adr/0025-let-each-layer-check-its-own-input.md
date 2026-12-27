@@ -27,17 +27,17 @@ With the checks as middleware, the port differs in two cases:
 Matching both would need a body parse outside the middleware chain, and a CSRF middleware
 that hands a pending error to the route's validation. That couples the layers for
 responses that a browser on the app's own pages doesn't trigger: it sends a well-formed
-body, and the form carries the CSRF token that the page rendered. The rulebook allows a tolerated
-difference only with the owner's approval and an ADR (`migration/RULEBOOK.md` §0). The
-owner approved both in the review of the inventory
+body, and the form carries the CSRF token that the page rendered. The rulebook allows a
+tolerated difference only with the owner's approval and an ADR (`migration/RULEBOOK.md`
+§0). The owner approved both in the review of the inventory
 ([#40](https://github.com/nevkontakte/microblog.go/pull/40)).
 
 ## Decision
 
-- Each middleware checks its own input and refuses on its own. The handler parses the
-  body and validates its own fields.
-- A malformed body gets whatever response the first layer that refuses gives; the
-  handler gives the 400 when every middleware lets the request through.
+- Each middleware checks its own input and refuses on its own. The handler parses the body
+  and validates its own fields.
+- A malformed body gets whatever response the first layer that refuses gives; the handler
+  gives the 400 when every middleware lets the request through.
 - The CSRF middleware answers a missing or empty token with FastAPI's 422 body for that
   field alone, and an invalid token with 403.
 - The judge doesn't send malformed bodies, and its form posts always carry a CSRF token

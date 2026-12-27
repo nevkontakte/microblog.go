@@ -20,11 +20,11 @@ the rulebook is silent (A's `SILENT` flags point at some), and a verdict with ev
 
 Evidence is the Python line, a rule's words, or a probe in the original's venv
 (`/root/.cache/pypoetry/virtualenvs/microblogpub-N9Ev-o-y-py3.11/bin/python -I`, no
-network, writing only under `/tmp/claude-0/-home-user-microblog-go/079365ef-7939-5097-ae14-ba5a850afd4b/scratchpad/inspector/`).
-"native is wrong" must stay sayable, and a report where every difference indicts a rule
-is as suspicious as one where none does. Differences in naming or layout that the
-rulebook doesn't decide and that don't change behavior go in one summary row, not one
-row each.
+network, writing only under
+`/tmp/claude-0/-home-user-microblog-go/079365ef-7939-5097-ae14-ba5a850afd4b/scratchpad/inspector/`).
+"native is wrong" must stay sayable, and a report where every difference indicts a rule is
+as suspicious as one where none does. Differences in naming or layout that the rulebook
+doesn't decide and that don't change behavior go in one summary row, not one row each.
 
 For every `native-right`, `both-wrong` and real gap, propose a rule change: the section
 and the exact wording. Never edit the rulebook.
