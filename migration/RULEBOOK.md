@@ -180,8 +180,10 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **bs4** ([0042](../docs/adr/0042-write-html-with-html-render.md)). Walk the parsed tree
   directly. Use no CSS-selector library. Write the tree with `html.Render`, not with a
   custom writer that copies the output of bs4.
-- **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md)). The JSON-LD
-  contexts come from the captured copies, never from the network.
+- **PyLD** ([0015](../docs/adr/0015-use-json-gold-for-ld-signatures.md),
+  [0071](../docs/adr/0071-fetch-json-ld-contexts-in-the-port-as-the-original-does.md)). In
+  production, the port fetches the JSON-LD contexts from the web, as the original does.
+  The judge and the tests use the captured copies, never the network.
 - **Pillow, the package.** The port of a behavior of Pillow goes in `internal/pillow`:
   decoding, the EXIF orientation, the conversion to RGB and the size of a thumbnail. The
   media proxy of `app/main.py` uses the same functions as `app/uploads.py`.
