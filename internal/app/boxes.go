@@ -1871,6 +1871,8 @@ func GetNotificationByID(
 	if notification.InboxObjectID == nil {
 		return notification, nil
 	}
+	// PERF(port): load the inbox object and its actor in the query of the notification, as
+	// the joinedload of the original does.
 	inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
 		selectInboxObject+"WHERE inbox.id = ?", notification.InboxObjectID))
 	if err != nil {
@@ -1957,6 +1959,8 @@ func GetOutboxObjectByAPID(
 	if err := loadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
 		return nil, fmt.Errorf("load the attachments of %s: %w", apID, err)
 	}
+	// PERF(port): load the related objects in the query of the outbox object, as the
+	// joinedload of the original does.
 	if outboxObject.RelatesToInboxObjectID != nil {
 		related, err := scanInboxObjects(dbSession.Query(ctx,
 			selectInboxObject+"WHERE inbox.id = ?", outboxObject.RelatesToInboxObjectID))
@@ -2064,6 +2068,8 @@ func GetWebmentionByID(
 	if err != nil {
 		return nil, fmt.Errorf("query the Webmention %d: %w", webmentionID, err)
 	}
+	// PERF(port): load the outbox object in the query of the Webmention, as the joinedload
+	// of the original does.
 	outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
 		selectOutboxObject+"WHERE outbox.id = ?", webmentionRow.OutboxObjectID))
 	if err != nil {

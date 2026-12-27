@@ -256,6 +256,9 @@ func outgoingActivityDest(a *OutgoingActivity) []any {
 
 // loadOutboxObjectAttachments sets the attachments of outboxObject, each with its Upload.
 // It returns the errors of the database.
+//
+// PERF(port): load the attachments in the query of the caller, as the joinedload of the
+// original does.
 func loadOutboxObjectAttachments(
 	ctx context.Context, dbSession *database.Session, outboxObject *OutboxObject,
 ) error {
@@ -297,6 +300,9 @@ func loadOutboxObjectAttachments(
 
 // loadInboxObjectRelations loads the actor of inboxObject, and the inbox object and the
 // outbox object that it relates to. A relation whose row does not exist stays nil.
+//
+// PERF(port): load the relations in the query of the caller, as the joinedload of the
+// original does.
 func loadInboxObjectRelations(
 	ctx context.Context, dbSession *database.Session, inboxObject *InboxObject,
 ) error {

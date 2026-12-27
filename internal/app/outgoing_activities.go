@@ -213,7 +213,8 @@ func FetchNextOutgoingActivity(
 	if err != nil {
 		return nil, fmt.Errorf("query the next delivery: %w", err)
 	}
-	// The joinedload of the original.
+	// PERF(port): load both objects in the query of the delivery, as the joinedload of the
+	// original does.
 	if nextActivity.InboxObjectID != nil {
 		inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
 			selectInboxObject+"WHERE inbox.id = ?", *nextActivity.InboxObjectID))
