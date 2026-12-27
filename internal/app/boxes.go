@@ -4,7 +4,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
@@ -34,19 +34,13 @@ func IsNotificationEnabled(notificationType NotificationType) bool {
 		// follow requests.
 		return true
 	}
-	if slices.Contains(config.Cfg.DisabledNotifications, value) {
-		return false
-	}
-	return true
+	return !slices.Contains(config.Cfg.DisabledNotifications, value)
 }
 
 // AllocateOutboxID returns the public ID of a new object of the outbox: a random UUID of
 // version 4 as 32 lower-case hexadecimal digits.
 func AllocateOutboxID() string {
-	var id [16]byte
-	_, _ = rand.Read(id[:])   // It never returns an error.
-	id[6] = id[6]&0x0f | 0x40 // version 4
-	id[8] = id[8]&0x3f | 0x80 // variant of RFC 4122
+	id := uuid.NewV4()
 	return hex.EncodeToString(id[:])
 }
 
@@ -109,7 +103,7 @@ func SaveOutboxObject(
 	visibility := ro.Visibility()
 	ogMeta, err := OGMetaFromNote(ctx, dbSession, ro)
 	if err != nil {
-		return nil, fmt.Errorf("get the OG meta of %s: %w", apID, err)
+		return nil, fmt.Errorf("get the OG meta of the new outbox object %s: %w", apID, err)
 	}
 	activityObjectAPID, err := ro.ActivityObjectAPID()
 	if err != nil {
@@ -309,27 +303,28 @@ func computeRecipients(
 				return nil, fmt.Errorf("read the inbox of the saved actor %s: %w", r, err)
 			}
 			recipients[inbox] = struct{}{}
-		} else {
-			// Assume it's a collection of actors
-			rawActors, err := ParseCollection(ctx, "", rawObject, 0, 0)
+			continue
+		}
+
+		// Assume it's a collection of actors
+		rawActors, err := ParseCollection(ctx, "", rawObject, 0, 0)
+		if err != nil {
+			return nil, fmt.Errorf("parse the recipient collection %s: %w", r, err)
+		}
+		for _, rawActor := range rawActors {
+			actorObject, ok := asObject(rawActor)
+			if !ok {
+				return nil, fmt.Errorf("read the collection %s: %v is not an actor", r, rawActor)
+			}
+			actor, err := NewRemoteActor(ctx, actorObject, nil)
 			if err != nil {
-				return nil, fmt.Errorf("parse the recipient collection %s: %w", r, err)
+				return nil, fmt.Errorf("make an actor of the collection %s: %w", r, err)
 			}
-			for _, rawActor := range rawActors {
-				actorObject, ok := asObject(rawActor)
-				if !ok {
-					return nil, fmt.Errorf("read the collection %s: %v is not an actor", r, rawActor)
-				}
-				actor, err := NewRemoteActor(ctx, actorObject, nil)
-				if err != nil {
-					return nil, fmt.Errorf("make an actor of the collection %s: %w", r, err)
-				}
-				inbox, err := actor.SharedInboxURL()
-				if err != nil {
-					return nil, fmt.Errorf("read the inbox of a remote actor of %s: %w", r, err)
-				}
-				recipients[inbox] = struct{}{}
+			inbox, err := actor.SharedInboxURL()
+			if err != nil {
+				return nil, fmt.Errorf("read the inbox of a remote actor of %s: %w", r, err)
 			}
+			recipients[inbox] = struct{}{}
 		}
 	}
 
@@ -479,148 +474,6 @@ func getFollowersRecipients(
 	return recipients, nil
 }
 
-// TODO(port): rulebook §2 asks for one scan function for each model, and ADR 0059 asks
-// each query for its own column list. May InboxObject and OutboxObject have a shared
-// SELECT and scan function, as ADR 0069 gives Actor, and does it belong in models.go?
-
-// selectInboxObject reads all the columns of an inbox object. A query adds its WHERE
-// clause, and gives its rows to scanInboxObjects.
-const selectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,
-	inbox.actor_id, inbox.server, inbox.is_hidden_from_stream, inbox.ap_actor_id,
-	inbox.ap_type, inbox.ap_id, inbox.ap_context, inbox.ap_published_at, inbox.ap_object,
-	inbox.activity_object_ap_id, inbox.visibility, inbox.conversation,
-	inbox.has_local_mention, inbox.relates_to_inbox_object_id,
-	inbox.relates_to_outbox_object_id, inbox.undone_by_inbox_object_id,
-	inbox.liked_via_outbox_object_ap_id, inbox.announced_via_outbox_object_ap_id,
-	inbox.voted_for_answers, inbox.is_bookmarked, inbox.is_deleted, inbox.is_transient,
-	inbox.replies_count, inbox.og_meta FROM inbox
-`
-
-// scanInboxObjects returns the inbox objects in rows, the result of a selectInboxObject
-// query, without their relations. It returns err, the error of the query, when it is not
-// nil. It closes rows.
-func scanInboxObjects(rows *sql.Rows, err error) ([]*InboxObject, error) {
-	if err != nil {
-		return nil, fmt.Errorf("query the inbox objects: %w", err)
-	}
-	defer rows.Close()
-	objects := []*InboxObject{}
-	for rows.Next() {
-		o := &InboxObject{}
-		err := rows.Scan(
-			&o.ID, database.Time(&o.CreatedAt), database.Time(&o.UpdatedAt), &o.ActorID,
-			&o.Server, &o.IsHiddenFromStream, &o.APActorIDColumn, &o.APTypeColumn,
-			&o.APIDColumn, &o.APContextColumn, database.Time(&o.APPublishedAtColumn),
-			database.JSON(&o.ObjectData), &o.ActivityObjectAPIDColumn, &o.VisibilityColumn,
-			&o.Conversation, &o.HasLocalMention, &o.RelatesToInboxObjectID,
-			&o.RelatesToOutboxObjectID, &o.UndoneByInboxObjectID, &o.LikedViaOutboxObjectAPID,
-			&o.AnnouncedViaOutboxObjectAPID, database.JSON(&o.VotedForAnswers),
-			&o.IsBookmarked, &o.IsDeleted, &o.IsTransient, &o.RepliesCount,
-			database.JSON(&o.OGMetaColumn),
-		)
-		if err != nil {
-			return nil, fmt.Errorf("scan an inbox object: %w", err)
-		}
-		objects = append(objects, o)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the inbox objects: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close the query of the inbox objects: %w", err)
-	}
-	return objects, nil
-}
-
-// selectOutboxObject reads all the columns of an outbox object. A query adds its WHERE
-// clause, and gives its rows to scanOutboxObjects.
-const selectOutboxObject = `SELECT outbox.id, outbox.created_at, outbox.updated_at,
-	outbox.is_hidden_from_homepage, outbox.public_id, outbox.slug, outbox.ap_type,
-	outbox.ap_id, outbox.ap_context, outbox.ap_object, outbox.activity_object_ap_id,
-	outbox.source, outbox.revisions, outbox.ap_published_at, outbox.visibility,
-	outbox.conversation, outbox.likes_count, outbox.announces_count,
-	outbox.replies_count, outbox.webmentions_count, outbox.og_meta, outbox.is_pinned,
-	outbox.is_transient, outbox.is_deleted, outbox.relates_to_inbox_object_id,
-	outbox.relates_to_outbox_object_id, outbox.relates_to_actor_id,
-	outbox.undone_by_outbox_object_id FROM outbox
-`
-
-// scanOutboxObjects returns the outbox objects in rows, the result of a
-// selectOutboxObject query, without their relations. It returns err, the error of the
-// query, when it is not nil. It closes rows.
-func scanOutboxObjects(rows *sql.Rows, err error) ([]*OutboxObject, error) {
-	if err != nil {
-		return nil, fmt.Errorf("query the outbox objects: %w", err)
-	}
-	defer rows.Close()
-	objects := []*OutboxObject{}
-	for rows.Next() {
-		o := &OutboxObject{}
-		err := rows.Scan(
-			&o.ID, database.Time(&o.CreatedAt), database.Time(&o.UpdatedAt),
-			&o.IsHiddenFromHomepage, &o.PublicID, &o.Slug, &o.APTypeColumn, &o.APIDColumn,
-			&o.APContextColumn, database.JSON(&o.ObjectData), &o.ActivityObjectAPIDColumn,
-			&o.Source, database.JSON(&o.Revisions), database.Time(&o.APPublishedAtColumn),
-			&o.VisibilityColumn, &o.Conversation, &o.LikesCount, &o.AnnouncesCount,
-			&o.RepliesCount, &o.WebmentionsCount, database.JSON(&o.OGMetaColumn),
-			&o.IsPinned, &o.IsTransient, &o.IsDeleted, &o.RelatesToInboxObjectID,
-			&o.RelatesToOutboxObjectID, &o.RelatesToActorID, &o.UndoneByOutboxObjectID,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("scan an outbox object: %w", err)
-		}
-		objects = append(objects, o)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the outbox objects: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close the query of the outbox objects: %w", err)
-	}
-	return objects, nil
-}
-
-// loadOutboxObjectAttachments sets the attachments of outboxObject, each with its Upload.
-// It returns the errors of the database.
-func loadOutboxObjectAttachments(
-	ctx context.Context, dbSession *database.Session, outboxObject *OutboxObject,
-) error {
-	rows, err := dbSession.Query(ctx,
-		`SELECT outbox_object_attachment.id, outbox_object_attachment.created_at,
-			outbox_object_attachment.filename, outbox_object_attachment.alt,
-			outbox_object_attachment.outbox_object_id, outbox_object_attachment.upload_id,
-			upload.id, upload.created_at, upload.content_type, upload.content_hash,
-			upload.has_thumbnail, upload.blurhash, upload.width, upload.height
-			FROM outbox_object_attachment
-			JOIN upload ON upload.id = outbox_object_attachment.upload_id
-			WHERE outbox_object_attachment.outbox_object_id = ?`, outboxObject.ID)
-	if err != nil {
-		return fmt.Errorf("query the attachments: %w", err)
-	}
-	defer rows.Close()
-	outboxObject.OutboxObjectAttachments = []*OutboxObjectAttachment{}
-	for rows.Next() {
-		a := &OutboxObjectAttachment{Upload: &Upload{}}
-		err := rows.Scan(
-			&a.ID, database.Time(&a.CreatedAt), &a.Filename, &a.Alt, &a.OutboxObjectID,
-			&a.UploadID, &a.Upload.ID, database.Time(&a.Upload.CreatedAt), &a.Upload.ContentType,
-			&a.Upload.ContentHash, &a.Upload.HasThumbnail, &a.Upload.Blurhash, &a.Upload.Width,
-			&a.Upload.Height,
-		)
-		if err != nil {
-			return fmt.Errorf("scan an attachment: %w", err)
-		}
-		outboxObject.OutboxObjectAttachments = append(outboxObject.OutboxObjectAttachments, a)
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the attachments: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close the query of the attachments: %w", err)
-	}
-	return nil
-}
-
 // GetNotificationByID returns the notification with the ID notificationID, with its
 // InboxObject and the actor of that object. It returns nil when there is none, and the
 // errors of the database.
@@ -681,30 +534,8 @@ func GetInboxObjectByAPID(
 	}
 	inboxObject := inboxObjects[0]
 
-	inboxObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.id = ?", inboxObject.ActorID))
-	if err != nil {
-		return nil, fmt.Errorf("load the actor of the inbox object %s: %w", apID, err)
-	}
-	if inboxObject.RelatesToInboxObjectID != nil {
-		related, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.id = ?", inboxObject.RelatesToInboxObjectID))
-		if err != nil {
-			return nil, fmt.Errorf("load the related inbox object of the inbox object %s: %w", apID, err)
-		}
-		if len(related) > 0 {
-			inboxObject.RelatesToInboxObject = related[0]
-		}
-	}
-	if inboxObject.RelatesToOutboxObjectID != nil {
-		related, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+"WHERE outbox.id = ?", inboxObject.RelatesToOutboxObjectID))
-		if err != nil {
-			return nil, fmt.Errorf("load the related outbox object of the inbox object %s: %w", apID, err)
-		}
-		if len(related) > 0 {
-			inboxObject.RelatesToOutboxObject = related[0]
-		}
+	if err := loadInboxObjectRelations(ctx, dbSession, inboxObject); err != nil {
+		return nil, fmt.Errorf("load the relations of the inbox object %s: %w", apID, err)
 	}
 	return inboxObject, nil
 }
@@ -731,30 +562,8 @@ func GetInboxDeleteForActivityObjectAPID(
 	}
 	deleteObject := inboxObjects[0]
 
-	deleteObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.id = ?", deleteObject.ActorID))
-	if err != nil {
-		return nil, fmt.Errorf("load the actor of the Delete of %s: %w", activityObjectAPID, err)
-	}
-	if deleteObject.RelatesToInboxObjectID != nil {
-		related, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.id = ?", deleteObject.RelatesToInboxObjectID))
-		if err != nil {
-			return nil, fmt.Errorf("load the related inbox object of the Delete of %s: %w", activityObjectAPID, err)
-		}
-		if len(related) > 0 {
-			deleteObject.RelatesToInboxObject = related[0]
-		}
-	}
-	if deleteObject.RelatesToOutboxObjectID != nil {
-		related, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+"WHERE outbox.id = ?", deleteObject.RelatesToOutboxObjectID))
-		if err != nil {
-			return nil, fmt.Errorf("load the related outbox object of the Delete of %s: %w", activityObjectAPID, err)
-		}
-		if len(related) > 0 {
-			deleteObject.RelatesToOutboxObject = related[0]
-		}
+	if err := loadInboxObjectRelations(ctx, dbSession, deleteObject); err != nil {
+		return nil, fmt.Errorf("load the relations of the Delete of %s: %w", activityObjectAPID, err)
 	}
 	return deleteObject, nil
 }
@@ -1353,4 +1162,4 @@ func GetRepliesTree(
 	return rootNode, nil
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
