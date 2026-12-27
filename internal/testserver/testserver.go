@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,6 +41,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	requests []string
+	bodies   []string
 }
 
 // New starts a server that answers each path of routes with its Response, and other paths
@@ -58,8 +60,13 @@ func New(t testing.TB, routes map[string]Response) *Server {
 
 	s := &Server{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("want: io.ReadAll() of the body of %s returns no error; got: %v", r.URL, err)
+		}
 		s.mu.Lock()
 		s.requests = append(s.requests, r.URL.RequestURI())
+		s.bodies = append(s.bodies, string(body))
 		s.mu.Unlock()
 		resp, ok := routes[r.URL.Path]
 		if !ok {
@@ -85,6 +92,14 @@ func (s *Server) Requests() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.requests...)
+}
+
+// Bodies gives the bodies of the requests that the server got, in the order of arrival.
+// A request without a body gives "".
+func (s *Server) Bodies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.bodies...)
 }
 
 // write sends resp, with replace applied to each header value and to the body.
