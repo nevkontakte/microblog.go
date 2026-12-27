@@ -73,22 +73,24 @@ func NewOutgoingActivity(
 	return refreshed, nil
 }
 
+// maxRetryAfter is the longest wait that parseRetryAfter returns. A longer wait has no
+// practical use.
+const maxRetryAfter = 3 * 24 * time.Hour
+
 // parseRetryAfter returns the time that the value of a Retry-After header names. The value
 // is a number of seconds, such as "120", or a date, such as
-// "Wed, 21 Oct 2015 07:28:00 GMT". It returns nil and no error when the value is neither.
-//
-// It returns an error when the time is outside the years 1 to 9999, and when the number
-// does not fit in an int.
-func parseRetryAfter(retryAfter string) (*time.Time, error) {
+// "Wed, 21 Oct 2015 07:28:00 GMT". It returns nil when the value is neither. A time later
+// than maxRetryAfter from now becomes now plus maxRetryAfter. A time in the past stays, but
+// not before the year 1.
+func parseRetryAfter(retryAfter string) *time.Time {
 	// Retry-After: 120
-	// BUG(port): a number so large that the time is out of range raises OverflowError in an
-	// except clause of the caller, so it stops the worker.
 	trimmed := strings.TrimSpace(retryAfter)
 	seconds, err := strconv.Atoi(trimmed)
 	// Atoi reports ErrRange before it reads the rest of the string, so test that the value is
-	// an integer at all.
+	// an integer at all. For an integer out of range, Atoi returns the largest int of its
+	// sign, which the clip below handles.
 	if _, isInt := new(big.Int).SetString(trimmed, 10); isInt && errors.Is(err, strconv.ErrRange) {
-		return nil, fmt.Errorf("parse the Retry-After %q: %w", retryAfter, err)
+		err = nil
 	}
 	if err != nil {
 		// Retry-After: Wed, 21 Oct 2015 07:28:00 GMT
@@ -104,23 +106,21 @@ func parseRetryAfter(retryAfter string) (*time.Time, error) {
 			date, err = time.Parse("Mon, 02 Jan 2006 15:04:05"+zone, retryAfter)
 		}
 		if err != nil {
-			return nil, nil
+			return nil
 		}
 
 		// int() of the original truncates the difference toward zero.
 		seconds = int(float64(date.Unix()) - float64(time.Now().UnixNano())/float64(time.Second))
 	}
 
-	// A time.Duration holds only 292 years, so the sum uses Unix seconds. The limits are
-	// those of the datetime of Python.
+	// The original adds any wait, and raises OverflowError in an except clause of the caller
+	// for a time after the year 9999, which stops the worker. The port clips the wait
+	// instead. The year 1 is the limit of the datetime of Python.
 	now := datetime.Now()
 	earliest := time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC).Unix() - now.Unix()
-	latest := time.Date(9999, time.December, 31, 23, 59, 59, 0, time.UTC).Unix() - now.Unix()
-	if int64(seconds) < earliest || int64(seconds) > latest {
-		return nil, fmt.Errorf("add the Retry-After %q to now: date value out of range", retryAfter)
-	}
+	seconds = min(max(seconds, int(earliest)), int(maxRetryAfter/time.Second))
 	nextTry := time.Unix(now.Unix()+int64(seconds), int64(now.Nanosecond())).UTC()
-	return &nextTry, nil
+	return &nextTry
 }
 
 // expBackoff returns the time of the next try after tries tries: 2 s after the first one,
@@ -141,13 +141,13 @@ func setNextTry(outgoingActivity *OutgoingActivity, nextTry *time.Time) {
 	if outgoingActivity.Tries >= maxRetries {
 		outgoingActivity.IsErrored = true
 		outgoingActivity.NextTry = nil
-	} else {
-		if nextTry == nil {
-			backoff := expBackoff(outgoingActivity.Tries)
-			nextTry = &backoff
-		}
-		outgoingActivity.NextTry = nextTry
+		return
 	}
+	if nextTry == nil {
+		backoff := expBackoff(outgoingActivity.Tries)
+		nextTry = &backoff
+	}
+	outgoingActivity.NextTry = nextTry
 }
 
 // PORT STATUS: confidence=medium todos=0
