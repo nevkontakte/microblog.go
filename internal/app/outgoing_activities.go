@@ -6,18 +6,52 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
+	"net/url"
+	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nevkontakte/microblog.go/internal/config"
 	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/datetime"
+	"github.com/nevkontakte/microblog.go/internal/httpclient"
+	"github.com/nevkontakte/microblog.go/internal/key"
+	"github.com/nevkontakte/microblog.go/internal/urlcheck"
 )
 
 // maxRetries is the number of tries after which a delivery is errored.
 const maxRetries = 16
+
+// ldSigCache holds the payloads that have an LD signature, by their "id".
+//
+// TODO(port): global state from the original (_LD_SIG_CACHE), for a change after parity.
+var ldSigCache = NewTTLCache[string, RawObject](5, 5*time.Minute, time.Now)
+
+// outgoingKey is the key of the local actor that makes the LD signatures (k in the
+// original). InitOutgoingActivities sets it.
+//
+// TODO(port): global state from the original (k), for a change after parity.
+var outgoingKey *key.Key
+
+// InitOutgoingActivities loads the key of the local actor from config.KeyPath. Call it
+// after config.Init. It returns an error when the key file cannot be read or parsed.
+func InitOutgoingActivities() error {
+	k := key.NewKey(config.ID, config.ID+"#main-key")
+	privkeyPEM, err := os.ReadFile(config.KeyPath)
+	if err != nil {
+		return fmt.Errorf("read the key file %s for the outgoing activities: %w", config.KeyPath, err)
+	}
+	if err := k.Load(string(privkeyPEM)); err != nil {
+		return fmt.Errorf("load the private key of %s for the outgoing activities: %w", config.KeyPath, err)
+	}
+	outgoingKey = k
+	return nil
+}
 
 // NewOutgoingActivityOptions gives the activity that a new OutgoingActivity delivers. Set
 // exactly one of OutboxObjectID and InboxObjectID.
@@ -150,4 +184,219 @@ func setNextTry(outgoingActivity *OutgoingActivity, nextTry *time.Time) {
 	outgoingActivity.NextTry = nextTry
 }
 
-// PORT STATUS: confidence=medium todos=0
+// FetchNextOutgoingActivity returns the delivery with the earliest next try that is due,
+// is not sent and is not errored, with its OutboxObject or InboxObject. It returns nil and
+// no error when no delivery is due. It returns the errors of the database.
+func FetchNextOutgoingActivity(
+	ctx context.Context, dbSession *database.Session,
+) (*OutgoingActivity, error) {
+	now := datetime.Now()
+	var qCount int
+	err := dbSession.QueryRow(ctx, []any{&qCount},
+		`SELECT count(outgoing_activity.id) FROM outgoing_activity
+			WHERE outgoing_activity.next_try <= ? AND outgoing_activity.is_errored IS 0
+			AND outgoing_activity.is_sent IS 0`, now)
+	if err != nil {
+		return nil, fmt.Errorf("count the deliveries that are due: %w", err)
+	}
+	if qCount == 0 {
+		// logger.debug("No activities to process")
+		return nil, nil
+	}
+	slog.InfoContext(ctx, fmt.Sprintf("%d outgoing activities ready to process", qCount))
+
+	nextActivity := &OutgoingActivity{}
+	err = dbSession.QueryRow(ctx, outgoingActivityDest(nextActivity),
+		selectOutgoingActivity+`WHERE outgoing_activity.next_try <= ?
+			AND outgoing_activity.is_errored IS 0 AND outgoing_activity.is_sent IS 0
+			ORDER BY outgoing_activity.next_try LIMIT 1`, now)
+	if err != nil {
+		return nil, fmt.Errorf("query the next delivery: %w", err)
+	}
+	// PERF(port): load both objects in the query of the delivery, as the joinedload of the
+	// original does.
+	if nextActivity.InboxObjectID != nil {
+		inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
+			selectInboxObject+"WHERE inbox.id = ?", *nextActivity.InboxObjectID))
+		if err != nil {
+			return nil, fmt.Errorf("load the inbox object of the delivery %d: %w", nextActivity.ID, err)
+		}
+		if len(inboxObjects) > 0 {
+			nextActivity.InboxObject = inboxObjects[0]
+		}
+	}
+	if nextActivity.OutboxObjectID != nil {
+		outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
+			selectOutboxObject+"WHERE outbox.id = ?", *nextActivity.OutboxObjectID))
+		if err != nil {
+			return nil, fmt.Errorf("load the outbox object of the delivery %d: %w", nextActivity.ID, err)
+		}
+		if len(outboxObjects) > 0 {
+			nextActivity.OutboxObject = outboxObjects[0]
+		}
+	}
+	return nextActivity, nil
+}
+
+// ProcessNextOutgoingActivity sends nextActivity, a result of FetchNextOutgoingActivity,
+// records the result in its row and commits. It sends a Webmention or a signed activity.
+// A failed send is not an error of this function: the row gets the error, and another try
+// or IsErrored. A panic of the send counts as a failed send.
+//
+// It returns an error when ctx is done during the send, and the errors of the database.
+func ProcessNextOutgoingActivity(
+	ctx context.Context, dbSession *database.Session, nextActivity *OutgoingActivity,
+) error {
+	nextActivity.Tries++
+	lastTry := datetime.Now()
+	nextActivity.LastTry = &lastTry
+
+	slog.InfoContext(ctx, fmt.Sprintf("recipient=%s", nextActivity.Recipient))
+
+	// The try block of the original. It is a function literal because recover needs a
+	// deferred call that covers the send only.
+	var panicStack []byte
+	resp, err := func() (resp *httpclient.Response, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				panicStack = debug.Stack()
+				err = fmt.Errorf("panic: %v", r)
+			}
+		}()
+
+		if nextActivity.WebmentionTarget != nil && *nextActivity.WebmentionTarget != "" &&
+			nextActivity.OutboxObject != nil {
+			source, err := nextActivity.OutboxObject.URL()
+			if err != nil {
+				return nil, fmt.Errorf("read the source of the Webmention: %w", err)
+			}
+			webmentionPayload := url.Values{
+				"source": {source},
+				"target": {*nextActivity.WebmentionTarget},
+			}
+			slog.InfoContext(ctx, fmt.Sprintf("webmention_payload=%v", webmentionPayload))
+			if err := urlcheck.CheckURL(ctx, nextActivity.Recipient); err != nil {
+				return nil, fmt.Errorf("check the URL of the Webmention endpoint: %w", err)
+			}
+			client := httpclient.NewClient(5*time.Second, 0, false, true)
+			defer client.CloseIdleConnections()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, nextActivity.Recipient,
+				strings.NewReader(webmentionPayload.Encode()))
+			if err != nil {
+				return nil, fmt.Errorf("make the Webmention request for %s: %w", nextActivity.Recipient, err)
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			resp, err = client.Do(req)
+			if err != nil {
+				return nil, fmt.Errorf("send the Webmention: %w", err)
+			}
+			if err := resp.RaiseForStatus(); err != nil {
+				return nil, fmt.Errorf("check the status of the Webmention: %w", err)
+			}
+			return resp, nil
+		}
+
+		anyboxObject := nextActivity.AnyboxObject()
+		if anyboxObject == nil {
+			return nil, fmt.Errorf("the object of the delivery %d does not exist", nextActivity.ID)
+		}
+		payload, err := WrapObjectIfNeeded(anyboxObject.APObject())
+		if err != nil {
+			return nil, fmt.Errorf("make the payload of the delivery %d: %w", nextActivity.ID, err)
+		}
+
+		// Use LD sig if the activity may need to be forwarded by recipients
+		if anyboxObject.IsFromOutbox() {
+			switch payload["type"] {
+			case "Create", "Update", "Delete":
+				// But only if the object is public (to help with deniability/privacy)
+				if nextActivity.OutboxObject.Visibility() == VisibilityPublic {
+					payloadID, ok := payload["id"].(string)
+					if !ok {
+						return nil, fmt.Errorf("no string ID in the payload to sign: %v", payload)
+					}
+
+					if p, ok := ldSigCache.Get(payloadID); ok {
+						payload = p
+					} else {
+						if err := GenerateSignature(payload, outgoingKey); err != nil {
+							return nil, fmt.Errorf("sign the payload %s: %w", payloadID, err)
+						}
+						ldSigCache.Put(payloadID, payload)
+					}
+				}
+			}
+		}
+
+		slog.InfoContext(ctx, fmt.Sprintf("payload=%v", payload))
+
+		resp, err = Post(ctx, nextActivity.Recipient, payload)
+		if err != nil {
+			return nil, fmt.Errorf("deliver the activity: %w", err)
+		}
+		return resp, nil
+	}()
+
+	var httpError *httpclient.ClientError
+	switch {
+	case errors.As(err, &httpError):
+		slog.ErrorContext(ctx, "Failed", "err", err)
+		statusCode := int64(httpError.Response.StatusCode)
+		nextActivity.LastStatusCode = &statusCode
+		response := httpError.Response.Text()
+		nextActivity.LastResponse = &response
+		errorText := err.Error()
+		nextActivity.Error = &errorText
+
+		switch {
+		case statusCode == 429 || statusCode == 503:
+			var retryAfter *time.Time
+			// httpx joins the values of a repeated header.
+			retryAfterValue := strings.Join(httpError.Response.Header.Values("Retry-After"), ", ")
+			if retryAfterValue != "" {
+				retryAfter = parseRetryAfter(retryAfterValue)
+			}
+			setNextTry(nextActivity, retryAfter)
+		case statusCode == 401:
+			setNextTry(nextActivity, nil)
+		case 400 <= statusCode && statusCode < 500:
+			slog.InfoContext(ctx, fmt.Sprintf("status_code=%d not retrying", statusCode))
+			nextActivity.IsErrored = true
+			nextActivity.NextTry = nil
+		default:
+			setNextTry(nextActivity, nil)
+		}
+	case err != nil:
+		// A cancellation goes back unchanged (rulebook §2, "Cancellation").
+		if ctx.Err() != nil {
+			return err
+		}
+		slog.ErrorContext(ctx, "Failed", "err", err)
+		errorText := err.Error()
+		if panicStack != nil {
+			errorText += "\n" + string(panicStack)
+		}
+		nextActivity.Error = &errorText
+		setNextTry(nextActivity, nil)
+	default:
+		slog.InfoContext(ctx, "Success")
+		nextActivity.IsSent = true
+		statusCode := int64(resp.StatusCode)
+		nextActivity.LastStatusCode = &statusCode
+		response := resp.Text()
+		nextActivity.LastResponse = &response
+	}
+
+	// One write after the send, so that no write transaction is open during the send.
+	err = dbSession.Update(ctx, nextActivity, "tries", "last_try", "next_try",
+		"last_status_code", "last_response", "is_sent", "is_errored", "error")
+	if err != nil {
+		return fmt.Errorf("update the delivery %d: %w", nextActivity.ID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the delivery %d: %w", nextActivity.ID, err)
+	}
+	return nil
+}
+
+// PORT STATUS: confidence=medium todos=2
