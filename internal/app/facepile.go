@@ -89,18 +89,13 @@ func FaceFromWebmention(webmention *Webmention) (*Face, error) {
 				"no type", webmention.ID)
 		}
 		if itemType[0] == "h-card" {
-			// A missing or bad value gives a nil map or slice, which the length checks find.
+			// A missing or bad value gives a nil map, which firstString finds.
 			props, _ := item["properties"].(map[string]any)
 			faceURL := webmention.Source
 			if RawObject(props).Truthy("url") {
-				urls, _ := props["url"].([]any)
-				if len(urls) == 0 {
-					slog.Error(failure, "err", errors.New("url of h-card is not a list"))
-					break
-				}
-				rawURL, ok := urls[0].(string)
-				if !ok {
-					slog.Error(failure, "err", errors.New("url of h-card is not a string"))
+				rawURL, err := firstString(props, "url")
+				if err != nil {
+					slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 					break
 				}
 				absURL, err := urlcheck.MakeAbsNonEmpty(rawURL, webmention.Source)
@@ -110,24 +105,14 @@ func FaceFromWebmention(webmention *Webmention) (*Face, error) {
 				}
 				faceURL = absURL
 			}
-			names, _ := props["name"].([]any)
-			if len(names) == 0 {
-				slog.Error(failure, "err", errors.New("h-card has no name"))
+			name, err := firstString(props, "name")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 				break
 			}
-			name, ok := names[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("name of h-card is not a string"))
-				break
-			}
-			photos, _ := props["photo"].([]any)
-			if len(photos) == 0 {
-				slog.Error(failure, "err", errors.New("h-card has no photo"))
-				break
-			}
-			photo, ok := photos[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("photo of h-card is not a string"))
+			photo, err := firstString(props, "photo")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 				break
 			}
 			pictureURL, err := urlcheck.MakeAbsNonEmpty(photo, webmention.Source)
@@ -153,24 +138,14 @@ func FaceFromWebmention(webmention *Webmention) (*Face, error) {
 			// An author that is a plain string gives a nil map, so the face has no name.
 			author, _ := authors[0].(map[string]any)
 			authorProps, _ := author["properties"].(map[string]any)
-			names, _ := authorProps["name"].([]any)
-			if len(names) == 0 {
-				slog.Error(failure, "err", errors.New("author has no name"))
+			name, err := firstString(authorProps, "name")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("author: %w", err))
 				break
 			}
-			name, ok := names[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("name of author is not a string"))
-				break
-			}
-			photos, _ := authorProps["photo"].([]any)
-			if len(photos) == 0 {
-				slog.Error(failure, "err", errors.New("author has no photo"))
-				break
-			}
-			photo, ok := photos[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("photo of author is not a string"))
+			photo, err := firstString(authorProps, "photo")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("author: %w", err))
 				break
 			}
 			pictureURL, err := urlcheck.MakeAbsNonEmpty(photo, webmention.Source)
@@ -219,18 +194,13 @@ func parseFace(webmention *Webmention, items []any) (*Face, error) {
 				webmention.ID)
 		}
 		if itemType[0] == "h-card" {
-			// A missing or bad value gives a nil map or slice, which the length checks find.
+			// A missing or bad value gives a nil map, which firstString finds.
 			props, _ := item["properties"].(map[string]any)
 			faceURL := webmention.Source
 			if RawObject(props).Truthy("url") {
-				urls, _ := props["url"].([]any)
-				if len(urls) == 0 {
-					slog.Error(failure, "err", errors.New("url of h-card is not a list"))
-					break
-				}
-				rawURL, ok := urls[0].(string)
-				if !ok {
-					slog.Error(failure, "err", errors.New("url of h-card is not a string"))
+				rawURL, err := firstString(props, "url")
+				if err != nil {
+					slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 					break
 				}
 				absURL, err := urlcheck.MakeAbsNonEmpty(rawURL, webmention.Source)
@@ -240,24 +210,14 @@ func parseFace(webmention *Webmention, items []any) (*Face, error) {
 				}
 				faceURL = absURL
 			}
-			names, _ := props["name"].([]any)
-			if len(names) == 0 {
-				slog.Error(failure, "err", errors.New("h-card has no name"))
+			name, err := firstString(props, "name")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 				break
 			}
-			name, ok := names[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("name of h-card is not a string"))
-				break
-			}
-			photos, _ := props["photo"].([]any)
-			if len(photos) == 0 {
-				slog.Error(failure, "err", errors.New("h-card has no photo"))
-				break
-			}
-			photo, ok := photos[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("photo of h-card is not a string"))
+			photo, err := firstString(props, "photo")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("h-card: %w", err))
 				break
 			}
 			pictureURL, err := urlcheck.MakeAbsNonEmpty(photo, webmention.Source)
@@ -276,6 +236,21 @@ func parseFace(webmention *Webmention, items []any) (*Face, error) {
 	}
 
 	return nil, nil
+}
+
+// firstString returns props[key][0], the first value of a microformats property, which
+// is a list. It returns an error when the property is missing, is not a list, is empty,
+// or when its first value is not a string. props can be nil.
+func firstString(props map[string]any, key string) (string, error) {
+	values, _ := props[key].([]any)
+	if len(values) == 0 {
+		return "", fmt.Errorf("%s is not a list with a value", key)
+	}
+	value, ok := values[0].(string)
+	if !ok {
+		return "", fmt.Errorf("%s is not a string", key)
+	}
+	return value, nil
 }
 
 // WebmentionReply is a reply to an object of the local actor that came as a Webmention.
@@ -360,15 +335,10 @@ func WebmentionReplyFromWebmention(webmention *Webmention) (*WebmentionReply, er
 			}
 
 			publishedAt := webmention.CreatedAt
-			if value, present := props["published"]; present {
-				published, _ := value.([]any)
-				if len(published) == 0 {
-					slog.Error(failure, "err", errors.New("published of h-entry is empty"))
-					break
-				}
-				isodate, ok := published[0].(string)
-				if !ok {
-					slog.Error(failure, "err", errors.New("published of h-entry is not a string"))
+			if _, present := props["published"]; present {
+				isodate, err := firstString(props, "published")
+				if err != nil {
+					slog.Error(failure, "err", fmt.Errorf("h-entry: %w", err))
 					break
 				}
 				parsed, err := datetime.ParseIsoformat(isodate)
@@ -391,14 +361,9 @@ func WebmentionReplyFromWebmention(webmention *Webmention) (*WebmentionReply, er
 				slog.Error(failure, "err", errors.New("content of h-entry has no HTML"))
 				break
 			}
-			urls, _ := props["url"].([]any)
-			if len(urls) == 0 {
-				slog.Error(failure, "err", errors.New("h-entry has no url"))
-				break
-			}
-			rawURL, ok := urls[0].(string)
-			if !ok {
-				slog.Error(failure, "err", errors.New("url of h-entry is not a string"))
+			rawURL, err := firstString(props, "url")
+			if err != nil {
+				slog.Error(failure, "err", fmt.Errorf("h-entry: %w", err))
 				break
 			}
 			replyURL, err := urlcheck.MakeAbsNonEmpty(rawURL, webmention.Source)
