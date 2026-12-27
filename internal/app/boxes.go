@@ -2146,10 +2146,11 @@ func handleDeleteActivity(
 		err := dbSession.QueryRow(ctx, []any{&follower.ID},
 			"SELECT follower.id FROM follower WHERE follower.ap_actor_id = ?",
 			objectToDelete.APID())
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
 			return fmt.Errorf("look up the follower %s: %w", objectToDelete.APID(), err)
-		}
-		if err == nil {
+		default:
 			slog.InfoContext(ctx, "Removing actor from follower")
 			_, err := dbSession.Exec(ctx, "DELETE FROM follower WHERE id = ?", follower.ID)
 			if err != nil {
@@ -2196,10 +2197,11 @@ func handleDeleteActivity(
 		err = dbSession.QueryRow(ctx, []any{&following.ID},
 			"SELECT following.id FROM following WHERE following.ap_actor_id = ?",
 			objectToDelete.APID())
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
 			return fmt.Errorf("look up the followed actor %s: %w", objectToDelete.APID(), err)
-		}
-		if err == nil {
+		default:
 			slog.InfoContext(ctx, "Removing actor from following")
 			_, err := dbSession.Exec(ctx, "DELETE FROM following WHERE id = ?", following.ID)
 			if err != nil {
@@ -2234,7 +2236,7 @@ func handleDeleteActivity(
 			}
 		}
 	default:
-		panic("Should never happen")
+		return fmt.Errorf("Should never happen: delete an object of the type %T", objectToDelete)
 	}
 
 	return nil
@@ -2418,17 +2420,15 @@ func RevertSideEffectForDeletedObject(
 		if err != nil {
 			return fmt.Errorf("get the liked object of %s: %w", apID, err)
 		}
-		if relatedObject != nil {
-			if relatedObject.IsFromOutbox() {
-				likesCount, err := GetOutboxLikesCount(ctx, dbSession, relatedObject)
-				if err != nil {
-					return fmt.Errorf("count the likes for %s: %w", apID, err)
-				}
-				_, err = dbSession.Exec(ctx, "UPDATE outbox SET likes_count = ? WHERE id = ?",
-					likesCount-1, relatedObject.ID)
-				if err != nil {
-					return fmt.Errorf("update the likes count for %s: %w", apID, err)
-				}
+		if relatedObject != nil && relatedObject.IsFromOutbox() {
+			likesCount, err := GetOutboxLikesCount(ctx, dbSession, relatedObject)
+			if err != nil {
+				return fmt.Errorf("count the likes for %s: %w", apID, err)
+			}
+			_, err = dbSession.Exec(ctx, "UPDATE outbox SET likes_count = ? WHERE id = ?",
+				likesCount-1, relatedObject.ID)
+			if err != nil {
+				return fmt.Errorf("update the likes count for %s: %w", apID, err)
 			}
 		}
 	} else if deletedAPObject.APTypeColumn == "Announce" &&
@@ -2437,18 +2437,15 @@ func RevertSideEffectForDeletedObject(
 		if err != nil {
 			return fmt.Errorf("get the shared object of %s: %w", apID, err)
 		}
-		if relatedObject != nil {
-			if relatedObject.IsFromOutbox() {
-				announcesCount, err := GetOutboxAnnouncesCount(ctx, dbSession, relatedObject)
-				if err != nil {
-					return fmt.Errorf("count the shares for %s: %w", apID, err)
-				}
-				_, err = dbSession.Exec(ctx,
-					"UPDATE outbox SET announces_count = ? WHERE id = ?",
-					announcesCount-1, relatedObject.ID)
-				if err != nil {
-					return fmt.Errorf("update the shares count for %s: %w", apID, err)
-				}
+		if relatedObject != nil && relatedObject.IsFromOutbox() {
+			announcesCount, err := GetOutboxAnnouncesCount(ctx, dbSession, relatedObject)
+			if err != nil {
+				return fmt.Errorf("count the shares for %s: %w", apID, err)
+			}
+			_, err = dbSession.Exec(ctx, "UPDATE outbox SET announces_count = ? WHERE id = ?",
+				announcesCount-1, relatedObject.ID)
+			if err != nil {
+				return fmt.Errorf("update the shares count for %s: %w", apID, err)
 			}
 		}
 	}
@@ -3171,30 +3168,31 @@ func handleReadActivity(
 	if err != nil {
 		return fmt.Errorf("fetch the actor of the read object %s: %w", objectID, err)
 	}
-	if !wrappedObjectActor.IsBlocked {
-		ro, err := NewRemoteObject(wrappedObject, wrappedObjectActor)
-		if err != nil {
-			return fmt.Errorf("make the read object %s: %w", objectID, err)
-		}
+	if wrappedObjectActor.IsBlocked {
+		return nil
+	}
+	ro, err := NewRemoteObject(wrappedObject, wrappedObjectActor)
+	if err != nil {
+		return fmt.Errorf("make the read object %s: %w", objectID, err)
+	}
 
-		// Check if we already know about this object
-		roAPID, err := ro.APID()
-		if err != nil {
-			return fmt.Errorf("read the ID of the read object %s: %w", objectID, err)
-		}
-		knownObject, err := GetInboxObjectByAPID(ctx, dbSession, roAPID)
-		if err != nil {
-			return fmt.Errorf("look up the read object %s: %w", roAPID, err)
-		}
-		if knownObject != nil {
-			slog.InfoContext(ctx, roAPID+" is already in the inbox, skipping processing")
-			return nil
-		}
+	// Check if we already know about this object
+	roAPID, err := ro.APID()
+	if err != nil {
+		return fmt.Errorf("read the ID of the read object %s: %w", objectID, err)
+	}
+	knownObject, err := GetInboxObjectByAPID(ctx, dbSession, roAPID)
+	if err != nil {
+		return fmt.Errorf("look up the read object %s: %w", roAPID, err)
+	}
+	if knownObject != nil {
+		slog.InfoContext(ctx, roAPID+" is already in the inbox, skipping processing")
+		return nil
+	}
 
-		// Then process it likes it's coming from a forwarded activity
-		if err := processNoteObject(ctx, dbSession, readActivity, wrappedObjectActor, ro, nil); err != nil {
-			return fmt.Errorf("process the read object %s: %w", roAPID, err)
-		}
+	// Then process it likes it's coming from a forwarded activity
+	if err := processNoteObject(ctx, dbSession, readActivity, wrappedObjectActor, ro, nil); err != nil {
+		return fmt.Errorf("process the read object %s: %w", roAPID, err)
 	}
 	return nil
 }
@@ -3204,8 +3202,8 @@ func handleReadActivity(
 // to a local object to the followers, and adds a notification of a mention. It does not
 // commit.
 //
-// parentActivity is the Create or Read activity that brought ro; it panics for another
-// type. fromActor is the actor of parentActivity. forwardedByActor is the actor that
+// parentActivity is the Create or Read activity that brought ro; the function returns an
+// error for another type. fromActor is the actor of parentActivity. forwardedByActor is the actor that
 // forwarded it, or nil. It returns an error when ro is not usable, and the errors of the
 // fetches and of the database.
 func processNoteObject(
@@ -3213,7 +3211,7 @@ func processNoteObject(
 	fromActor *Actor, ro *RemoteObject, forwardedByActor *Actor,
 ) error {
 	if parentActivity.APTypeColumn != "Create" && parentActivity.APTypeColumn != "Read" {
-		panic("Unexpected parent activity " + parentActivity.APIDColumn)
+		return fmt.Errorf("Unexpected parent activity %s", parentActivity.APIDColumn)
 	}
 
 	apPublishedAt := datetime.Now()
@@ -3251,7 +3249,7 @@ func processNoteObject(
 	for _, tag := range ro.Tags() {
 		localActorURL, err := LocalActor.URL()
 		if err != nil {
-			return fmt.Errorf("read the URL of the local actor: %w", err)
+			return fmt.Errorf("read the URL of the local actor to find a mention in the note: %w", err)
 		}
 		if tag["name"] == LocalActor.Handle() || tag["href"] == localActorURL {
 			isMention = true
@@ -3641,7 +3639,7 @@ func handleAnnounceActivity(
 		// and if we haven't seen it recently
 		skipDelta := time.Hour
 		deltaFromOriginal := datetime.Now().Sub(datetime.AsUTC(relatesToInboxObject.APPublishedAtColumn))
-		dupCount := int64(0)
+		var dupCount int64
 		isRecent := !relatesToInboxObject.IsHiddenFromStream && deltaFromOriginal < skipDelta
 		if !isRecent {
 			if err := dbSession.QueryRow(ctx, []any{&dupCount},
@@ -3697,68 +3695,69 @@ func handleAnnounceActivity(
 	if err != nil {
 		return fmt.Errorf("fetch the actor of the shared object %s: %w", announcedID, err)
 	}
-	if !announcedActor.IsBlocked {
-		announcedObject, err := NewRemoteObject(announcedRawObject, announcedActor)
-		if err != nil {
-			return fmt.Errorf("make the shared object %s: %w", announcedID, err)
-		}
-		apID, err := announcedObject.APID()
-		if err != nil {
-			return fmt.Errorf("read the ID of the shared object %s: %w", announcedID, err)
-		}
-		apURL, err := url.Parse(apID)
-		if err != nil {
-			return fmt.Errorf("parse the ID %s of the shared object: %w", apID, err)
-		}
-		server := text.PyLower(apURL.Hostname())
-		if server == "" {
-			// The column server is NOT NULL, so the insert of the original fails.
-			return fmt.Errorf("read the server of the shared object: the ID %s has no host", apID)
-		}
-		apType, err := announcedObject.APType()
-		if err != nil {
-			return fmt.Errorf("read the type of the object %s to save: %w", apID, err)
-		}
-		apContext, err := announcedObject.APContext()
-		if err != nil {
-			return fmt.Errorf("read the context of the shared object %s: %w", apID, err)
-		}
-		apPublishedAt, ok, err := announcedObject.APPublishedAt()
-		if err != nil {
-			return fmt.Errorf("read the published time of the shared object %s: %w", apID, err)
-		}
-		if !ok {
-			// BUG(port): the column ap_published_at is NOT NULL, so a share of an object with
-			// no "published" and no "created" fails.
-			return fmt.Errorf("the shared object %s has no published time", apID)
-		}
-		ogMeta, err := OGMetaFromNote(ctx, dbSession, announcedObject)
-		if err != nil {
-			return fmt.Errorf("get the OG meta of the shared object %s: %w", apID, err)
-		}
-		announcedInboxObject := &InboxObject{
-			Server:              server,
-			ActorID:             announcedActor.ID,
-			APActorIDColumn:     announcedActor.APID(),
-			APTypeColumn:        apType,
-			APIDColumn:          apID,
-			APContextColumn:     apContext,
-			APPublishedAtColumn: apPublishedAt,
-			ObjectData:          ObjectData(announcedObject.APObject()),
-			VisibilityColumn:    announcedObject.Visibility(),
-			OGMetaColumn:        ogMeta,
-			IsHiddenFromStream:  true,
-		}
-		if err := dbSession.Insert(ctx, announcedInboxObject); err != nil {
-			return fmt.Errorf("insert the shared object %s: %w", apID, err)
-		}
-		announceActivity.RelatesToInboxObjectID = &announcedInboxObject.ID
-		announceActivity.IsHiddenFromStream = !isFromFollowing || actor.AreAnnouncesHiddenFromStream
-		if err := dbSession.Update(ctx, announceActivity,
-			"relates_to_inbox_object_id", "is_hidden_from_stream",
-		); err != nil {
-			return fmt.Errorf("link the Announce to the shared object %s: %w", apID, err)
-		}
+	if announcedActor.IsBlocked {
+		return nil
+	}
+	announcedObject, err := NewRemoteObject(announcedRawObject, announcedActor)
+	if err != nil {
+		return fmt.Errorf("make the shared object %s: %w", announcedID, err)
+	}
+	apID, err := announcedObject.APID()
+	if err != nil {
+		return fmt.Errorf("read the ID of the shared object %s: %w", announcedID, err)
+	}
+	apURL, err := url.Parse(apID)
+	if err != nil {
+		return fmt.Errorf("parse the ID %s of the shared object: %w", apID, err)
+	}
+	server := text.PyLower(apURL.Hostname())
+	if server == "" {
+		// The column server is NOT NULL, so the insert of the original fails.
+		return fmt.Errorf("read the server of the shared object: the ID %s has no host", apID)
+	}
+	apType, err := announcedObject.APType()
+	if err != nil {
+		return fmt.Errorf("read the type of the object %s to save: %w", apID, err)
+	}
+	apContext, err := announcedObject.APContext()
+	if err != nil {
+		return fmt.Errorf("read the context of the shared object %s: %w", apID, err)
+	}
+	apPublishedAt, ok, err := announcedObject.APPublishedAt()
+	if err != nil {
+		return fmt.Errorf("read the published time of the shared object %s: %w", apID, err)
+	}
+	if !ok {
+		// BUG(port): the column ap_published_at is NOT NULL, so a share of an object with
+		// no "published" and no "created" fails.
+		return fmt.Errorf("the shared object %s has no published time", apID)
+	}
+	ogMeta, err := OGMetaFromNote(ctx, dbSession, announcedObject)
+	if err != nil {
+		return fmt.Errorf("get the OG meta of the shared object %s: %w", apID, err)
+	}
+	announcedInboxObject := &InboxObject{
+		Server:              server,
+		ActorID:             announcedActor.ID,
+		APActorIDColumn:     announcedActor.APID(),
+		APTypeColumn:        apType,
+		APIDColumn:          apID,
+		APContextColumn:     apContext,
+		APPublishedAtColumn: apPublishedAt,
+		ObjectData:          ObjectData(announcedObject.APObject()),
+		VisibilityColumn:    announcedObject.Visibility(),
+		OGMetaColumn:        ogMeta,
+		IsHiddenFromStream:  true,
+	}
+	if err := dbSession.Insert(ctx, announcedInboxObject); err != nil {
+		return fmt.Errorf("insert the shared object %s: %w", apID, err)
+	}
+	announceActivity.RelatesToInboxObjectID = &announcedInboxObject.ID
+	announceActivity.IsHiddenFromStream = !isFromFollowing || actor.AreAnnouncesHiddenFromStream
+	if err := dbSession.Update(ctx, announceActivity,
+		"relates_to_inbox_object_id", "is_hidden_from_stream",
+	); err != nil {
+		return fmt.Errorf("link the Announce to the shared object %s: %w", apID, err)
 	}
 	return nil
 }
@@ -3918,7 +3917,7 @@ func SaveToInbox(
 			return fmt.Errorf("update the actor %s that sent the activity: %w", sentByAPActorID, err)
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("stop before the commit of the actor %s: %w", sentByAPActorID, err)
 		}
 		if err := dbSession.Commit(ctx); err != nil {
 			return fmt.Errorf("commit the update of the actor %s: %w", sentByAPActorID, err)
@@ -4203,15 +4202,15 @@ func SaveToInbox(
 				var followingID int64
 				err := dbSession.QueryRow(ctx, []any{&followingID},
 					"SELECT id FROM following WHERE ap_actor_id = ?", actor.APID())
-				if errors.Is(err, sql.ErrNoRows) {
-					break
-				}
-				if err != nil {
+				switch {
+				case errors.Is(err, sql.ErrNoRows):
+				case err != nil:
 					return fmt.Errorf("look up the following of %s: %w", actor.APID(), err)
-				}
-				slog.InfoContext(ctx, "Removing actor from following")
-				if _, err := dbSession.Exec(ctx, "DELETE FROM following WHERE id = ?", followingID); err != nil {
-					return fmt.Errorf("delete the following of %s: %w", actor.APID(), err)
+				default:
+					slog.InfoContext(ctx, "Removing actor from following")
+					if _, err := dbSession.Exec(ctx, "DELETE FROM following WHERE id = ?", followingID); err != nil {
+						return fmt.Errorf("delete the following of %s: %w", actor.APID(), err)
+					}
 				}
 			}
 		default:
@@ -4252,7 +4251,7 @@ func SaveToInbox(
 	}
 
 	if err := ctx.Err(); err != nil {
-		return err
+		return fmt.Errorf("stop before the commit of the activity %s: %w", apID, err)
 	}
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the activity %s: %w", apID, err)
@@ -4269,7 +4268,6 @@ func SaveToInbox(
 func prefetchActorOutbox(
 	ctx context.Context, dbSession *database.Session, actor *Actor,
 ) error {
-	saved := 0
 	outboxURL, err := actor.OutboxURL()
 	if err != nil {
 		return fmt.Errorf("read the outbox URL of %s: %w", actor.APID(), err)
@@ -4278,6 +4276,7 @@ func prefetchActorOutbox(
 	if err != nil {
 		return fmt.Errorf("read the outbox %s: %w", outboxURL, err)
 	}
+	saved := 0
 	for _, activity := range outbox[:min(len(outbox), 20)] {
 		activityID, err := GetID(activity)
 		if err != nil {
@@ -4688,4 +4687,4 @@ func GetRepliesTree(
 	return rootNode, nil
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
