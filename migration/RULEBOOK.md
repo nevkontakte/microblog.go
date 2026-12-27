@@ -332,8 +332,8 @@ against the original's Python gives this table.
 - Inside a bracket expression, put the parts in directly. `[\d\w]` becomes
   `[\p{Nd}\p{L}\p{N}_]`.
 - `internal/text` declares the parts of `\s` once, as `PySpace`.
-- Go's `\b` is ASCII only. The one pattern with `\b`, `_URL_REGEX` in `app/source.py`, has
-  a row that describes a hand-written matcher.
+- Go's `\b` is ASCII only. The one pattern with `\b`, `_URL_REGEX` in `app/source.py`,
+  keeps Go's `\b` ([0063](../docs/adr/0063-find-urls-with-the-linkify-extension-of-goldmark.md)).
 - A character that Unicode 15.0 added can match in another way
   ([0024](../docs/adr/0024-tolerate-unicode-version-differences.md)).
 
