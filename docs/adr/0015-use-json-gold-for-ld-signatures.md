@@ -6,6 +6,8 @@ Date: 2026-11-21
 
 Accepted
 
+Amended by [0071](0071-fetch-json-ld-contexts-in-the-port-as-the-original-does.md)
+
 ## Context
 
 LD signatures (`RsaSignature2017`) sign a JSON-LD document so a server can forward it and
