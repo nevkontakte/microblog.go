@@ -9,12 +9,18 @@ import (
 	"fmt"
 	"html/template"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dustin/go-humanize"
+	"github.com/microcosm-cc/bluemonday"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/config"
@@ -22,6 +28,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/datetime"
 	"github.com/nevkontakte/microblog.go/internal/highlight"
 	"github.com/nevkontakte/microblog.go/internal/html2text"
+	"github.com/nevkontakte/microblog.go/internal/lru"
 	"github.com/nevkontakte/microblog.go/internal/media"
 	"github.com/nevkontakte/microblog.go/internal/privacyreplace"
 	"github.com/nevkontakte/microblog.go/internal/text"
@@ -213,6 +220,301 @@ func (t *Templates) RenderTemplate(
 	return nil
 }
 
+// HTML/templates helper
+
+// allowedTags is ALLOWED_TAGS of the original.
+var allowedTags = []string{
+	"a", "abbr", "acronym", "b", "br", "blockquote", "code", "pre", "em", "i", "li", "ol",
+	"strong", "sup", "sub", "del", "ul", "span", "div", "p", "h1", "h2", "h3", "h4", "h5",
+	"h6", "table", "th", "tr", "td", "thead", "tbody", "tfoot", "colgroup", "caption",
+	"img", "div", "span",
+}
+
+// bleachDefaultTags is the default list of tags of bleach 5.0.1, which _clean_html_wm
+// uses.
+var bleachDefaultTags = []string{
+	"a", "abbr", "acronym", "b", "blockquote", "code", "em", "i", "li", "ol", "strong", "ul",
+}
+
+// allowedCSSClasses is ALLOWED_CSS_CLASSES of the original, and "chroma", the class of
+// highlighted code (ADR 0043).
+var allowedCSSClasses = []string{
+	// microformats
+	"h-card", "u-url", "mention",
+	// code highlighting
+	"highlight", "codehilite", "hll", "c", "err", "g", "k", "l", "n", "o", "x", "p", "ch",
+	"cm", "cp", "cpf", "c1", "cs", "gd", "ge", "gr", "gh", "gi", "go", "gp", "gs", "gu",
+	"gt", "kc", "kd", "kn", "kp", "kr", "kt", "ld", "m", "s", "na", "nb", "nc", "no", "nd",
+	"ni", "ne", "nf", "nl", "nn", "nx", "py", "nt", "nv", "ow", "w", "mb", "mf", "mh", "mi",
+	"mo", "sa", "sb", "sc", "dl", "sd", "s2", "se", "sh", "si", "sx", "sr", "s1", "ss",
+	"bp", "fm", "vc", "vg", "vi", "vm", "il", "chroma",
+}
+
+// classPattern is _allow_class: it matches a whole "class" value that is one of
+// allowedCSSClasses.
+var classPattern = regexp.MustCompile(`^(?:` + strings.Join(allowedCSSClasses, "|") + `)$`)
+
+// inlineImgPattern matches the only class of an image that _allow_img_attrs keeps.
+var inlineImgPattern = regexp.MustCompile(`^inline-img$`)
+
+// allowedAttributes is ALLOWED_ATTRIBUTES of the original. A nil value pattern allows each
+// value.
+var allowedAttributes = []struct {
+	element string
+	names   []string
+	value   *regexp.Regexp
+}{
+	{"a", []string{"href", "title"}, nil},
+	{"abbr", []string{"title"}, nil},
+	{"acronym", []string{"title"}, nil},
+	{"img", []string{"src", "alt", "title"}, nil},
+	{"img", []string{"class"}, inlineImgPattern},
+	{"div", []string{"class"}, classPattern},
+	{"span", []string{"class"}, classPattern},
+	{"code", []string{"class"}, classPattern},
+	// The original has no entry for pre, because Pygments gives it no class. Chroma puts
+	// the class "chroma" on it, and its CSS needs that class (ADR 0043).
+	{"pre", []string{"class"}, regexp.MustCompile(`^chroma$`)},
+}
+
+// newPolicy makes a policy that keeps the elements of tags, with no attribute. A URL in an
+// attribute that the caller allows must have no scheme, or the scheme http, https or
+// mailto, as in bleach. Otherwise the policy removes the attribute.
+//
+// The output of a policy is not the text that bleach writes, but it is the same document:
+// a void element is "<br/>" and not "<br>", quotes in text are character references, and a
+// character reference of the input becomes its character. Some output is different, as
+// rulebook §1 lists. For example, bluemonday removes the content of a script, and bleach
+// keeps it as text.
+func newPolicy(tags []string) *bluemonday.Policy {
+	p := bluemonday.NewPolicy()
+	p.AllowElements(tags...)
+	p.AllowNoAttrs().OnElements(tags...)
+	p.RequireParseableURLs(true)
+	p.AllowRelativeURLs(true)
+	p.AllowURLSchemes("http", "https", "mailto")
+	return p
+}
+
+// newAllowedPolicy makes the policy of tags with the attributes of allowedAttributes.
+func newAllowedPolicy(tags []string) *bluemonday.Policy {
+	p := newPolicy(tags)
+	for _, allowed := range allowedAttributes {
+		// An attribute policy also allows its element, so skip the elements not in tags.
+		if !slices.Contains(tags, allowed.element) {
+			continue
+		}
+		attrs := p.AllowAttrs(allowed.names...)
+		if allowed.value != nil {
+			attrs = attrs.Matching(allowed.value)
+		}
+		attrs.OnElements(allowed.element)
+	}
+	return p
+}
+
+// The policies do not change after they are made, so all requests share them.
+var (
+	remoteNotePolicy = newAllowedPolicy(allowedTags)
+	webmentionPolicy = newAllowedPolicy(bleachDefaultTags)
+)
+
+// prepareForSanitizer parses content as an HTML5 fragment, as bleach does, and renders it
+// again. Then each element is closed, so that content with an unclosed element, such as
+// "<b>", cannot change the rest of the page. bluemonday does not parse, so it cannot do
+// this. prepareForSanitizer also empties each style attribute, because bleach has no CSS
+// sanitizer here. It returns the new HTML and the sorted names of the attributes in it,
+// for the policy of a local note. It returns an error when the content cannot be parsed
+// or rendered.
+func prepareForSanitizer(content string) (string, []string, error) {
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := html.ParseFragment(strings.NewReader(content), root)
+	if err != nil {
+		return "", nil, fmt.Errorf("parse the content to sanitize as HTML: %w", err)
+	}
+	for _, node := range nodes {
+		root.AppendChild(node)
+	}
+
+	attrNames := map[string]struct{}{}
+	for node := range root.Descendants() {
+		for i, attr := range node.Attr {
+			if attr.Key == "style" {
+				node.Attr[i].Val = ""
+			}
+			attrNames[attr.Key] = struct{}{}
+		}
+	}
+
+	rendered, err := renderChildren(root)
+	if err != nil {
+		return "", nil, fmt.Errorf("render the content to sanitize: %w", err)
+	}
+	return rendered, slices.Sorted(maps.Keys(attrNames)), nil
+}
+
+// renderChildren gives the HTML of the children of node.
+func renderChildren(node *html.Node) (string, error) {
+	var b strings.Builder
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if err := html.Render(&b, child); err != nil {
+			return "", fmt.Errorf("render a node as HTML: %w", err)
+		}
+	}
+	return b.String(), nil
+}
+
+// inlineImgsCache keeps the results of updateInlineImgs, as @lru_cache(maxsize=256) does.
+//
+// TODO(port): global state from the original (the cache of _update_inline_imgs), for a
+// change after parity.
+var inlineImgsCache = lru.New[string, string](256)
+
+// updateInlineImgs sends each image of the HTML content through the media proxy, 740
+// pixels wide, and gives it the class "inline-img". It returns content as it is when it
+// has no image.
+func updateInlineImgs(content string) (string, error) {
+	if result, ok := inlineImgsCache.Get(content); ok {
+		return result, nil
+	}
+
+	doc, err := html.ParseWithOptions(
+		strings.NewReader(content), html.ParseOptionEnableScripting(false))
+	if err != nil {
+		return "", fmt.Errorf("parse the content with inline images as HTML: %w", err)
+	}
+	var body *html.Node
+	var imgs []*html.Node
+	for n := range doc.Descendants() {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		if n.Data == "body" && body == nil {
+			body = n
+		}
+		if n.Data == "img" {
+			imgs = append(imgs, n)
+		}
+	}
+	if len(imgs) == 0 {
+		inlineImgsCache.Put(content, content)
+		return content, nil
+	}
+
+	for _, img := range imgs {
+		// Index gives the first of two "src" attributes, the one that html5lib keeps.
+		src := slices.IndexFunc(img.Attr, func(a html.Attribute) bool { return a.Key == "src" })
+		if src < 0 || img.Attr[src].Val == "" {
+			continue
+		}
+		img.Attr[src].Val = mediaProxyURL(img.Attr[src].Val) + "/740"
+		isClass := func(a html.Attribute) bool { return a.Key == "class" }
+		img.Attr = slices.DeleteFunc(img.Attr, isClass)
+		img.Attr = append(img.Attr, html.Attribute{Key: "class", Val: "inline-img"})
+	}
+
+	result, err := renderChildren(body)
+	if err != nil {
+		return "", fmt.Errorf("render the content with inline images: %w", err)
+	}
+	inlineImgsCache.Put(content, result)
+	return result, nil
+}
+
+// tagged is what clean_html reads from the object or the actor that holds the HTML: an
+// app.BaseObject or an app.BaseActor.
+type tagged interface {
+	Tags() []app.RawObject
+}
+
+// cleanHTML makes the HTML content of note safe for a page, highlights its code, sends its
+// images through the media proxy and shows its custom emoji. content is a string, a
+// *string, or nil. nil and a nil *string are the None of the original. note is the
+// app.BaseObject or the app.BaseActor that holds content. A note of this server keeps all
+// attributes.
+//
+// A None content gives "" and an error log for an object, and an error for an actor. It
+// returns an error for a content of another type or when note has no ID, and the errors of
+// each step.
+func cleanHTML(content any, note tagged) (string, error) {
+	var source string
+	isNone := false
+	switch c := content.(type) {
+	case string:
+		source = c
+	case *string:
+		if c == nil {
+			isNone = true
+		} else {
+			source = *c
+		}
+	case nil:
+		isNone = true
+	default:
+		return "", fmt.Errorf("clean the HTML: the content is a %T, not a string", content)
+	}
+
+	var apID string
+	switch n := note.(type) {
+	case app.BaseActor:
+		apID = n.APID()
+		if isNone {
+			// BUG(port): the log line of the original reads note.ap_object, which an actor
+			// does not have, so it raises an AttributeError.
+			return "", fmt.Errorf("clean the HTML of actor %s: the HTML is None", apID)
+		}
+	case app.BaseObject:
+		id, err := n.APID()
+		if err != nil {
+			return "", fmt.Errorf("read the ID of the object of the HTML: %w", err)
+		}
+		apID = id
+		if isNone {
+			slog.Error(fmt.Sprintf("html=None for %s/%v", apID, n.APObject()))
+			return "", nil
+		}
+	default:
+		return "", fmt.Errorf("clean the HTML: %T is not an object or an actor", note)
+	}
+
+	highlighted, err := highlight.Highlight(source)
+	if err != nil {
+		return "", fmt.Errorf("highlight the HTML of %s: %w", apID, err)
+	}
+	withImgs, err := updateInlineImgs(highlighted)
+	if err != nil {
+		return "", fmt.Errorf("update the inline images of %s: %w", apID, err)
+	}
+	prepared, attrNames, err := prepareForSanitizer(privacyreplace.ReplaceContent(withImgs))
+	if err != nil {
+		return "", fmt.Errorf("sanitize the HTML of %s: %w", apID, err)
+	}
+	policy := remoteNotePolicy
+	if strings.HasPrefix(apID, config.ID) {
+		// TODO(port): after parity, use the policy of remote content also for local content.
+		// The attributes that only a local note keeps give no real benefit, because remote
+		// servers do not show them correctly (review of #139).
+		//
+		// A policy cannot allow all attributes, so it allows the ones of this content.
+		policy = newPolicy(allowedTags)
+		policy.AllowAttrs(attrNames...).Globally()
+	}
+	withEmojis, err := replaceCustomEmojis(policy.Sanitize(prepared), note)
+	if err != nil {
+		return "", fmt.Errorf("replace the custom emoji of %s: %w", apID, err)
+	}
+	return withEmojis, nil
+}
+
+// cleanHTMLWM makes the HTML content of a Webmention safe for a page.
+func cleanHTMLWM(content string) (string, error) {
+	prepared, _, err := prepareForSanitizer(content)
+	if err != nil {
+		return "", fmt.Errorf("sanitize the HTML of the Webmention: %w", err)
+	}
+	return webmentionPolicy.Sanitize(prepared), nil
+}
+
 // timeago gives the time from originalDT to now in words, as "2 hours ago" or "3 days
 // from now". The words are those of go-humanize, not those of humanize.naturaltime of the
 // original (rulebook §1): "1 minute ago" and not "a minute ago", weeks, and no months
@@ -242,6 +544,119 @@ func pluralize(count int64, singular, plural string) string {
 		return plural
 	}
 	return singular
+}
+
+// replaceCustomEmojis replaces each name of a custom emoji of note in the text of the HTML
+// content with its image. note is the object or the actor that holds content. It skips,
+// with a warning, an Emoji tag without a name or an icon URL. It returns an error when such
+// a value has another type, or when content cannot be parsed or rendered.
+//
+// The original replaces each name in the HTML string, also in attributes, and writes the
+// name and the URL without escapes. So a remote server can add any HTML to the page. The
+// port replaces a name only in text, and html.Render escapes the image (ADR 0080).
+func replaceCustomEmojis(content string, note tagged) (string, error) {
+	type customEmoji struct {
+		name, url string
+	}
+	// The names keep the order of their first tag, as the keys of a dict.
+	var idx []customEmoji
+	positions := map[string]int{}
+	for _, tag := range note.Tags() {
+		if tagType, _ := tag["type"].(string); tagType != "Emoji" {
+			continue
+		}
+		icon, hasIcon := tag["icon"]
+		if !hasIcon {
+			slog.Warn(fmt.Sprintf("Failed to parse custom emoji tag=%v", tag))
+			continue
+		}
+		iconObject, ok := icon.(map[string]any)
+		if !ok {
+			rawObject, isRawObject := icon.(app.RawObject)
+			if !isRawObject {
+				// BUG(port): the original catches only KeyError, so this fails the page.
+				return "", fmt.Errorf("read the custom emoji %v: icon is not an object", tag)
+			}
+			iconObject = rawObject
+		}
+		iconURL, hasURL := iconObject["url"]
+		if !hasURL {
+			slog.Warn(fmt.Sprintf("Failed to parse custom emoji tag=%v", tag))
+			continue
+		}
+		emojiURL, ok := iconURL.(string)
+		if !ok {
+			// BUG(port): the original catches only KeyError, so this fails the page.
+			return "", fmt.Errorf("read the custom emoji %v: url is not a string", tag)
+		}
+		emojiURL = media.ProxiedMediaURL(emojiURL)
+		rawName, hasName := tag["name"]
+		if !hasName {
+			slog.Warn(fmt.Sprintf("Failed to parse custom emoji tag=%v", tag))
+			continue
+		}
+		name, ok := rawName.(string)
+		if !ok {
+			// BUG(port): the original catches only KeyError, so this fails the page.
+			return "", fmt.Errorf("read the custom emoji %v: name is not a string", tag)
+		}
+		if i, seen := positions[name]; seen {
+			idx[i].url = emojiURL
+			continue
+		}
+		positions[name] = len(idx)
+		idx = append(idx, customEmoji{name, emojiURL})
+	}
+
+	if len(idx) == 0 {
+		return content, nil
+	}
+
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := html.ParseFragment(strings.NewReader(content), root)
+	if err != nil {
+		return "", fmt.Errorf("parse the content to show custom emoji: %w", err)
+	}
+	for _, node := range nodes {
+		root.AppendChild(node)
+	}
+	for _, emoji := range idx {
+		// Collect the text nodes first, because insertEmoji changes the tree.
+		var texts []*html.Node
+		for node := range root.Descendants() {
+			if node.Type == html.TextNode && strings.Contains(node.Data, emoji.name) {
+				texts = append(texts, node)
+			}
+		}
+		for _, text := range texts {
+			insertEmoji(text, emoji.name, emoji.url)
+		}
+	}
+	rendered, err := renderChildren(root)
+	if err != nil {
+		return "", fmt.Errorf("render the content with custom emoji: %w", err)
+	}
+	return rendered, nil
+}
+
+// insertEmoji replaces each name in the text node text with an image of the custom emoji
+// whose URL is src.
+func insertEmoji(text *html.Node, name, src string) {
+	for i, part := range strings.Split(text.Data, name) {
+		if i > 0 {
+			text.Parent.InsertBefore(&html.Node{
+				Type: html.ElementNode, Data: "img", DataAtom: atom.Img,
+				Attr: []html.Attribute{
+					{Key: "class", Val: "custom-emoji"}, {Key: "src", Val: src},
+					{Key: "title", Val: name}, {Key: "alt", Val: name},
+				},
+			}, text)
+		}
+		if part != "" {
+			text.Parent.InsertBefore(&html.Node{Type: html.TextNode, Data: part}, text)
+		}
+	}
+	text.Parent.RemoveChild(text)
 }
 
 // parseDatetime parses the time of an Event, as "2006-01-02T15:04:05Z" or with a fraction
@@ -299,6 +714,8 @@ func Funcs() template.FuncMap {
 	return template.FuncMap{
 		"domain":              filterDomain,
 		"media_proxy_url":     mediaProxyURL,
+		"clean_html":          cleanHTML,
+		"clean_html_wm":       cleanHTMLWM,
 		"timeago":             timeago,
 		"format_date":         formatDate,
 		"has_media_type":      hasMediaType,
