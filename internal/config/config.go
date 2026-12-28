@@ -182,9 +182,6 @@ var (
 	CSRFSerializer              *URLSafeTimedSerializer
 )
 
-// EmojiTpl is the emoji template for the front end.
-const EmojiTpl = `<img src="{base_url}/static/twemoji/{filename}.svg" alt="{raw}" class="emoji">`
-
 // navBarItem is the tuple _NavBarItem: a path and a title.
 type navBarItem struct {
 	Path  string

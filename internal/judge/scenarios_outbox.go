@@ -1,7 +1,6 @@
 package judge
 
 import (
-	"fmt"
 	"net/url"
 	"strings"
 )
@@ -168,8 +167,11 @@ var OutboxScenarios = []Scenario{
 			json_extract(ap_object, '$.tag[0].icon.url') AS url FROM outbox WHERE ap_id = ?`, id)
 		t.equal("emoji tag", []any{tags["ap_type"], tags["n"], tags["type"], tags["name"]},
 			[]any{"Note", int64(1), "Emoji", ":goose_honk:"})
+		// The original shows the Unicode emoji of a local post as a Twemoji image,
+		// with the emoji in its alt attribute. The port shows the character (ADR
+		// 0079). The page contains the emoji in both.
 		html := page(t, id)
-		for _, want := range []string{tags["url"].(string), fmt.Sprintf("/static/twemoji/%x.svg", '😺')} {
+		for _, want := range []string{tags["url"].(string), "😺"} {
 			if !strings.Contains(html, want) {
 				t.Fatalf("HTML of %s does not contain %q", id, want)
 			}
