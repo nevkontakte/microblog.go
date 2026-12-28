@@ -1,0 +1,41 @@
+This package is part of microblog.go. It is licensed under the GNU General Public
+License, version 3 (GPL-3.0), not under the AGPL-3.0 of the rest of microblog.go. The
+file LICENSE in this directory holds the text of GPL-3.0. Section 13 of GPL-3.0 and of
+AGPL-3.0 lets microblog.go combine this package with its AGPL-3.0 code.
+
+This package is a translation into Go of html2text 2020.1.16
+(https://github.com/Alir3z4/html2text), which is licensed under GPL-3.0. Aaron Swartz
+wrote html2text. Its file AUTHORS.rst names these authors:
+
+  Aaron Swartz
+  Yariv Barkan
+  Alex Musayev
+  Matěj Cepl
+  Stefano Rivera
+  Alireza Savand
+  Ivan Gromov
+  Jocelyn Delalande
+  Matt Dorn
+  Miguel Tavares
+  Scott Blackburn
+  Peter Wu
+  Arjoonn Sharma
+  Ali Mohammad
+  Albert Berger
+  Etienne Millon
+  John C F
+  Mikhail Melnik
+  Andres Rey
+  Ciprian Miclaus
+  Toshihiro Kamiya
+  Matt Dennewitz
+  Jonathan Sundqvist
+  Simon Meers
+  Kurt McKee
+  Germain Z.
+  Jacek Kołodziej
+  Jonathan Vanasco
+  Jon Dufresne
+
+Translated into Go in 2026 and changed since then. The history of this repository
+records each change.
