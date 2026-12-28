@@ -68,6 +68,10 @@ jobs:
 
           echo "Changed files:"
           cat changed.txt
+          # Go code under migration/ is code, not a migration record.
+          if grep -qE '^migration/.*\.go$' changed.txt; then
+            result true
+          fi
           if grep -qvE '\.md$|^(docs|migration|\.claude)/|^(migration-kit|LICENSE|\.prettierrc\.json)$' changed.txt; then
             result true
           fi
@@ -117,8 +121,9 @@ jobs:
 
       - run: go vet ./...
 
-      # The tests of the library ports and helpers (docs/adr/0037), with the race detector.
-      - run: go test -race ./internal/...
+      # All Go tests: the library ports and helpers (docs/adr/0037) and the
+      # migration tools, with the race detector.
+      - run: go test -race ./...
 
       # Shared runners are slower than a laptop. The timeout is only the maximum
       # time for a run that can't continue. A scenario spends most of its time
