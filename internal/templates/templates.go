@@ -53,20 +53,19 @@ func mediaProxyURL(rawURL string) string {
 // IsCurrentUserAdmin reports whether the request has a valid session cookie of a
 // logged-in user. It logs an error when the cookie is not valid or is too old.
 func IsCurrentUserAdmin(r *http.Request) bool {
-	isAdmin := false
 	cookies := r.CookiesNamed("session")
 	if len(cookies) == 0 {
-		return isAdmin
+		return false
 	}
 	// Starlette reads the cookies into a dict, so the last of two "session" cookies wins.
 	sessionCookie := cookies[len(cookies)-1]
 	if sessionCookie.Value == "" {
-		return isAdmin
+		return false
 	}
 	loadedSession, err := config.SessionSerializer.Loads(sessionCookie.Value, config.SessionTimeout)
 	if err != nil {
 		slog.Error("Failed to validate session timeout", "err", err)
-		return isAdmin
+		return false
 	}
 	// The cookie is signed, so its payload is an object that this server wrote.
 	session, _ := loadedSession.(map[string]any)
@@ -215,91 +214,11 @@ func (t *Templates) RenderTemplate(
 }
 
 // timeago gives the time from originalDT to now in words, as "2 hours ago" or "3 days
-// from now".
+// from now". The words are those of go-humanize, not those of humanize.naturaltime of the
+// original (rulebook §1): "1 minute ago" and not "a minute ago", weeks, and no months
+// after one year.
 func timeago(originalDT time.Time) string {
-	return naturaltime(originalDT, datetime.Now())
-}
-
-// naturaltime is humanize.naturaltime of humanize 4.7.0 with its default arguments.
-// go-humanize's Time and RelTime give other words ("1 minute ago", weeks), and its custom
-// magnitudes cannot give "1 year, 2 months".
-func naturaltime(value, when time.Time) string {
-	future := value.After(when)
-	earlier, later := value, when
-	if future {
-		earlier, later = when, value
-	}
-	// time.Time.Sub cannot hold more than 292 years, so count the whole seconds.
-	seconds := later.Unix() - earlier.Unix()
-	if later.Nanosecond() < earlier.Nanosecond() {
-		seconds--
-	}
-
-	delta := naturaldelta(seconds)
-	switch {
-	case delta == "a moment":
-		return "now"
-	case future:
-		return delta + " from now"
-	default:
-		return delta + " ago"
-	}
-}
-
-// naturaldelta is humanize.naturaldelta of humanize 4.7.0 with its default arguments, for
-// a duration of totalSeconds, which is not negative.
-func naturaldelta(totalSeconds int64) string {
-	seconds := totalSeconds % 86400
-	days := totalSeconds / 86400
-	years := days / 365
-	days %= 365
-	months := int64(float64(days) / 30.5)
-
-	switch {
-	case years == 0 && days < 1:
-		switch {
-		case seconds == 0:
-			return "a moment"
-		case seconds == 1:
-			return "a second"
-		case seconds < 60:
-			return fmt.Sprintf("%d seconds", seconds)
-		case seconds < 120:
-			return "a minute"
-		case seconds < 3600:
-			return fmt.Sprintf("%d minutes", seconds/60)
-		case seconds < 2*3600:
-			return "an hour"
-		default:
-			return fmt.Sprintf("%d hours", seconds/3600)
-		}
-	case years == 0:
-		switch {
-		case days == 1:
-			return "a day"
-		case months == 0:
-			return fmt.Sprintf("%d days", days)
-		case months == 1:
-			return "a month"
-		default:
-			return fmt.Sprintf("%d months", months)
-		}
-	case years == 1:
-		switch {
-		case months == 0 && days == 0:
-			return "a year"
-		case days == 1:
-			return "1 year, 1 day"
-		case months == 0:
-			return fmt.Sprintf("1 year, %d days", days)
-		case months == 1:
-			return "1 year, 1 month"
-		default:
-			return fmt.Sprintf("1 year, %d months", months)
-		}
-	default:
-		return humanize.Comma(years) + " years"
-	}
+	return humanize.RelTime(originalDT, datetime.Now(), "ago", "from now")
 }
 
 // hasMediaType reports whether the media type of attachment starts with mediaTypePrefix.
@@ -326,19 +245,21 @@ func pluralize(count int64, singular, plural string) string {
 }
 
 // parseDatetime parses the time of an Event, as "2006-01-02T15:04:05Z" or with a fraction
-// or an offset "+02:00". A time without a zone gets UTC, with the same clock. It returns
-// an error for another form.
+// or an offset "+02:00". A time without a zone gets UTC, with the same clock. A date
+// without a time gets 00:00 UTC. It returns an error for another form.
 func parseDatetime(dt string) (time.Time, error) {
-	// TODO(port): confirm that no other Event time form (date only) occurs.
-	t, err := time.Parse(time.RFC3339, dt)
-	if err == nil {
-		return t, nil
+	// The original reads almost all forms with dateutil. The port reads the forms of
+	// ActivityStreams, and a date only, as the owner decided in the review of #146.
+	layouts := []string{time.RFC3339, "2006-01-02T15:04:05", time.DateOnly}
+	var errs []error
+	for _, layout := range layouts {
+		t, err := time.Parse(layout, dt)
+		if err == nil {
+			return t, nil
+		}
+		errs = append(errs, err)
 	}
-	t, localErr := time.Parse("2006-01-02T15:04:05", dt)
-	if localErr != nil {
-		return time.Time{}, fmt.Errorf("parse the time %q: %w", dt, errors.Join(err, localErr))
-	}
-	return t, nil
+	return time.Time{}, fmt.Errorf("parse the time %q: %w", dt, errors.Join(errs...))
 }
 
 // pollItemPct gives the part of the voters of a poll who chose item, in percent, rounded
