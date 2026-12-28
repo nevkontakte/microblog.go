@@ -36,6 +36,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/emoji"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
 	"github.com/nevkontakte/microblog.go/internal/markdown"
+	"github.com/nevkontakte/microblog.go/internal/static"
 	"github.com/nevkontakte/microblog.go/internal/version"
 )
 
@@ -219,16 +220,16 @@ func Init() error {
 
 	VersionCommit = version.GetVersionCommit()
 
-	// TODO(port): read the CSS and the JS from the embedded static FS (ADR 0011, ADR 0005)
-	// when the files are embedded. app/static does not exist next to the binary.
 	CSSHash = "none"
-	cssData, err := os.ReadFile(filepath.Join(RootDir, "app", "static", "css", "main.css"))
+	cssData, err := fs.ReadFile(static.FS, "css/main.css")
 	if err == nil {
 		CSSHash = fmt.Sprintf("%x", md5.Sum(cssData))
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return fmt.Errorf("read the embedded css/main.css: %w", err)
 	}
 
+	// TODO(port): read the JS from static.FS when the port of the route /static embeds
+	// the scripts (ADR 0082). app/static does not exist next to the binary.
 	JSHash = "none"
 	// To keep things simple, we keep a single hash for the 3 files.
 	var dat []byte
