@@ -191,6 +191,15 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **bleach.** The policy has the tags, attributes and protocols that `app/templates.py`
   allows. Its list of classes also has `chroma`, the class of highlighted code
   ([0043](../docs/adr/0043-highlight-code-with-the-styles-and-lexers-of-chroma.md)).
+  Before the policy runs, parse the HTML as an HTML5 fragment and render it again, as
+  bleach does. Then a post with an unclosed element cannot change the rest of the page.
+  Use the URL check of bluemonday, and accept the other differences from bleach (review of
+  #144):
+  - bluemonday removes the content of a script, a style and some other elements. bleach
+    keeps it as text.
+  - bluemonday refuses each URL that `url.Parse` refuses.
+  - bleach writes a newline in place of a block element that it removes, and a `?` in
+    place of a control character.
 - **bs4** ([0042](../docs/adr/0042-write-html-with-html-render.md)). Walk the parsed tree
   directly. Use no CSS-selector library. Write the tree with `html.Render`, not with a
   custom writer that copies the output of bs4.

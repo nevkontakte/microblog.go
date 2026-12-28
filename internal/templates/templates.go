@@ -277,15 +277,22 @@ var allowedAttributes = []struct {
 	{"pre", []string{"class"}, regexp.MustCompile(`^chroma$`)},
 }
 
-// newPolicy makes a policy that keeps the elements of tags, with no attribute.
+// newPolicy makes a policy that keeps the elements of tags, with no attribute. A URL in an
+// attribute that the caller allows must have no scheme, or the scheme http, https or
+// mailto, as in bleach. Otherwise the policy removes the attribute.
 //
 // The output of a policy is not the text that bleach writes, but it is the same document:
 // a void element is "<br/>" and not "<br>", quotes in text are character references, and a
-// character reference of the input becomes its character.
+// character reference of the input becomes its character. Some output is different, as
+// rulebook §1 lists. For example, bluemonday removes the content of a script, and bleach
+// keeps it as text.
 func newPolicy(tags []string) *bluemonday.Policy {
 	p := bluemonday.NewPolicy()
 	p.AllowElements(tags...)
 	p.AllowNoAttrs().OnElements(tags...)
+	p.RequireParseableURLs(true)
+	p.AllowRelativeURLs(true)
+	p.AllowURLSchemes("http", "https", "mailto")
 	return p
 }
 
@@ -312,139 +319,16 @@ var (
 	webmentionPolicy = newAllowedPolicy(bleachDefaultTags)
 )
 
-// uriAttributes are the attributes whose value bleach checks as a URI (attr_val_is_uri of
-// html5lib). Those with a namespace are only in svg and math, which are not allowed.
-var uriAttributes = map[string]bool{
-	"action": true, "background": true, "cite": true, "datasrc": true, "dynsrc": true,
-	"href": true, "longdesc": true, "lowsrc": true, "ping": true, "poster": true, "src": true,
-}
-
-var (
-	// uriIgnored matches the characters that bleach removes from a URI before it reads
-	// the scheme.
-	uriIgnored = regexp.MustCompile("[`\\x{0}-\\x{20}\\x{7f}-\\x{a0}\\x{fffd}" + text.PySpace + "]+")
-	uriScheme  = regexp.MustCompile(`^([a-z0-9+.-]+):`)
-)
-
-// isAllowedURI is sanitize_uri_value of bleach with its default protocols: it reports
-// whether value has no scheme, or the scheme http, https or mailto. bluemonday has its own
-// check of URLs, but that check rewrites the URL and refuses other values.
-func isAllowedURI(value string) bool {
-	normalized := strings.ToLower(uriIgnored.ReplaceAllString(value, ""))
-	scheme, rest := "", normalized
-	if match := uriScheme.FindStringSubmatch(normalized); match != nil {
-		// The urlsplit of bleach reads "host:80" as a path, not as the scheme "host".
-		after := normalized[len(match[0]):]
-		isNotDigit := func(r rune) bool { return r < '0' || r > '9' }
-		if match[1] == "http" || after == "" || strings.ContainsFunc(after, isNotDigit) {
-			scheme, rest = match[1], after
-		}
-	}
-
-	// The urlsplit of bleach fails for a host with only one of the two brackets, and bleach
-	// refuses such a value. It does not check the address between the brackets.
-	if netloc, ok := strings.CutPrefix(rest, "//"); ok {
-		if end := strings.IndexAny(netloc, "/?#"); end >= 0 {
-			netloc = netloc[:end]
-		}
-		if strings.Contains(netloc, "[") != strings.Contains(netloc, "]") {
-			return false
-		}
-	}
-
-	return scheme == "" || slices.Contains([]string{"http", "https", "mailto"}, scheme)
-}
-
-// replaceInvisible gives "?" for a control character that bleach replaces in text.
-func replaceInvisible(r rune) rune {
-	if r < 32 && r != '\t' && r != '\n' && r != '\r' {
-		return '?'
-	}
-	return r
-}
-
-// blockElements are HTML_TAGS_BLOCK_LEVEL of bleach.
-var blockElements = map[string]bool{
-	"address": true, "article": true, "aside": true, "blockquote": true, "details": true,
-	"dialog": true, "dd": true, "div": true, "dl": true, "dt": true, "fieldset": true,
-	"figcaption": true, "figure": true, "footer": true, "form": true, "h1": true, "h2": true,
-	"h3": true, "h4": true, "h5": true, "h6": true, "header": true, "hgroup": true, "hr": true,
-	"li": true, "main": true, "nav": true, "ol": true, "p": true, "pre": true,
-	"section": true, "table": true, "ul": true,
-}
-
-// terminatedReference matches a character reference that ends with ";".
-var terminatedReference = regexp.MustCompile(`&(?:#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);`)
-
-// decodeReference gives the characters of reference, a match of terminatedReference. It
-// returns reference as it is when HTML has no character with that name.
-func decodeReference(reference string) string {
-	decoded := html.UnescapeString(reference)
-	// For an unknown name, as "&copyx;", UnescapeString can decode a part without the ";",
-	// and then it gives the same with and without the ";".
-	if decoded == html.UnescapeString(strings.TrimSuffix(reference, ";"))+";" {
-		return reference
-	}
-	return decoded
-}
-
-// stripTags is what bleach's tokenizer does with strip=True: it removes each tag that is
-// not in tags, before the HTML5 parser builds the document. So the content of a script or
-// of an iframe is read as ordinary markup and text. In place of the start of a block
-// element it writes a newline, when a tag or a comment comes before it.
-func stripTags(content string, tags []string) string {
-	var b strings.Builder
-	afterTag := false
-	z := html.NewTokenizer(strings.NewReader(content))
-	for {
-		switch z.Next() {
-		case html.ErrorToken:
-			// The only error is the end of the content. bleach keeps a tag name that the
-			// end cuts off, as text.
-			rest := string(z.Raw())
-			if len(rest) > 1 && rest[0] == '<' && !strings.ContainsAny(rest[1:], "</> \t\r\n\f") {
-				b.WriteString(html.EscapeString(rest))
-			}
-			return b.String()
-		case html.TextToken:
-			// z.Text also decodes a reference without ";", which bleach keeps as text. So
-			// decode the raw text here, with the newlines of HTML.
-			raw := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(z.Raw()))
-			decoded := terminatedReference.ReplaceAllStringFunc(raw, decodeReference)
-			// Escape the text again, so that it cannot join with other text to a tag.
-			b.WriteString(html.EscapeString(decoded))
-		case html.StartTagToken, html.SelfClosingTagToken:
-			raw := string(z.Raw())
-			name, _ := z.TagName()
-			z.NextIsNotRawText()
-			switch {
-			case slices.Contains(tags, string(name)):
-				b.WriteString(raw)
-			case afterTag && blockElements[string(name)]:
-				b.WriteString("\n")
-			}
-			afterTag = true
-		case html.EndTagToken:
-			raw := string(z.Raw())
-			if name, _ := z.TagName(); slices.Contains(tags, string(name)) {
-				b.WriteString(raw)
-			}
-			afterTag = true
-		default:
-			// bleach removes comments and doctypes. Its tokenizer does not count them as
-			// tags.
-		}
-	}
-}
-
-// prepareForSanitizer does the parts of bleach.clean that a bluemonday policy cannot do.
-// It removes the tags that are not in tags, as bleach's tokenizer does. Then it parses the
-// content as an HTML5 fragment, as bleach does, so that elements are closed and nested
-// correctly, and it checks the URIs. It returns the new HTML and the names of the
-// attributes in it.
-func prepareForSanitizer(content string, tags []string) (string, []string, error) {
+// prepareForSanitizer parses content as an HTML5 fragment, as bleach does, and renders it
+// again. Then each element is closed, so that content with an unclosed element, such as
+// "<b>", cannot change the rest of the page. bluemonday does not parse, so it cannot do
+// this. prepareForSanitizer also empties each style attribute, because bleach has no CSS
+// sanitizer here. It returns the new HTML and the sorted names of the attributes in it,
+// for the policy of a local note. It returns an error when the content cannot be parsed
+// or rendered.
+func prepareForSanitizer(content string) (string, []string, error) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	nodes, err := html.ParseFragment(strings.NewReader(stripTags(content, tags)), root)
+	nodes, err := html.ParseFragment(strings.NewReader(content), root)
 	if err != nil {
 		return "", nil, fmt.Errorf("parse the content to sanitize as HTML: %w", err)
 	}
@@ -454,29 +338,11 @@ func prepareForSanitizer(content string, tags []string) (string, []string, error
 
 	attrNames := map[string]struct{}{}
 	for node := range root.Descendants() {
-		switch node.Type {
-		case html.TextNode:
-			node.Data = strings.Map(replaceInvisible, node.Data)
-		case html.ElementNode:
-			seen := map[string]struct{}{}
-			kept := node.Attr[:0]
-			for _, attr := range node.Attr {
-				// html5lib keeps the first of two attributes with the same name.
-				if _, ok := seen[attr.Key]; ok {
-					continue
-				}
-				seen[attr.Key] = struct{}{}
-				if uriAttributes[attr.Key] && !isAllowedURI(attr.Val) {
-					continue
-				}
-				// bleach has no CSS sanitizer here, so it empties each style attribute.
-				if attr.Key == "style" {
-					attr.Val = ""
-				}
-				attrNames[attr.Key] = struct{}{}
-				kept = append(kept, attr)
+		for i, attr := range node.Attr {
+			if attr.Key == "style" {
+				node.Attr[i].Val = ""
 			}
-			node.Attr = kept
+			attrNames[attr.Key] = struct{}{}
 		}
 	}
 
@@ -512,7 +378,8 @@ func updateInlineImgs(content string) (string, error) {
 		return result, nil
 	}
 
-	doc, err := html.ParseWithOptions(strings.NewReader(content), html.ParseOptionEnableScripting(false))
+	doc, err := html.ParseWithOptions(
+		strings.NewReader(content), html.ParseOptionEnableScripting(false))
 	if err != nil {
 		return "", fmt.Errorf("parse the content with inline images as HTML: %w", err)
 	}
@@ -541,7 +408,8 @@ func updateInlineImgs(content string) (string, error) {
 			continue
 		}
 		img.Attr[src].Val = mediaProxyURL(img.Attr[src].Val) + "/740"
-		img.Attr = slices.DeleteFunc(img.Attr, func(a html.Attribute) bool { return a.Key == "class" })
+		isClass := func(a html.Attribute) bool { return a.Key == "class" }
+		img.Attr = slices.DeleteFunc(img.Attr, isClass)
 		img.Attr = append(img.Attr, html.Attribute{Key: "class", Val: "inline-img"})
 	}
 
@@ -560,9 +428,10 @@ type tagged interface {
 }
 
 // cleanHTML makes the HTML content of note safe for a page, highlights its code, sends its
-// images through the media proxy and shows its custom emoji. content is a string, a *string, or
-// nil; nil and a nil *string are the None of the original. note is the app.BaseObject or
-// the app.BaseActor that holds content. A note of this server keeps all attributes.
+// images through the media proxy and shows its custom emoji. content is a string, a
+// *string, or nil. nil and a nil *string are the None of the original. note is the
+// app.BaseObject or the app.BaseActor that holds content. A note of this server keeps all
+// attributes.
 //
 // A None content gives "" and an error log for an object, and an error for an actor. It
 // returns an error for a content of another type or when note has no ID, and the errors of
@@ -616,14 +485,16 @@ func cleanHTML(content any, note tagged) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("update the inline images of %s: %w", apID, err)
 	}
-	prepared, attrNames, err := prepareForSanitizer(
-		privacyreplace.ReplaceContent(withImgs), allowedTags,
-	)
+	prepared, attrNames, err := prepareForSanitizer(privacyreplace.ReplaceContent(withImgs))
 	if err != nil {
 		return "", fmt.Errorf("sanitize the HTML of %s: %w", apID, err)
 	}
 	policy := remoteNotePolicy
 	if strings.HasPrefix(apID, config.ID) {
+		// TODO(port): after parity, use the policy of remote content also for local content.
+		// The attributes that only a local note keeps give no real benefit, because remote
+		// servers do not show them correctly (review of #139).
+		//
 		// A policy cannot allow all attributes, so it allows the ones of this content.
 		policy = newPolicy(allowedTags)
 		policy.AllowAttrs(attrNames...).Globally()
@@ -637,7 +508,7 @@ func cleanHTML(content any, note tagged) (string, error) {
 
 // cleanHTMLWM makes the HTML content of a Webmention safe for a page.
 func cleanHTMLWM(content string) (string, error) {
-	prepared, _, err := prepareForSanitizer(content, bleachDefaultTags)
+	prepared, _, err := prepareForSanitizer(content)
 	if err != nil {
 		return "", fmt.Errorf("sanitize the HTML of the Webmention: %w", err)
 	}
@@ -675,10 +546,14 @@ func pluralize(count int64, singular, plural string) string {
 	return singular
 }
 
-// replaceCustomEmojis replaces each name of a custom emoji of note in content with its
-// image. note is the object or the actor that holds content. It skips, with a warning, an
-// Emoji tag without a name or an icon URL. It returns an error when such a value has
-// another type.
+// replaceCustomEmojis replaces each name of a custom emoji of note in the text of the HTML
+// content with its image. note is the object or the actor that holds content. It skips,
+// with a warning, an Emoji tag without a name or an icon URL. It returns an error when such
+// a value has another type, or when content cannot be parsed or rendered.
+//
+// The original replaces each name in the HTML string, also in attributes, and writes the
+// name and the URL without escapes. So a remote server can add any HTML to the page. The
+// port replaces a name only in text, and html.Render escapes the image (ADR 0080).
 func replaceCustomEmojis(content string, note tagged) (string, error) {
 	type customEmoji struct {
 		name, url string
@@ -733,15 +608,55 @@ func replaceCustomEmojis(content string, note tagged) (string, error) {
 		idx = append(idx, customEmoji{name, emojiURL})
 	}
 
-	for _, emoji := range idx {
-		// BUG(port): the name and the URL come from the tag of a remote server, and go into
-		// the HTML without escapes, after the sanitizer. So a remote server can add any
-		// HTML, also a script, to the page.
-		content = strings.ReplaceAll(content, emoji.name,
-			`<img class="custom-emoji" src="`+emoji.url+`" title="`+emoji.name+`" alt="`+emoji.name+`">`)
+	if len(idx) == 0 {
+		return content, nil
 	}
 
-	return content, nil
+	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
+	nodes, err := html.ParseFragment(strings.NewReader(content), root)
+	if err != nil {
+		return "", fmt.Errorf("parse the content to show custom emoji: %w", err)
+	}
+	for _, node := range nodes {
+		root.AppendChild(node)
+	}
+	for _, emoji := range idx {
+		// Collect the text nodes first, because insertEmoji changes the tree.
+		var texts []*html.Node
+		for node := range root.Descendants() {
+			if node.Type == html.TextNode && strings.Contains(node.Data, emoji.name) {
+				texts = append(texts, node)
+			}
+		}
+		for _, text := range texts {
+			insertEmoji(text, emoji.name, emoji.url)
+		}
+	}
+	rendered, err := renderChildren(root)
+	if err != nil {
+		return "", fmt.Errorf("render the content with custom emoji: %w", err)
+	}
+	return rendered, nil
+}
+
+// insertEmoji replaces each name in the text node text with an image of the custom emoji
+// whose URL is src.
+func insertEmoji(text *html.Node, name, src string) {
+	for i, part := range strings.Split(text.Data, name) {
+		if i > 0 {
+			text.Parent.InsertBefore(&html.Node{
+				Type: html.ElementNode, Data: "img", DataAtom: atom.Img,
+				Attr: []html.Attribute{
+					{Key: "class", Val: "custom-emoji"}, {Key: "src", Val: src},
+					{Key: "title", Val: name}, {Key: "alt", Val: name},
+				},
+			}, text)
+		}
+		if part != "" {
+			text.Parent.InsertBefore(&html.Node{Type: html.TextNode, Data: part}, text)
+		}
+	}
+	text.Parent.RemoveChild(text)
 }
 
 // parseDatetime parses the time of an Event, as "2006-01-02T15:04:05Z" or with a fraction
