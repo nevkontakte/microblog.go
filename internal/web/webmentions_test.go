@@ -56,3 +56,19 @@ func TestIsSourceContainingTarget(t *testing.T) {
 		})
 	}
 }
+
+// config.Debug is off, so urlcheck.CheckURL resolves each host. RFC 6761 reserves the
+// domain .invalid, so its lookup fails. The target is an IP address, which needs no lookup.
+func TestIsSourceContainingTargetSkipsUnresolvedLink(t *testing.T) {
+	const target = "https://8.8.8.8/note"
+	source := `<a href="https://unresolved.invalid/">dead</a><a href="` + target + `">note</a>`
+
+	got, err := web.IsSourceContainingTarget(context.Background(), source, target)
+	if err != nil {
+		t.Fatalf("want: IsSourceContainingTarget(%q, %q) returns no error; got: %v",
+			source, target, err)
+	}
+	if !got {
+		t.Errorf("want: IsSourceContainingTarget(%q, %q) returns true; got: false", source, target)
+	}
+}

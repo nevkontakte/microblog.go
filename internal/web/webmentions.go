@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net"
 	"slices"
 	"strings"
 
@@ -15,9 +17,10 @@ import (
 )
 
 // IsSourceContainingTarget reports whether the HTML text sourceHTML has a link whose href
-// is equal to targetURL. It examines only the links that urlcheck.CheckURL accepts. It
-// returns an error when sourceHTML does not parse, or when the check of a link fails for
-// a reason other than an invalid URL, such as a failed DNS lookup.
+// is equal to targetURL. It examines only the links that urlcheck.CheckURL accepts, and
+// skips a link to a host that does not resolve. It returns an error when sourceHTML does
+// not parse, or when the check of a link fails for another reason, such as a port out of
+// range or the end of ctx.
 func IsSourceContainingTarget(ctx context.Context, sourceHTML, targetURL string) (bool, error) {
 	// html5lib parses the content of <noscript> as elements.
 	soup, err := html.ParseWithOptions(
@@ -42,8 +45,13 @@ func IsSourceContainingTarget(ctx context.Context, sourceHTML, targetURL string)
 		if errors.As(err, &invalidURL) {
 			continue
 		}
-		// BUG(port): a link to a host that does not resolve, before the link to the target,
-		// gives a 500.
+		// The original raises here, so one dead link gave a 500 for the whole Webmention.
+		// The port skips the link (ADR 0075).
+		var dnsErr *net.DNSError
+		if errors.As(err, &dnsErr) && ctx.Err() == nil {
+			slog.WarnContext(ctx, "Skip the link "+h+" of the source page", "err", err)
+			continue
+		}
 		if err != nil {
 			return false, fmt.Errorf("check the link %q of the source page: %w", h, err)
 		}
