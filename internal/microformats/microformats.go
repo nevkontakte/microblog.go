@@ -6,14 +6,13 @@ package microformats
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+	neturl "net/url"
 	"strings"
 	"time"
 
 	"golang.org/x/net/html"
-	mf2 "willnorris.com/go/microformats"
 
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
 )
@@ -29,9 +28,8 @@ func (e *URLNotFoundOrGoneError) Error() string {
 // FetchAndParse sends a GET request to url, follows the redirects, and parses the
 // microformats2 of the response.
 //
-// It returns the parsed data and the text of the page. The data has the JSON form of a
-// microformats2 parse, with the keys "items", "rels" and "rel-urls". Its values have the
-// types that encoding/json makes for any: string, []any and map[string]any.
+// It returns the parsed data and the text of the page. The data has the form that Parse
+// gives, with the URL after the redirects as the base URL.
 //
 // It returns a *URLNotFoundOrGoneError (wrapped) when the status is 404 or 410, and a
 // *httpclient.ClientError (wrapped) for each other status that is not 2xx. A failed
@@ -59,37 +57,17 @@ func FetchAndParse(ctx context.Context, url string) (map[string]any, string, err
 	if err != nil {
 		return nil, "", fmt.Errorf("parse the HTML of %s: %w", url, err)
 	}
-	// The original gives mf2py no URL of the page.
-	//
-	// TODO(port): without a base URL, mf2py keeps a relative URL as it is, but the Go module
-	// makes it start with "/" ("photo.jpg" becomes "/photo.jpg"). Which form must the port keep?
-	// TODO(port): for an <img> with a non-empty alt, mf2py 1.1.3 gives the photo as a string,
-	// but the Go module gives {"value", "alt"}, which FromMicroformats and the facepile do not
-	// accept as a photo. Where must the port change this value to a string?
-	// TODO(port): the implied name can differ: for an <img alt="bee">, then the text "n" and a
-	// <br>, mf2py gives "bee n" and the Go module "been"; for an empty name, mf2py gives [""]
-	// and the Go module no "name". Does the owner accept these differences?
-	// TODO(port): the output also differs from that of mf2py 1.1.3 in these ways:
-	//   1. The Go module keeps the raw white space, and ignores the newlines of <br> and <p>,
-	//      in p-* and e-* values and in the implied name ("Jane\n   Doe", not "Jane Doe").
-	//   2. A nested h-* value of a property has no "children" and no empty "value".
-	//   3. An absolute URL is written again: "https://A.example/a/../b" becomes
-	//      "https://A.example/b".
-	//   4. For an <img alt="">, the implied name of mf2py skips it (name ["Al"]) and the Go
-	//      module gives no name. A backcompat item loses its "id".
-	//   5. A dt-* value is not normalized: "2020-01-02 3:04:05 pm" stays as it is, but mf2py
-	//      gives "2020-01-02 15:04:05", which ParseIsoformat needs.
-	//   6. The keys "debug" and "alternates", and an empty "text" of rel-urls, are missing.
-	// Must the port reproduce the output of mf2py, and where?
-	parsed, err := json.Marshal(mf2.ParseNode(doc, nil))
+	// The original gives mf2py no URL of the page. The port gives the URL after the
+	// redirects, so that each URL of the result is absolute (ADR 0073).
+	base, err := neturl.Parse(resp.URL)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode the microformats of %s: %w", url, err)
+		return nil, "", fmt.Errorf("parse the response URL %s for its microformats: %w", resp.URL, err)
 	}
-	var data map[string]any
-	if err := json.Unmarshal(parsed, &data); err != nil {
-		return nil, "", fmt.Errorf("decode the microformats of %s: %w", url, err)
+	data, err := Parse(doc, base)
+	if err != nil {
+		return nil, "", fmt.Errorf("parse the microformats of %s: %w", url, err)
 	}
 	return data, text, nil
 }
 
-// PORT STATUS: confidence=medium todos=4
+// PORT STATUS: confidence=medium todos=0
