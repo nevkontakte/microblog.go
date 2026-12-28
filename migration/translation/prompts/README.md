@@ -22,3 +22,14 @@ The orchestrator runs these prompts for each batch, in this order
   after step 7, as two commits.
 - In step 9, the orchestrator reads each file against `STYLE.md` as the owner does. It
   does not open a PR before each finding is fixed or reported.
+
+## Burndown
+
+At each batch gate, the report gives the burndown in lines of the original, as the owner
+asked in the review of #140. The units of the manifest have very different sizes, so a
+count of units does not show the progress.
+
+- The total is the sum of the lines (`wc -l`) of all sources in `migration/manifest.tsv`.
+  A row with the source `-` has no lines in the original.
+- A source is done when its target file contains its translation. A file with only
+  declarations is not done.
