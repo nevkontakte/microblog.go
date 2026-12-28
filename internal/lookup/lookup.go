@@ -12,10 +12,10 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
-	"willnorris.com/go/microformats"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/database"
+	"github.com/nevkontakte/microblog.go/internal/microformats"
 	"github.com/nevkontakte/microblog.go/internal/webfinger"
 )
 
@@ -31,15 +31,15 @@ import (
 // the errors of webfinger.GetActorURL, app.Fetch, app.NewRemoteActor, app.GetObject and
 // app.RemoteObjectFromRawObject, and it returns an error when the object has no type.
 //
-// TODO(port): the original returns "Actor | RemoteObject", and the rulebook has no
-// translation for a union. Are two results, of which one is nil, correct?
+// The original returns "Actor | RemoteObject". The two results replace the union, as the
+// owner decided in the review of #128.
 func Lookup(
 	ctx context.Context, dbSession *database.Session, query string,
 ) (actor app.BaseActor, object *app.RemoteObject, err error) {
 	query = strings.TrimSpace(query)
 	// re.match finds a match only at the start of the text.
 	match := app.MentionRegex.FindStringIndex("@" + query)
-	if strings.HasPrefix(query, "@") || match != nil && match[0] == 0 {
+	if strings.HasPrefix(query, "@") || (match != nil && match[0] == 0) {
 		actorURL, err := webfinger.GetActorURL(ctx, query)
 		if err != nil {
 			return nil, nil, fmt.Errorf("resolve the handle %s for the lookup: %w", query, err)
@@ -64,18 +64,21 @@ func Lookup(
 
 		var alternateObj app.RawObject
 		if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
-			// TODO(port): the "alternates" of mf2py also have the <area> elements, and each
-			// link of a repeated URL with its own type. This library keeps the type of the
-			// first link of a URL only. Is this difference acceptable?
 			// html5lib, the parser of mf2py, parses the content of <noscript> as elements.
 			doc, err := html.ParseWithOptions(
 				strings.NewReader(resp.Text()), html.ParseOptionEnableScripting(false))
 			if err != nil {
 				return nil, nil, fmt.Errorf("parse the HTML of the looked up URL %s: %w", query, err)
 			}
-			data := microformats.ParseNode(doc, nil)
-			for _, alternateURL := range data.Rels["alternate"] {
-				if data.RelURLs[alternateURL].Type == "application/activity+json" {
+			data, err := microformats.Parse(doc, nil)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse the microformats of the looked up URL %s: %w", query, err)
+			}
+			alternates, _ := data["alternates"].([]any)
+			for _, alternate := range alternates {
+				alternate := alternate.(map[string]any)
+				if alternate["type"] == "application/activity+json" {
+					alternateURL := alternate["url"].(string)
 					alternateObj, err = app.Fetch(ctx, alternateURL, nil, false)
 					if err != nil {
 						return nil, nil, fmt.Errorf("fetch the alternate %s: %w", alternateURL, err)
@@ -93,12 +96,12 @@ func Lookup(
 	rawType, ok := apObj["type"]
 	if !ok {
 		// BUG(port): a document without a "type" is a KeyError in the original.
-		return nil, nil, fmt.Errorf("No type in %v", apObj)
+		return nil, nil, fmt.Errorf("read the type of %s: no type in %v", query, apObj)
 	}
 	apTypes := app.AsList(rawType)
 	if len(apTypes) == 0 {
 		// BUG(port): an empty "type" list is an IndexError in the original.
-		return nil, nil, fmt.Errorf("Empty type list in %v", apObj)
+		return nil, nil, fmt.Errorf("read the type of %s: empty type list in %v", query, apObj)
 	}
 
 	// A first type that is not a string is equal to no name of a type.
@@ -126,4 +129,4 @@ func Lookup(
 	return nil, remoteObject, nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0
