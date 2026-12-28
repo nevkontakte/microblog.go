@@ -18,10 +18,15 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/database/testdb"
 	"github.com/nevkontakte/microblog.go/internal/datetime"
+	"github.com/nevkontakte/microblog.go/internal/media"
 	"github.com/nevkontakte/microblog.go/internal/templates"
 )
 
-const localURL = "https://me.example"
+const (
+	localURL      = "https://me.example"
+	localActorID  = localURL
+	remoteActorID = "https://remote.example/users/alice"
+)
 
 // setConfig sets the configuration that the functions of the templates read, and
 // restores it when the test ends.
@@ -100,6 +105,235 @@ func TestTimeago(t *testing.T) {
 			checkPage(t, `{{timeago .}}`, value, "5 hours ago")
 		})
 	}
+}
+
+// remoteActor gives the actor of the ActivityPub object with the ID id and the tags tags.
+func remoteActor(t testing.TB, id string, tags []any) *app.RemoteActor {
+	t.Helper()
+	handle := "@alice@remote.example"
+	raw := app.RawObject{"id": id, "type": "Person", "tag": tags}
+	actor, err := app.NewRemoteActor(context.Background(), raw, &handle)
+	if err != nil {
+		t.Fatalf("want: app.NewRemoteActor(%v) returns no error; got: %v", raw, err)
+	}
+	return actor
+}
+
+// note gives a Note with the ID id of the actor actorID, with the tags tags.
+func note(t testing.TB, id, actorID string, tags []any) app.BaseObject {
+	t.Helper()
+	raw := app.RawObject{"id": id, "type": "Note", "attributedTo": actorID, "tag": tags}
+	object, err := app.NewRemoteObject(raw, remoteActor(t, actorID, nil))
+	if err != nil {
+		t.Fatalf("want: app.NewRemoteObject(%v) returns no error; got: %v", raw, err)
+	}
+	return object
+}
+
+// cleanHTMLArgs are the arguments of clean_html. Content is a string, a *string or nil.
+type cleanHTMLArgs struct {
+	Content any
+	Note    any
+}
+
+const cleanHTMLPage = `{{safe (clean_html .Content .Note)}}`
+
+func TestCleanHTML(t *testing.T) {
+	// The values are bleach.clean(_update_inline_imgs(content), tags=ALLOWED_TAGS,
+	// attributes=ALLOWED_ATTRIBUTES, strip=True) of bleach 5.0.1 for a remote note, and
+	// attributes=lambda tag, name, value: True for a local note. bleach writes <br> where
+	// Go writes <br/>, and it writes the attributes of an image in another order. A comment
+	// names each case where bluemonday gives a different document (rulebook §1).
+	tests := []struct {
+		name    string
+		local   bool
+		content string
+		want    string
+	}{
+		{
+			name:    "allowed tags stay",
+			content: `<p>Hello <strong>bold</strong> <em>em</em><br>line</p>`,
+			want:    `<p>Hello <strong>bold</strong> <em>em</em><br/>line</p>`,
+		},
+		{
+			name:    "a tag that is not allowed leaves its text",
+			content: `<p><font color="red">red</font> text</p>`,
+			want:    `<p>red text</p>`,
+		},
+		{
+			// bleach keeps the text of the script: "<p>a</p>alert(1)".
+			name:    "a script is removed with its text",
+			content: `<p>a</p><script>alert(1)</script>`,
+			want:    `<p>a</p>`,
+		},
+		{
+			// bleach writes a newline in place of the block element: "<p>a</p>\nb".
+			name:    "a block element leaves its text",
+			content: `<p>a</p><section>b</section>`,
+			want:    `<p>a</p>b`,
+		},
+		{
+			name:    "an unclosed element is closed",
+			content: `<p><b>bold <i>it<div>open div`,
+			want:    `<p><b>bold <i>it</i></b></p><div><b><i>open div</i></b></div>`,
+		},
+		{
+			name: "classes",
+			content: `<span class="h-card">a</span><span class="evil">b</span>` +
+				`<div class="highlight">c</div><code class="k">d</code><p class="k">e</p>`,
+			want: `<span class="h-card">a</span><span>b</span>` +
+				`<div class="highlight">c</div><code class="k">d</code><p>e</p>`,
+		},
+		{
+			name:    "a remote note loses other attributes",
+			content: `<p style="color: red" data-x="1" class="foo">a</p>`,
+			want:    `<p>a</p>`,
+		},
+		{
+			name:    "a local note keeps all attributes and empties style",
+			local:   true,
+			content: `<p style="color: red" data-x="1" class="foo">a</p>`,
+			want:    `<p style="" data-x="1" class="foo">a</p>`,
+		},
+		{
+			name:    "http link",
+			content: `<a href="http://remote.example/" title="t" rel="me">l</a>`,
+			want:    `<a href="http://remote.example/" title="t">l</a>`,
+		},
+		{name: "tel link", content: `<a href="tel:+123">l</a>`, want: `<a>l</a>`},
+		{
+			name:    "javascript link",
+			content: `<a href="JavaScript:alert(1)">l</a>`,
+			want:    `<a>l</a>`,
+		},
+		{name: "relative link", content: `<a href="/o/abc">l</a>`, want: `<a href="/o/abc">l</a>`},
+		{
+			// The original shows a Twemoji image here. The port keeps the character
+			// (ADR 0079).
+			name:    "a local note keeps a Unicode emoji",
+			local:   true,
+			content: "<p>hi \U0001F600</p>",
+			want:    "<p>hi \U0001F600</p>",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			object := note(t, "https://remote.example/o/1", remoteActorID, nil)
+			if tt.local {
+				object = note(t, localURL+"/o/1", localActorID, nil)
+			}
+			checkPage(t, cleanHTMLPage, cleanHTMLArgs{tt.content, object}, tt.want)
+		})
+	}
+}
+
+func TestCleanHTMLSendsImagesThroughTheMediaProxy(t *testing.T) {
+	setConfig(t)
+	object := note(t, "https://remote.example/o/1", remoteActorID, nil)
+	content := `<p><img src="https://remote.example/a.png" alt="A" title="T" width="10"` +
+		` onerror="x()"></p>`
+
+	// bleach.clean(_update_inline_imgs(content), ...), with the attributes in the order of
+	// Go. _media_proxy_url is media.ProxiedMediaURL here.
+	want := `<p><img src="` + media.ProxiedMediaURL("https://remote.example/a.png") +
+		`/740" alt="A" title="T" class="inline-img"/></p>`
+	checkPage(t, cleanHTMLPage, cleanHTMLArgs{content, object}, want)
+}
+
+func TestCleanHTMLShowsCustomEmoji(t *testing.T) {
+	// The expected URLs depend on the configuration, and the subtests do not change it.
+	setConfig(t)
+	const attackName = `:a" onmouseover="x():`
+	blobURL := media.ProxiedMediaURL("https://remote.example/blob.png")
+	blobImg := `<img class="custom-emoji" src="` + blobURL + `" title=":blob:" alt=":blob:"/>`
+	// The expected values are those of _replace_custom_emojis(content, note) of the
+	// original, except where a comment names a difference (ADR 0080).
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "a name in text",
+			content: "<p>:blob: :no_icon:</p>",
+			want:    "<p>" + blobImg + " :no_icon:</p>",
+		},
+		{
+			// The original also puts the image into the title of the link.
+			name:    "a name in an attribute stays text",
+			content: `<p><a title=":blob:">:blob:</a></p>`,
+			want:    `<p><a title=":blob:">` + blobImg + `</a></p>`,
+		},
+		{
+			// The original writes the name without escapes, so the image gets the handler
+			// onmouseover.
+			name:    "a name cannot add an attribute",
+			content: "<p>" + attackName + "</p>",
+			want: `<p><img class="custom-emoji" src="` + blobURL +
+				`" title=":a&#34; onmouseover=&#34;x():" alt=":a&#34; onmouseover=&#34;x():"/></p>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tags := []any{
+				map[string]any{
+					"type": "Emoji", "name": ":blob:",
+					"icon": map[string]any{"url": "https://remote.example/blob.png"},
+				},
+				map[string]any{"type": "Emoji", "name": ":no_icon:"},
+				map[string]any{
+					"type": "Emoji", "name": attackName,
+					"icon": map[string]any{"url": "https://remote.example/blob.png"},
+				},
+			}
+			object := note(t, "https://remote.example/o/1", remoteActorID, tags)
+			checkPage(t, cleanHTMLPage, cleanHTMLArgs{tt.content, object}, tt.want)
+		})
+	}
+}
+
+func TestCleanHTMLArgumentTypes(t *testing.T) {
+	content := "<p>a</p>"
+	tests := []struct {
+		name    string
+		content any
+		actor   bool
+		want    string
+		wantErr bool
+	}{
+		{name: "pointer to a string", content: &content, want: content},
+		{name: "nil pointer of an object", content: (*string)(nil), want: ""},
+		{name: "nil of an object", content: nil, want: ""},
+		{name: "summary of an actor", content: content, actor: true, want: content},
+		{name: "nil pointer of an actor", content: (*string)(nil), actor: true, wantErr: true},
+		{name: "number", content: 1, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			var holder any = note(t, "https://remote.example/o/1", remoteActorID, nil)
+			if tt.actor {
+				holder = remoteActor(t, remoteActorID, nil)
+			}
+			args := cleanHTMLArgs{tt.content, holder}
+			if tt.wantErr {
+				checkPageError(t, cleanHTMLPage, args)
+				return
+			}
+			checkPage(t, cleanHTMLPage, args, tt.want)
+		})
+	}
+}
+
+func TestCleanHTMLWM(t *testing.T) {
+	setConfig(t)
+	content := `<p>para</p><b>b</b><a href="javascript:x" title="t">l</a>` +
+		`<span class="h-card">s</span><br>x`
+
+	// bleach.clean(content, attributes=ALLOWED_ATTRIBUTES, strip=True)
+	want := `para<b>b</b><a title="t">l</a>sx`
+	checkPage(t, `{{safe (clean_html_wm .)}}`, content, want)
 }
 
 func TestPluralize(t *testing.T) {
