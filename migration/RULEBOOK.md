@@ -52,7 +52,9 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
     the wire, the stored data, or the HTTP responses. In all other cases, use the behavior
     of the Go library.
   - A port of a library behavior goes in the package that §1 or §4 names for that library,
-    never in the translated file.
+    never in the translated file. The package has its own directory and a file `NOTICE`
+    with the license notices of the library
+    ([0078](../docs/adr/0078-keep-the-license-notices-of-a-ported-library-in-its-package.md)).
   - Never write a closure to avoid a new function.
   - The cleanup pass can add a helper when the translation causes the need
     ([0049](../docs/adr/0049-clean-up-each-batch-after-the-translation.md)). The
@@ -213,7 +215,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **feedgen.** Write RSS and Atom by hand. `content:encoded` and `description` are escaped
   text (`&lt;p&gt;`), not CDATA, as feedgen 0.9.0 writes them. The judge compares the
   feeds as XML trees.
-- **html2text, emoji.** Only the templates use them.
+- **html2text, emoji.** Only the templates use them. html2text gives the text of the
+  original for the HTML of the Markdown renderer, and is simple Go for other HTML
+  ([0077](../docs/adr/0077-port-html2text-for-the-html-of-the-markdown-renderer.md)).
 - **humanize.** Only the templates and `stats` use it.
 - **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
   `Date` header of a signed request, see `dateutil.parser.parse` in §2.
