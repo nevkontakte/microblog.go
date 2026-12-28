@@ -30,16 +30,19 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/webfinger"
 )
 
-// urlRegex, hashtagRegex and mentionRegex are _URL_REGEX, _HASHTAG_REGEX and
+// MentionRegex matches a mention of a remote actor, such as "@alice@example.com". It is
 // _MENTION_REGEX of the original. Python's \w is [\p{L}\p{N}_] and its \d is \p{Nd}.
-// The \b of urlRegex is ASCII in Go and Unicode in Python (ADR 0063).
+var MentionRegex = regexp.MustCompile(
+	`@[\p{Nd}\p{L}\p{N}_.+-]+@[\p{Nd}\p{L}\p{N}_-]+\.[\p{Nd}\p{L}\p{N}_\-.]+`)
+
+// urlRegex and hashtagRegex are _URL_REGEX and _HASHTAG_REGEX of the original. Python's \w
+// is [\p{L}\p{N}_] and its \d is \p{Nd}. The \b of urlRegex is ASCII in Go and Unicode in
+// Python (ADR 0063).
 var (
 	urlRegex = regexp.MustCompile(
 		`^https?://(?:www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{1,6}\b` +
 			`[-a-zA-Z0-9()@:%_+.~#?&/=]*`)
 	hashtagRegex = regexp.MustCompile(`#[\p{Nd}\p{L}\p{N}_]+`)
-	mentionRegex = regexp.MustCompile(
-		`@[\p{Nd}\p{L}\p{N}_.+-]+@[\p{Nd}\p{L}\p{N}_-]+\.[\p{Nd}\p{L}\p{N}_\-.]+`)
 
 	// neverRegex matches no text. It turns off the "www." and email links of goldmark's
 	// Linkify, which the original does not have.
@@ -163,7 +166,7 @@ func (r *CustomRenderer) Extend(m goldmark.Markdown) {
 	if r.enableMentionify {
 		parsers = append(parsers, util.Prioritized(tokenParser{
 			mark:    '@',
-			pattern: mentionRegex,
+			pattern: MentionRegex,
 			newNode: func(target string) ast.Node { return &Mention{Target: target} },
 			trimDot: true,
 		}, 150))
@@ -303,7 +306,7 @@ func prefetchMentionedActors(
 ) (map[string]*Actor, error) {
 	actors := map[string]*Actor{}
 
-	for _, mention := range mentionRegex.FindAllString(content, -1) {
+	for _, mention := range MentionRegex.FindAllString(content, -1) {
 		if _, ok := actors[mention]; ok {
 			continue
 		}
