@@ -1073,3 +1073,7 @@ it at a gate, or approves it there.
   or TIFF; it stores a GIF as it is) and saves the image almost black. The port keeps the
   palette. No judge test uploads a palette image. Approved by the owner in the review of
   [#104](https://github.com/nevkontakte/microblog.go/pull/104).
+- **D5, 2026-12-28.** Translation batch 20 (`app/templates.py`). The model plan sets the
+  review judge on Opus. The first judge of `templates.go` ran on Sonnet. A second judge on
+  Opus then ruled on the same findings in a separate context, and gave the same verdicts.
+  The code needed no change (`migration/translation/batch-20/report.md`).
