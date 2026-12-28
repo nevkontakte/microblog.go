@@ -1,0 +1,23 @@
+{{/* Translated from app/templates/login.html. The data is a LoginPage. */ -}}
+{{template "layout_head" .}}
+<meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+<div id="main">
+<main class="main-flex">
+{{template "admin_menu" .}}
+<div class="centered">
+    <div>
+        {{if .Error}}
+            <p class="primary-color">Invalid password.</p>
+        {{end}}
+        <form class="form" action="{{.BaseURL}}/admin/login" method="POST">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <input type="hidden" name="redirect" value="{{.Redirect}}">
+            <input type="password" placeholder="password" name="password" autofocus>
+            <input type="submit" value="login">
+        </form>
+    </div>
+</div>
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

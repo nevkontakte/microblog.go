@@ -1,0 +1,16 @@
+{{/* Translated from app/templates/redirect.html. The data is a RedirectPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}}'s microblog - Redirect</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+<div class="box">
+    <p>You are being redirected to: {{.Link}}</p>
+</div>
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
