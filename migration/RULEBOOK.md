@@ -167,6 +167,17 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   - Jinja writes `{{ x }}` as the text `None` when `x` is `None`. The Go template also
     writes `None` for nil. Mark that site `BUG(port):`. A template that tests the value
     first stays as it is.
+  - All templates are in one set
+    ([0076](../docs/adr/0076-compose-each-page-from-templates-with-typed-data.md)). A page
+    is the entry point: it writes the whole document and calls the parts of the layout
+    that it needs. Do not simulate inheritance.
+  - Each template has a data type, a Go struct with all that it needs. A part that many
+    pages use has a type of its own, which a page's type holds as a field or by embedding.
+    Put logic and the URLs of `url_for` in methods or fields of the type, not in the
+    template.
+  - A macro is a `{{define}}` with a data type of its own, or a function that returns
+    `template.HTML` from `Templates.Render`. Use a function when the macro has logic to
+    test alone. The report of the batch lists the form of each macro.
 - **pycryptodome.** Use PKCS#1 v1.5 signatures and PKCS#1 PEM keys.
 - **bcrypt.** The port reads the existing `$2b$` hashes.
 - **tomli.** The port reads and writes `data/profile.toml`.
@@ -859,6 +870,10 @@ divides into several units still becomes one Go file.
   `Server`, `handlerFunc`, `Server.handle` and `Server.urlFor` in `internal/web/main.go`,
   and `MaxMemory`, `FieldError` and `ValidationError` in `internal/form`. The agent of
   `app/main.py` writes the bodies of `internal/web/main.go`.
+- The Jinja templates of `app/templates/` come after `app/templates.py`, in batches of
+  their own, before `app/admin.py`. Each template becomes a file of the same name in
+  `internal/templates/html/`
+  ([0076](../docs/adr/0076-compose-each-page-from-templates-with-typed-data.md)).
 - The owner reviews the declarations at the gate before the cycle.
 - The agent of the file that owns a declaration keeps the signature and writes the body.
   If the signature must change, the agent writes a `TODO(port)` and reports it. The owner
