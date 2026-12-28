@@ -668,8 +668,17 @@ value (`?ap_id=`) is a value. A repeated key gives its last value, as Starlette'
 - A JSON body that does not decode gives one `FieldError` with `Loc` `["body", offset]`,
   `Type` `value_error.jsondecode` and Go's error text as `Msg`. It has no `ctx`
   ([0034](../docs/adr/0034-use-the-standard-library-for-remote-input.md)).
-- A multipart body that the parser refuses gives a 400 with the detail
-  `There was an error parsing the body`.
+- Go's parser reads the body. `await request.form()` and the `Form(...)` parameters of a
+  route become `r.ParseMultipartForm(form.MaxMemory)`, which also parses a URL-encoded
+  body. Then read the fields from `r.PostForm`, not from `r.Form`, which also holds the
+  query.
+  - Ignore `http.ErrNotMultipart`. Starlette gives an empty form for a body of another
+    content type.
+  - At a route with `Form(...)` parameters, FastAPI parses the body before the handler. A
+    body that does not parse gives a 400 with the detail
+    `There was an error parsing the body`.
+  - Where the handler calls `request.form()` itself, a body that does not parse raises an
+    exception. Return the error with context, which gives a 500.
 
 **The request ID.** The port of `CustomMiddleware` makes the request ID and puts it in the
 request's `context.Context`. A `slog.Handler` in `internal/web` adds the ID to each log
@@ -842,6 +851,11 @@ divides into several units still becomes one Go file.
   - the signature of a one-to-one translation
   - the members that the earlier files of the cycle use
   - a body that panics with `TODO(port)`
+- Before the first route file, these names get a declaration in the same way
+  ([0074](../docs/adr/0074-declare-the-core-of-the-http-server-before-the-route-files.md)):
+  `Server`, `handlerFunc`, `Server.handle` and `Server.urlFor` in `internal/web/main.go`,
+  and `MaxMemory`, `FieldError` and `ValidationError` in `internal/form`. The agent of
+  `app/main.py` writes the bodies of `internal/web/main.go`.
 - The owner reviews the declarations at the gate before the cycle.
 - The agent of the file that owns a declaration keeps the signature and writes the body.
   If the signature must change, the agent writes a `TODO(port)` and reports it. The owner
@@ -947,7 +961,7 @@ table lists each collision:
 - `internal/httperror`: `ServerError`
   ([0033](../docs/adr/0033-put-the-server-error-in-its-own-package.md)).
 - `internal/web/main.go`: `urlFor`, the request ID and its `slog.Handler`.
-- `internal/form`: `MaxMemory`, `ValidationError`, `FieldError`, the form parsers.
+- `internal/form`: `MaxMemory`, `ValidationError`, `FieldError`, the field validators.
 - `internal/config/config.go`: `Config`, the token serializer.
 - `internal/text/text.go`: `PyLower`, `PySpace`.
 

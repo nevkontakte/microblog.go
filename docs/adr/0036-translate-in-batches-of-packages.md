@@ -10,6 +10,8 @@ Amended by [0047](0047-write-unit-tests-for-each-package-in-its-batch.md)
 
 Amended by [0070](0070-split-a-batch-into-pull-requests-by-component.md)
 
+Amended by [0074](0074-declare-the-core-of-the-http-server-before-the-route-files.md)
+
 ## Context
 
 [0032](0032-translate-in-strict-dependency-order.md) set a strict order and "one file at a
