@@ -134,7 +134,8 @@ a module that this table does not name. To use another module, ask for an amendm
 | blurhash-python                      | `github.com/buckket/go-blurhash`             |
 | `unicodedata.normalize`              | `golang.org/x/text/unicode/norm`             |
 | feedgen                              | `encoding/xml`                               |
-| html2text, emoji                     | hand-written                                 |
+| html2text                            | hand-written                                 |
+| emoji (`replace_emoji`)              | none                                         |
 | humanize                             | `github.com/dustin/go-humanize`              |
 | python-dateutil                      | `time`                                       |
 | cachetools                           | `internal/lfu`; `TTLCache` by hand           |
@@ -215,9 +216,11 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **feedgen.** Write RSS and Atom by hand. `content:encoded` and `description` are escaped
   text (`&lt;p&gt;`), not CDATA, as feedgen 0.9.0 writes them. The judge compares the
   feeds as XML trees.
-- **html2text, emoji.** Only the templates use them. html2text gives the text of the
-  original for the HTML of the Markdown renderer, and is simple Go for other HTML
+- **html2text.** Only the templates use it. It gives the text of the original for the HTML
+  of the Markdown renderer, and is simple Go for other HTML
   ([0077](../docs/adr/0077-port-html2text-for-the-html-of-the-markdown-renderer.md)).
+- **emoji.** Do not replace a Unicode emoji with a Twemoji image. It stays a character
+  ([0079](../docs/adr/0079-show-unicode-emoji-as-characters.md)).
 - **humanize.** Only the templates and `stats` use it.
 - **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
   `Date` header of a signed request, see `dateutil.parser.parse` in §2.
