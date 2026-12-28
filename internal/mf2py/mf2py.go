@@ -1,6 +1,9 @@
 // Port of the output of mf2py 1.1.3 (rulebook §1), on top of willnorris.com/go/microformats.
+// The file NOTICE gives the license notice of mf2py.
 
-package microformats
+// Package mf2py parses microformats2 into the form that the Python library mf2py 1.1.3
+// gives.
+package mf2py
 
 import (
 	"encoding/json"

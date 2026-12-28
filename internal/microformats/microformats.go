@@ -15,6 +15,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
+	"github.com/nevkontakte/microblog.go/internal/mf2py"
 )
 
 // URLNotFoundOrGoneError is the error of FetchAndParse for a page that answers 404 or 410.
@@ -28,8 +29,8 @@ func (e *URLNotFoundOrGoneError) Error() string {
 // FetchAndParse sends a GET request to url, follows the redirects, and parses the
 // microformats2 of the response.
 //
-// It returns the parsed data and the text of the page. The data has the form that Parse
-// gives, with the URL after the redirects as the base URL.
+// It returns the parsed data and the text of the page. The data has the form that
+// mf2py.Parse gives, with the URL after the redirects as the base URL.
 //
 // It returns a *URLNotFoundOrGoneError (wrapped) when the status is 404 or 410, and a
 // *httpclient.ClientError (wrapped) for each other status that is not 2xx. A failed
@@ -63,7 +64,7 @@ func FetchAndParse(ctx context.Context, url string) (map[string]any, string, err
 	if err != nil {
 		return nil, "", fmt.Errorf("parse the response URL %s for its microformats: %w", resp.URL, err)
 	}
-	data, err := Parse(doc, base)
+	data, err := mf2py.Parse(doc, base)
 	if err != nil {
 		return nil, "", fmt.Errorf("parse the microformats of %s: %w", url, err)
 	}

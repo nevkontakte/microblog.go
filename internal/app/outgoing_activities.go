@@ -25,6 +25,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/datetime"
 	"github.com/nevkontakte/microblog.go/internal/httpclient"
 	"github.com/nevkontakte/microblog.go/internal/key"
+	"github.com/nevkontakte/microblog.go/internal/ttlcache"
 	"github.com/nevkontakte/microblog.go/internal/urlcheck"
 	"github.com/nevkontakte/microblog.go/internal/workers"
 )
@@ -35,7 +36,7 @@ const maxRetries = 16
 // ldSigCache holds the payloads that have an LD signature, by their "id".
 //
 // TODO(port): global state from the original (_LD_SIG_CACHE), for a change after parity.
-var ldSigCache = NewTTLCache[string, RawObject](5, 5*time.Minute, time.Now)
+var ldSigCache = ttlcache.New[string, RawObject](5, 5*time.Minute, time.Now)
 
 // outgoingKey is the key of the local actor that makes the LD signatures (k in the
 // original). InitOutgoingActivities sets it.

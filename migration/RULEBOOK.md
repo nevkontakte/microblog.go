@@ -126,7 +126,7 @@ a module that this table does not name. To use another module, ask for an amendm
 | Pygments                             | `github.com/alecthomas/chroma/v3`            |
 | bleach                               | `github.com/microcosm-cc/bluemonday`         |
 | bs4, html5lib                        | `golang.org/x/net/html`                      |
-| mf2py                                | `willnorris.com/go/microformats`             |
+| mf2py                                | `internal/mf2py`                             |
 | PyLD                                 | `github.com/piprate/json-gold`               |
 | Pillow (decode, resize)              | `image`, `golang.org/x/image`                |
 | Pillow (WebP decode, encode)         | `github.com/kolesa-team/go-webp/v2`          |
@@ -138,7 +138,7 @@ a module that this table does not name. To use another module, ask for an amendm
 | emoji (`replace_emoji`)              | none                                         |
 | humanize                             | `github.com/dustin/go-humanize`              |
 | python-dateutil                      | `time`                                       |
-| cachetools                           | `internal/lfu`; `TTLCache` by hand           |
+| cachetools                           | `internal/lfu`, `internal/ttlcache`          |
 | Pebble                               | `context.WithTimeout` and a goroutine        |
 | loguru                               | `log/slog`                                   |
 | invoke                               | `flag` and subcommands in `cmd/microblogpub` |
@@ -238,8 +238,9 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
 - **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
   `Date` header of a signed request, see `dateutil.parser.parse` in §2.
 - **cachetools.** Keep the size and the TTL of the original. `LFUCache` becomes
-  `internal/lfu`, as `functools.lru_cache` becomes `internal/lru`. For `TTLCache`, use a
-  map with a mutex, in the package that uses it.
+  `internal/lfu`, as `functools.lru_cache` becomes `internal/lru`. `TTLCache` becomes
+  `internal/ttlcache`
+  ([0078](../docs/adr/0078-keep-the-license-notices-of-a-ported-library-in-its-package.md)).
 - **invoke** ([0019](../docs/adr/0019-run-the-server-and-the-workers-in-one-process.md)).
   A subcommand has the name of its `inv` task. The two worker tasks become flags of
   `serve`.
