@@ -183,17 +183,19 @@ var (
 	CSRFSerializer              *URLSafeTimedSerializer
 )
 
-// navBarItem is the tuple _NavBarItem: a path and a title.
-type navBarItem struct {
-	Path  string
+// NavBarItem is the tuple _NavBarItem, one link of the navigation bar.
+type NavBarItem struct {
+	// Path is the path of the link on this server, with a first "/".
+	Path string
+	// Title is the text of the link.
 	Title string
 }
 
 // NavBarItems is a class with class attributes in the original. The port holds them in
 // the variable NavBar.
 type NavBarItems struct {
-	ExtraNavbarItems []navBarItem
-	IndexNavbarItem  *navBarItem
+	ExtraNavbarItems []NavBarItem
+	IndexNavbarItem  *NavBarItem
 	NotesPath        string
 }
 

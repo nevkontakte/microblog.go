@@ -7,11 +7,26 @@ package templates
 
 import (
 	"bytes"
+	"embed"
 	"fmt"
 	"html/template"
 	"io"
 	"io/fs"
 )
+
+//go:embed html/*.html
+var embedded embed.FS
+
+// Embedded returns the templates that are part of the binary, for Load. Each file is at
+// the root of the file system, as "layout.html".
+func Embedded() fs.FS {
+	html, err := fs.Sub(embedded, "html")
+	if err != nil {
+		// fs.Sub fails only for a path that is not valid, and this constant path is valid.
+		panic(fmt.Sprintf("open the embedded templates: %v", err))
+	}
+	return html
+}
 
 // Templates holds all the templates in one set: the pages and the parts that they
 // compose. It is safe for concurrent use.

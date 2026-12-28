@@ -1,0 +1,59 @@
+{{/* Translated from app/templates/header.html. The data is the data of the page, which embeds Layout. */}}
+{{define "header"}}
+<header id="header">
+
+<div class="h-card p-author">
+{{/* The original writes value="None" for an actor without an icon. The port writes no
+u-photo then, as the owner decided in the review of #153. */}}
+{{with .LocalActor.IconURL}}<data class="u-photo" value="{{.}}"></data>{{end}}
+<a href="{{.LocalActor.URL}}" class="u-url u-uid no-hover title">
+	<span class="name">{{.LocalActor.Name}}</span>
+	<span class="p-name handle">{{.LocalActor.Handle}}</span>
+</a>
+
+<div class="p-note summary">
+{{safe .LocalActor.Summary}}
+</div>
+
+<div id="profile-props">
+    {{range .LocalActor.Attachments}}
+        <dl>
+            {{if eq .type "PropertyValue"}}
+            <dt class="muted" title="{{.name}}">{{.name}}</dt>
+            <dd>{{safe (clean_html .value $.LocalActor)}}</dd>
+            {{end}}
+        </dl>
+    {{end}}
+</div>
+
+</div>
+
+<div class="public-top-menu">
+<nav class="flexbox">
+    <ul>
+        {{with .NavBarItems.IndexNavbarItem}}
+        <li>{{template "nav_link" ($.NavBarItemLink .)}}</li>
+        {{end}}
+        <li>{{template "nav_link" (.NavLink "index" "Notes")}}</li>
+        {{if .ArticlesCount}}
+            <li>{{template "nav_link" (.NavLink "articles" "Articles")}}</li>
+        {{end}}
+        {{if or (not .HidesFollowers) .IsAdmin}}
+        <li>{{template "nav_link" (.NavLink "followers" "Followers")}} <span class="counter">{{.FollowersCount}}</span></li>
+        {{end}}
+        {{if or (not .HidesFollowing) .IsAdmin}}
+        <li>{{template "nav_link" (.NavLink "following" "Following")}} <span class="counter">{{.FollowingCount}}</span></li>
+        {{end}}
+        <li>{{template "nav_link" (.NavLink "get_remote_follow" "Remote follow")}}</li>
+        {{range .NavBarItems.ExtraNavbarItems}}
+            {{template "nav_link" ($.NavBarItemLink .)}}
+        {{end}}
+    </ul>
+</nav>
+</div>
+
+
+</header>
+{{end}}
+
+{{/* PORT STATUS: confidence=high todos=0 */}}
