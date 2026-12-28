@@ -221,7 +221,11 @@ blocks") and loguru ("Logging"). The other rules for these libraries:
   ([0077](../docs/adr/0077-port-html2text-for-the-html-of-the-markdown-renderer.md)).
 - **emoji.** Do not replace a Unicode emoji with a Twemoji image. It stays a character
   ([0079](../docs/adr/0079-show-unicode-emoji-as-characters.md)).
-- **humanize.** Only the templates and `stats` use it.
+- **humanize.** Only the templates and `stats` use it. `naturaltime` becomes
+  `humanize.RelTime(value, now, "ago", "from now")` of go-humanize. Its words are
+  different: "1 minute ago" and not "a minute ago", weeks, and no months after one year.
+  The owner accepted these differences in the review of #145, because the text is only for
+  a person who reads a page.
 - **python-dateutil.** Use `time.Parse` with the layouts that each site needs. For the
   `Date` header of a signed request, see `dateutil.parser.parse` in §2.
 - **cachetools.** Keep the size and the TTL of the original. `LFUCache` becomes
