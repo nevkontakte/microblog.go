@@ -90,30 +90,7 @@ func (s *Server) WebmentionEndpoint(w http.ResponseWriter, r *http.Request) erro
 	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
 		return fmt.Errorf("parse the form of a Webmention: %w", parseErr)
 	}
-	// A repeated field gives its last value, as in Starlette.
-	sources, targets := r.PostForm["source"], r.PostForm["target"]
-	var source, target string
-	var parsedTargetURL *url.URL
-	var err error
-	switch {
-	case len(sources) == 0 || len(targets) == 0:
-		err = errors.New("the form has no source or no target")
-	default:
-		source, target = sources[len(sources)-1], targets[len(targets)-1]
-
-		if source == target {
-			err = errors.New("source URL is the same as target")
-			break
-		}
-
-		if err = urlcheck.CheckURL(ctx, source); err != nil {
-			break
-		}
-		if err = urlcheck.CheckURL(ctx, target); err != nil {
-			break
-		}
-		parsedTargetURL, err = url.Parse(target)
-	}
+	source, target, parsedTargetURL, err := parseWebmentionForm(ctx, r.PostForm)
 	if err != nil {
 		slog.ErrorContext(ctx, "Invalid webmention request", "err", err)
 		return &httperror.ServerError{Status: http.StatusBadRequest, Detail: "Invalid payload"}
@@ -404,8 +381,38 @@ func (s *Server) WebmentionEndpoint(w http.ResponseWriter, r *http.Request) erro
 	return nil
 }
 
-// handleWebmentionSideEffects counts again the number of mentionedObject that the type of
-// webmention changes: the Webmentions of unknown type, the likes, the shares or the
+// parseWebmentionForm returns the fields "source" and "target" of fields, the parsed form
+// of a Webmention, and target as a parsed URL. A repeated field gives its last value, as in
+// Starlette. It returns an error when a field is missing, when source and target are
+// equal, or when urlcheck.CheckURL refuses one of them.
+func parseWebmentionForm(
+	ctx context.Context, fields url.Values,
+) (source, target string, targetURL *url.URL, err error) {
+	sources, targets := fields["source"], fields["target"]
+	if len(sources) == 0 || len(targets) == 0 {
+		return "", "", nil, errors.New("the form has no source or no target")
+	}
+	source, target = sources[len(sources)-1], targets[len(targets)-1]
+
+	if source == target {
+		return "", "", nil, errors.New("source URL is the same as target")
+	}
+
+	if err = urlcheck.CheckURL(ctx, source); err != nil {
+		return "", "", nil, fmt.Errorf("check the source URL: %w", err)
+	}
+	if err = urlcheck.CheckURL(ctx, target); err != nil {
+		return "", "", nil, fmt.Errorf("check the target URL: %w", err)
+	}
+	targetURL, err = url.Parse(target)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("parse the target URL: %w", err)
+	}
+	return source, target, targetURL, nil
+}
+
+// handleWebmentionSideEffects counts again one number of mentionedObject, as the type of
+// webmention selects: the Webmentions of unknown type, the likes, the shares or the
 // replies. It writes the number and does not commit. It returns an error when
 // webmention has no type or a type that it does not know, and the errors of the database.
 func handleWebmentionSideEffects(
@@ -465,7 +472,7 @@ func handleWebmentionSideEffects(
 		}
 	default:
 		// BUG(port): a row of an old version of the original has no type, so it gives a 500.
-		return fmt.Errorf("Unhandled %s webmention", webmentionType)
+		return fmt.Errorf("unhandled Webmention type %s", webmentionType)
 	}
 	return nil
 }
