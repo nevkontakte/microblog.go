@@ -37,3 +37,5 @@ ci-faster-judge	2026-12-19T21:06Z	116	49585080	0	claude-opus-5-5
 3-batch16	2026-12-28T00:02Z	14	32956614	13	claude-opus-5-5,claude-sonnet-5-6
 3-batch16-review	2026-12-28T00:31Z	29	27790262	0	claude-opus-5-5
 3-batch17	2026-12-28T00:36Z	5	9432415	0	claude-opus-5-5
+3-batch17-review	2026-12-28T00:56Z	20	12477838	0	claude-opus-5-5
+3-batch18	2026-12-28T01:08Z	11	18089099	8	claude-opus-5-5,claude-sonnet-5-6
