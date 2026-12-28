@@ -679,6 +679,9 @@ value (`?ap_id=`) is a value. A repeated key gives its last value, as Starlette'
     `There was an error parsing the body`.
   - Where the handler calls `request.form()` itself, a body that does not parse raises an
     exception. Return the error with context, which gives a 500.
+  - A route does not remove the temporary files of the form. The server wraps each route
+    in `form.RemoveFiles`, inside `database.SessionMiddleware` and each other middleware
+    that passes a copy of the request.
 
 **The request ID.** The port of `CustomMiddleware` makes the request ID and puts it in the
 request's `context.Context`. A `slog.Handler` in `internal/web` adds the ID to each log
