@@ -15,6 +15,7 @@ import (
 
 	"github.com/nevkontakte/microblog.go/internal/database"
 	"github.com/nevkontakte/microblog.go/internal/testserver"
+	"github.com/nevkontakte/microblog.go/internal/ttlcache"
 )
 
 // The URLs that receive the deliveries. The proxy refuses https, so they are http.
@@ -296,7 +297,7 @@ func setSigning(t testing.TB) {
 	setCapturedContexts(t)
 	oldKey, oldCache := outgoingKey, ldSigCache
 	t.Cleanup(func() { outgoingKey, ldSigCache = oldKey, oldCache })
-	ldSigCache = NewTTLCache[string, RawObject](5, 5*time.Minute, time.Now)
+	ldSigCache = ttlcache.New[string, RawObject](5, 5*time.Minute, time.Now)
 	if err := InitOutgoingActivities(); err != nil {
 		t.Fatalf("want: InitOutgoingActivities() returns no error; got: %v", err)
 	}

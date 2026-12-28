@@ -1,4 +1,4 @@
-package microformats_test
+package mf2py_test
 
 import (
 	"net/url"
@@ -8,7 +8,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"golang.org/x/net/html"
 
-	"github.com/nevkontakte/microblog.go/internal/microformats"
+	"github.com/nevkontakte/microblog.go/internal/mf2py"
 )
 
 // parsedItem is what TestParse compares of an item. The other parts of an item differ from
@@ -149,9 +149,9 @@ func TestParse(t *testing.T) {
 				}
 			}
 
-			data, err := microformats.Parse(doc, base)
+			data, err := mf2py.Parse(doc, base)
 			if err != nil {
-				t.Fatalf("want: microformats.Parse(%q) returns no error; got: %v", tt.html, err)
+				t.Fatalf("want: mf2py.Parse(%q) returns no error; got: %v", tt.html, err)
 			}
 
 			items := []parsedItem{}
@@ -160,11 +160,11 @@ func TestParse(t *testing.T) {
 				items = append(items, parsedItem{Type: item["type"], Properties: item["properties"]})
 			}
 			if diff := cmp.Diff(tt.wantItems, items); diff != "" {
-				t.Errorf("microformats.Parse(%q) returned items with diff (-want,+got):\n%s",
+				t.Errorf("mf2py.Parse(%q) returned items with diff (-want,+got):\n%s",
 					tt.html, diff)
 			}
 			if diff := cmp.Diff(tt.wantAlternates, data["alternates"]); diff != "" {
-				t.Errorf("microformats.Parse(%q) returned alternates with diff (-want,+got):\n%s",
+				t.Errorf("mf2py.Parse(%q) returned alternates with diff (-want,+got):\n%s",
 					tt.html, diff)
 			}
 		})

@@ -1,6 +1,4 @@
-// Port of cachetools.TTLCache (rulebook §1).
-
-package app_test
+package ttlcache_test
 
 import (
 	"testing"
@@ -8,10 +6,10 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
-	"github.com/nevkontakte/microblog.go/internal/app"
+	"github.com/nevkontakte/microblog.go/internal/ttlcache"
 )
 
-func TestTTLCache(t *testing.T) {
+func TestCache(t *testing.T) {
 	// step is one call of the cache, after a wait on the clock of the test.
 	type step struct {
 		wait time.Duration
@@ -64,7 +62,7 @@ func TestTTLCache(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
-			cache := app.NewTTLCache[string, int](2, ttl, func() time.Time { return now })
+			cache := ttlcache.New[string, int](2, ttl, func() time.Time { return now })
 			for i, s := range tt.steps {
 				now = now.Add(s.wait)
 				if s.put != "" {
@@ -73,10 +71,10 @@ func TestTTLCache(t *testing.T) {
 				}
 				value, ok := cache.Get(s.get)
 				if diff := cmp.Diff(s.wantValue, value); diff != "" {
-					t.Errorf("step %d: app.TTLCache.Get(%q) returned diff (-want,+got):\n%s", i, s.get, diff)
+					t.Errorf("step %d: ttlcache.Cache.Get(%q) returned diff (-want,+got):\n%s", i, s.get, diff)
 				}
 				if ok != s.wantOK {
-					t.Errorf("step %d: want: app.TTLCache.Get(%q) returns ok=%t; got: %t", i, s.get, s.wantOK, ok)
+					t.Errorf("step %d: want: ttlcache.Cache.Get(%q) returns ok=%t; got: %t", i, s.get, s.wantOK, ok)
 				}
 			}
 		})

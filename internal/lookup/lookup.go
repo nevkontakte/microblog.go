@@ -15,7 +15,7 @@ import (
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/database"
-	"github.com/nevkontakte/microblog.go/internal/microformats"
+	"github.com/nevkontakte/microblog.go/internal/mf2py"
 	"github.com/nevkontakte/microblog.go/internal/webfinger"
 )
 
@@ -70,7 +70,7 @@ func Lookup(
 			if err != nil {
 				return nil, nil, fmt.Errorf("parse the HTML of the looked up URL %s: %w", query, err)
 			}
-			data, err := microformats.Parse(doc, nil)
+			data, err := mf2py.Parse(doc, nil)
 			if err != nil {
 				return nil, nil, fmt.Errorf("parse the microformats of the looked up URL %s: %w", query, err)
 			}
