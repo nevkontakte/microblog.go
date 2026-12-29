@@ -566,17 +566,6 @@ func timeago(originalDT time.Time) string {
 	return humanize.RelTime(originalDT, datetime.Now(), "ago", "from now")
 }
 
-// isoformat is datetime.isoformat() of Python for a time without a zone, as
-// "2006-01-02T15:04:05". It adds 6 digits of microseconds only when they are not 0. It
-// drops the nanoseconds below one microsecond. It does not write the zone of dt.
-func isoformat(dt time.Time) string {
-	layout := "2006-01-02T15:04:05"
-	if dt.Nanosecond() >= int(time.Microsecond) {
-		layout = "2006-01-02T15:04:05.000000"
-	}
-	return dt.Format(layout)
-}
-
 // hasMediaType reports whether the media type of attachment starts with mediaTypePrefix.
 // It is false for an attachment without a media type.
 func hasMediaType(attachment app.Attachment, mediaTypePrefix string) bool {
@@ -761,8 +750,8 @@ func safe(value string) template.HTML {
 
 // Funcs returns the functions of the templates, for Load: the filters of the original,
 // with their Jinja names, the Jinja filter "safe", and "isoformat", which is a method of
-// datetime in the original. emojify is left out: a Unicode
-// emoji stays a character (ADR 0079). A function takes its arguments in the order of the
+// datetime in the original. emojify is left out: a Unicode emoji stays a character (ADR
+// 0079). A function takes its arguments in the order of the
 // Jinja filter, with the filtered value first. So a template calls a function with more
 // than one argument as {{ pluralize .Count "reply" "replies" }}, not with a pipeline.
 func Funcs() template.FuncMap {
@@ -772,7 +761,7 @@ func Funcs() template.FuncMap {
 		"clean_html":          cleanHTML,
 		"clean_html_wm":       cleanHTMLWM,
 		"timeago":             timeago,
-		"isoformat":           isoformat,
+		"isoformat":           datetime.Isoformat,
 		"format_date":         formatDate,
 		"has_media_type":      hasMediaType,
 		"html2text":           html2text.Convert,

@@ -49,6 +49,18 @@ func ParseIsoformat(isodate string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid isoformat string: %q", isodate)
 }
 
+// Isoformat is datetime.isoformat() of Python for a time without a zone, as
+// "2006-01-02T15:04:05". It adds 6 digits of microseconds only when they are not 0. It
+// drops the nanoseconds below one microsecond, and it does not write the zone of dt. So dt
+// must be in UTC, as the database gives it.
+func Isoformat(dt time.Time) string {
+	layout := "2006-01-02T15:04:05"
+	if dt.Nanosecond() >= int(time.Microsecond) {
+		layout = "2006-01-02T15:04:05.000000"
+	}
+	return dt.Format(layout)
+}
+
 // Now returns the current time in UTC.
 func Now() time.Time {
 	return time.Now().UTC()

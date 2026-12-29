@@ -88,13 +88,15 @@ func (l Layout) UnblockButton(apActorID string) PostButton {
 // HideSharesButton is the macro admin_hide_shares_button. It returns the button that
 // hides the shares of the actor with the ID apActorID.
 func (l Layout) HideSharesButton(apActorID string) PostButton {
-	return l.postButton(route.AdminActionsHideAnnounces, "", "ap_actor_id", apActorID, "hide shares", "")
+	return l.postButton(
+		route.AdminActionsHideAnnounces, "", "ap_actor_id", apActorID, "hide shares", "")
 }
 
 // ShowSharesButton is the macro admin_show_shares_button. It returns the button that
 // shows the shares of the actor with the ID apActorID.
 func (l Layout) ShowSharesButton(apActorID string) PostButton {
-	return l.postButton(route.AdminActionsShowAnnounces, "", "ap_actor_id", apActorID, "show shares", "")
+	return l.postButton(
+		route.AdminActionsShowAnnounces, "", "ap_actor_id", apActorID, "show shares", "")
 }
 
 // FollowButton is the macro admin_follow_button. It returns the button that
@@ -107,14 +109,16 @@ func (l Layout) FollowButton(apActorID string) PostButton {
 // button that accepts the follow request of the notification notificationID.
 func (l Layout) AcceptFollowButton(notificationID int64) PostButton {
 	id := strconv.FormatInt(notificationID, 10)
-	return l.postButton(route.AdminActionsAcceptIncomingFollow, "", "notification_id", id, "accept follow", "")
+	return l.postButton(route.AdminActionsAcceptIncomingFollow, "",
+		"notification_id", id, "accept follow", "")
 }
 
 // RejectFollowButton is the macro admin_reject_incoming_follow_button. It returns the
 // button that rejects the follow request of the notification notificationID.
 func (l Layout) RejectFollowButton(notificationID int64) PostButton {
 	id := strconv.FormatInt(notificationID, 10)
-	return l.postButton(route.AdminActionsRejectIncomingFollow, "", "notification_id", id, "reject follow", "")
+	return l.postButton(route.AdminActionsRejectIncomingFollow, "",
+		"notification_id", id, "reject follow", "")
 }
 
 // LikeButton is the macro admin_like_button. It returns the button that
@@ -153,10 +157,12 @@ func (l Layout) UnpinButton(apObjectID, fragmentID string) PostButton {
 }
 
 // ForceDeleteButton is the macro admin_force_delete_button. It returns the button that
-// deletes only the local copy of the object with the ID apObjectID. fragmentID is as in RedirectURL.
+// deletes only the local copy of the object with the ID apObjectID. fragmentID is as in
+// RedirectURL.
 func (l Layout) ForceDeleteButton(apObjectID, fragmentID string) PostButton {
 	return l.postButton(
-		route.AdminActionsForceDelete, "object-delete-form", "ap_object_id", apObjectID, "local delete", fragmentID)
+		route.AdminActionsForceDelete, "object-delete-form",
+		"ap_object_id", apObjectID, "local delete", fragmentID)
 }
 
 // ForceDeleteWebmentionButton is the macro admin_force_delete_webmention_button. It
@@ -175,8 +181,9 @@ func (l Layout) AnnounceButton(apObjectID, fragmentID string) PostButton {
 }
 
 // UndoButton is the macro admin_undo_button. It returns the button that undoes an action
-// of the local actor. apObjectID is the ID that the route admin_actions_undo reads, label
-// is the text of the button, as "unlike", and fragmentID is as in RedirectURL.
+// of the local actor. apObjectID is the ID of the activity of the outbox to undo (a
+// Follow, a Like or an Announce), not the ID of its object. label is the text of the
+// button, as "unlike", and fragmentID is as in RedirectURL.
 func (l Layout) UndoButton(apObjectID, label, fragmentID string) PostButton {
 	return l.postButton(route.AdminActionsUndo, "", "ap_object_id", apObjectID, label, fragmentID)
 }
@@ -297,8 +304,8 @@ func (l Layout) BoxFilters(name route.Name) BoxFilters {
 	return filters
 }
 
-// profileURL returns the URL of the admin profile of the actor with the ID apActorID.
-func (l Layout) profileURL(apActorID string) string {
+// ProfileURL returns the URL of the admin profile of the actor with the ID apActorID.
+func (l Layout) ProfileURL(apActorID string) string {
 	// BUG(port): as in the original, the value is not encoded, so an ID with & or # breaks
 	// the link.
 	return l.URLFor(route.AdminProfile) + "?actor_id=" + apActorID
@@ -321,7 +328,8 @@ type ActorAction struct {
 
 // ActorAction is the macro actor_action. It returns the line that says that the actor of
 // object did text. withIcon shows the icon of the actor. It returns an error when object
-// has no loaded actor, and when the name or the icon of the actor cannot be read.
+// has no loaded actor, when the name or the icon of the actor cannot be read, and when
+// the name cannot be cleaned.
 func (l Layout) ActorAction(
 	object *app.InboxObject, text string, withIcon bool,
 ) (ActorAction, error) {
@@ -351,7 +359,7 @@ func (l Layout) ActorAction(
 		return ActorAction{}, fmt.Errorf("read the time of %s: %w", object.APIDColumn, err)
 	}
 	return ActorAction{
-		ProfileURL:  l.profileURL(actor.APID()),
+		ProfileURL:  l.ProfileURL(actor.APID()),
 		IconURL:     iconURL,
 		DisplayName: safe(cleanName),
 		Text:        text,

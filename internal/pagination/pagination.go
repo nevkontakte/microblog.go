@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nevkontakte/microblog.go/internal/datetime"
 )
 
 // EncodeCursor returns the cursor for val, the time of the last row of a page: the padded
@@ -16,13 +18,8 @@ import (
 // the microseconds of val are 0, and it never has a zone. So val must be in UTC, as the
 // database gives it.
 func EncodeCursor(val time.Time) string {
-	// The layouts are those of Python's datetime.isoformat for a naive value. The cursors
-	// are in public links, so old links must continue to work.
-	layout := "2006-01-02T15:04:05"
-	if val.Nanosecond() >= int(time.Microsecond) {
-		layout = "2006-01-02T15:04:05.000000"
-	}
-	return base64.URLEncoding.EncodeToString([]byte(val.Format(layout)))
+	// The cursors are in public links, so old links must continue to work.
+	return base64.URLEncoding.EncodeToString([]byte(datetime.Isoformat(val)))
 }
 
 // cursorTimeRegex matches the text of a cursor. time.Parse alone also accepts a one-digit
