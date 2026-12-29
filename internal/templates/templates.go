@@ -31,6 +31,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/lru"
 	"github.com/nevkontakte/microblog.go/internal/media"
 	"github.com/nevkontakte/microblog.go/internal/privacyreplace"
+	"github.com/nevkontakte/microblog.go/internal/route"
 	"github.com/nevkontakte/microblog.go/internal/text"
 )
 
@@ -112,8 +113,8 @@ type Layout struct {
 	FollowersCount int64
 	// FollowingCount is the number of actors that the local actor follows.
 	FollowingCount int64
-	// CustomFooter is the footer of the configuration as HTML, or nil when there is none.
-	CustomFooter *string
+	// CustomFooter is the footer of the configuration as HTML, or empty when there is none.
+	CustomFooter template.HTML
 	// JSHash changes when the JS changes. It is part of the URL of the JS.
 	JSHash string
 	// CSSHash changes when the CSS changes. It is part of the URL of the CSS.
@@ -171,6 +172,11 @@ func NewLayout(ctx context.Context, r *http.Request) (Layout, error) {
 	if err != nil {
 		return Layout{}, fmt.Errorf("count the followed actors: %w", err)
 	}
+	// The original tests the footer for truth, so an empty footer is the same as none.
+	var customFooter template.HTML
+	if config.CustomFooter != nil {
+		customFooter = template.HTML(*config.CustomFooter)
+	}
 
 	return Layout{
 		Request:             r,
@@ -184,7 +190,7 @@ func NewLayout(ctx context.Context, r *http.Request) (Layout, error) {
 		LocalActor:          app.LocalActor,
 		FollowersCount:      followersCount,
 		FollowingCount:      followingCount,
-		CustomFooter:        config.CustomFooter,
+		CustomFooter:        customFooter,
 		JSHash:              config.JSHash,
 		CSSHash:             config.CSSHash,
 		BaseURL:             config.BaseURL,
@@ -193,6 +199,43 @@ func NewLayout(ctx context.Context, r *http.Request) (Layout, error) {
 		NavBarItems:         config.NavBar,
 		IconURL:             config.Cfg.IconURL,
 	}, nil
+}
+
+// URLFor is url_for of the templates. It returns the full URL of the route name, with the
+// scheme and the host of the request. It panics, as route.URL does, when the route table
+// has no such name or when the path of the route has a parameter. In a template, the
+// panic fails the execution.
+func (l Layout) URLFor(name route.Name) string {
+	return route.URL(l.Request, name)
+}
+
+// NavLink is one link of a menu. The template "nav_link" writes it.
+type NavLink struct {
+	// URL is the target of the link: a full URL, or a path on this server.
+	URL string
+	// Text is the text of the link, as plain text.
+	Text string
+	// Active reports whether the link is the page of the request.
+	Active bool
+}
+
+// NavLink is the macros admin_link and header_link. It returns the link with text to the
+// route name, under BaseURL. It panics, as route.Path does, when the route table has no
+// such name or when the path of the route has a parameter.
+func (l Layout) NavLink(name route.Name, text string) NavLink {
+	linkURL := l.BaseURL + route.Path(name)
+	return NavLink{URL: linkURL, Text: text, Active: l.isCurrentURL(linkURL)}
+}
+
+// NavBarItemLink is the macro navbar_item_link. It returns the link of item.
+func (l Layout) NavBarItemLink(item config.NavBarItem) NavLink {
+	// The link of the original is the path alone, without BaseURL.
+	return NavLink{URL: item.Path, Text: item.Title, Active: l.isCurrentURL(l.BaseURL + item.Path)}
+}
+
+// isCurrentURL reports whether fullURL is BaseURL with the path of the request.
+func (l Layout) isCurrentURL(fullURL string) bool {
+	return l.BaseURL+l.Request.URL.Path == fullURL
 }
 
 // RenderTemplate writes the page name, as "login.html", as the response: statusCode, the

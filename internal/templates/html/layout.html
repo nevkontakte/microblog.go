@@ -1,0 +1,73 @@
+{{/* Translated from app/templates/layout.html. */}}
+{{/*
+A page uses the three parts in this order. The data of each part is the data of the page,
+which embeds Layout.
+
+ 1. {{template "layout_head" .}}, then the head content of the page, then </head>, <body>,
+    <div id="main"> and the <main> tag of the page, with its class if it has one.
+ 2. {{template "admin_menu" .}}, then the content of the page.
+ 3. {{template "footer" .}}, which closes <main> and the rest of the document.
+*/}}
+
+{{define "layout_head"}}<!DOCTYPE HTML>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="x-ua-compatible" content="ie=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<link rel="stylesheet" href="{{.BaseURL}}/static/css/main.css?v={{.CSSHash}}">
+<link rel="alternate" title="{{.LocalActor.DisplayName}}'s microblog" type="application/json" href="{{.URLFor "json_feed"}}" />
+<link rel="alternate" href="{{.URLFor "rss_feed"}}" type="application/rss+xml" title="{{.LocalActor.DisplayName}}'s microblog">
+<link rel="alternate" href="{{.URLFor "atom_feed"}}" type="application/atom+xml" title="{{.LocalActor.DisplayName}}'s microblog">
+<link rel="icon" type="image/x-icon" href="{{.BaseURL}}/static/favicon.ico">
+<style>{{.HighlightCSS}}</style>
+{{end}}
+
+{{define "admin_menu"}}
+{{if .IsAdmin}}
+<div id="admin">
+<div class="admin-menu">
+<nav class="flexbox">
+    <ul>
+        <li>{{template "nav_link" (.NavLink "index" "Public")}}</li>
+        <li>{{template "nav_link" (.NavLink "admin_new" "New")}}</li>
+        <li>{{template "nav_link" (.NavLink "admin_stream" "Stream")}}</li>
+        <li>{{template "nav_link" (.NavLink "admin_inbox" "Inbox")}} / {{template "nav_link" (.NavLink "admin_outbox" "Outbox")}}</li>
+        <li>{{template "nav_link" (.NavLink "admin_direct_messages" "DMs")}}</li>
+        <li>{{template "nav_link" (.NavLink "get_notifications" "Notifications")}} {{if .NotificationsCount}}({{.NotificationsCount}}){{end}}</li>
+        <li>{{template "nav_link" (.NavLink "get_lookup" "Lookup")}}</li>
+        <li>{{template "nav_link" (.NavLink "admin_bookmarks" "Bookmarks")}}</li>
+        <li><a href="{{.URLFor "logout"}}">Logout</a></li>
+    </ul>
+</nav>
+</div>
+
+</div>
+{{end}}
+{{end}}
+
+{{/* nav_link is the macros admin_link, header_link and navbar_item_link. Its data is a NavLink. */}}
+{{define "nav_link"}}<a href="{{.URL}}"{{if .Active}} class="active"{{end}}>{{.Text}}</a>{{end}}
+
+{{define "footer"}}
+</main>
+</div>
+
+<footer class="footer">
+    <div class="box">
+    {{with .CustomFooter}}
+        {{.}}
+    {{else}}
+        Powered by <a href="https://docs.microblog.pub">microblog.pub</a> <small class="microblogpub-version"><code>{{.MicroblogpubVersion}}</code></small> and the <a href="https://activitypub.rocks/">ActivityPub</a> protocol. <a href="{{.URLFor "login"}}">Admin</a>.
+    {{end}}
+    </div>
+</footer>
+{{if .IsAdmin}}
+<script src="{{.BaseURL}}/static/common-admin.js?v={{.JSHash}}"></script>
+{{end}}
+<script src="{{.BaseURL}}/static/common.js?v={{.JSHash}}"></script>
+</body>
+</html>
+{{end}}
+
+{{/* PORT STATUS: confidence=high todos=0 */}}
