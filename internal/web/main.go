@@ -25,12 +25,4 @@ func (s *Server) handle(h handlerFunc) http.Handler {
 	panic("TODO(port): declaration")
 }
 
-// urlFor is request.url_for(name, **params) of the original. It returns the absolute URL
-// of the route name, with the scheme and the host of r after ProxyHeaders. params are the
-// path parameters, as pairs of a name and a value: urlFor(r, "outbox_by_public_id",
-// "public_id", id). It quotes each value.
-func (s *Server) urlFor(r *http.Request, name string, params ...string) string {
-	panic("TODO(port): declaration")
-}
-
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=2

@@ -661,10 +661,14 @@ when no route matches. It checks in this order:
   - `ETag`: the md5 of the file's mtime and size, without quotes, as Starlette makes it.
 - A matching `If-None-Match` or `If-Modified-Since` gives 304. The port ignores `Range`.
 
-**URLs of routes.** `request.url_for(name, **params)` becomes
-`s.urlFor(r, name, params...)`. The scheme and the host come from the request, after
-ProxyHeaders. The path comes from the route table in `main.go`, with the path parameters
-quoted. Never use `config.BaseURL` for it.
+**URLs of routes**
+([0081](../docs/adr/0081-keep-the-route-table-in-a-package-of-its-own.md)).
+`request.url_for(name, **params)` becomes `route.URL(r, route.Name, params...)`, and
+`url_path_for(name, **params)` becomes `route.Path(route.Name, params...)`. The name is a
+constant of `internal/route`, as `route.JSONFeed`. The scheme and the host come from the
+request, after ProxyHeaders. The path comes from the route table in `internal/route`, with
+the path parameters quoted. Never use `config.BaseURL` for `url_for`. A route of the port
+gets its path from the same table.
 
 **ProxyHeaders.** Port uvicorn 0.18.3's `ProxyHeadersMiddleware`. It acts when the peer is
 in `trusted_hosts`, or when `trusted_hosts` contains `*`:
