@@ -743,14 +743,35 @@ func pollItemPct(item app.RawObject, votersCount int) (int, error) {
 	return int(totalItems * 100 / float64(votersCount)), nil
 }
 
+// truncate is the Jinja filter truncate(length, True): it cuts a long s, also in the
+// middle of a word. The templates use only this form, so the port has no other. length
+// counts characters, not bytes. truncate returns s when it has at most length+5
+// characters, and else its first length-3 characters and "...". length must be at least 3.
+func truncate(s string, length int) string {
+	const end = "..."
+	// Jinja keeps a string that is only a little too long ("truncate.leeway").
+	const leeway = 5
+	runes := []rune(s)
+	if len(runes) <= length+leeway {
+		return s
+	}
+	return string(runes[:length-len(end)]) + end
+}
+
+// dropMicroseconds is dt.replace(microsecond=0) of Python: it returns dt without the
+// fraction of its second. dt is in UTC, as the database gives it.
+func dropMicroseconds(dt time.Time) time.Time {
+	return dt.Truncate(time.Second)
+}
+
 // safe is the Jinja filter "safe": it marks value as HTML that needs no escapes.
 func safe(value string) template.HTML {
 	return template.HTML(value)
 }
 
 // Funcs returns the functions of the templates, for Load: the filters of the original,
-// with their Jinja names, the Jinja filter "safe", and "isoformat", which is a method of
-// datetime in the original. emojify is left out: a Unicode emoji stays a character (ADR
+// with their Jinja names, the Jinja filters "safe" and "truncate", and "isoformat" and
+// "drop_microseconds", which are methods of datetime in the original. emojify is left out: a Unicode emoji stays a character (ADR
 // 0079). A function takes its arguments in the order of the
 // Jinja filter, with the filtered value first. So a template calls a function with more
 // than one argument as {{ pluralize .Count "reply" "replies" }}, not with a pipeline.
@@ -770,6 +791,8 @@ func Funcs() template.FuncMap {
 		"poll_item_pct":       pollItemPct,
 		"privacy_replace_url": privacyreplace.ReplaceURL,
 		"safe":                safe,
+		"truncate":            truncate,
+		"drop_microseconds":   dropMicroseconds,
 	}
 }
 

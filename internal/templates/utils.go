@@ -311,6 +311,13 @@ func (l Layout) ProfileURL(apActorID string) string {
 	return l.URLFor(route.AdminProfile) + "?actor_id=" + apActorID
 }
 
+// LookupURL returns the URL of the admin page that looks up query: the ID or the URL of an
+// actor or of an object.
+func (l Layout) LookupURL(query string) string {
+	// BUG(port): as in ProfileURL, the value is not encoded.
+	return l.URLFor(route.GetLookup) + "?query=" + query
+}
+
 // ActorAction is the data of the template "actor_action": a line that says what an actor
 // did, and when.
 type ActorAction struct {
@@ -365,6 +372,15 @@ func (l Layout) ActorAction(
 		Text:        text,
 		Published:   published,
 	}, nil
+}
+
+// WebmentionReplyBox is the data of the template "webmention_reply", the macro
+// display_webmention_reply: a reply that a Webmention brought.
+type WebmentionReplyBox struct {
+	Layout
+
+	// Reply is the reply. It is never nil.
+	Reply *app.WebmentionReply
 }
 
 // PORT STATUS: confidence=high todos=0
