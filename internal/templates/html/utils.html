@@ -160,7 +160,7 @@ utils.go and actor.go.
     <div id="profile-props">
         {{range .Actor.Attachments}}
             <dl>
-                {{if eq .type "PropertyValue"}}
+                {{if $.IsPropertyValue .}}
                 <dt class="muted" title="{{.name}}">{{.name}}</dt>
                 <dd>{{safe (clean_html .value $.Actor)}}</dd>
                 {{end}}

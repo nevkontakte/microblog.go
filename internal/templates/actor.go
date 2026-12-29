@@ -51,9 +51,11 @@ func (b ActorBox) AreAnnouncesHidden() bool {
 
 // UndoFollowButton returns the button with the text label that undoes the Follow of the
 // local actor. Metadata must not be nil. When Metadata has no ID of a Follow, the button
-// has an empty ID.
+// sends the ID "None".
 func (b ActorBox) UndoFollowButton(label string) PostButton {
-	var followID string
+	// BUG(port): as in the original, which writes None. The relation "following" and the
+	// ID of the Follow come from two queries, so the ID can be missing.
+	followID := "None"
 	if b.Metadata.OutboxFollowAPID != nil {
 		followID = *b.Metadata.OutboxFollowAPID
 	}
@@ -71,6 +73,14 @@ func (b ActorBox) IsFollowAccepted() bool {
 // PendingFollow, which must not be nil. See IsFollowAccepted.
 func (b ActorBox) IsFollowRejected() bool {
 	return b.PendingFollow.IsRejected != nil && *b.PendingFollow.IsRejected
+}
+
+// IsPropertyValue reports whether attachment, an entry of the attachments of the actor,
+// is a field of the profile. A template cannot compare a value that is not a string, as
+// a "type" that a remote actor sends as a list, with a string: it fails the page, where
+// the original skips the entry.
+func (b ActorBox) IsPropertyValue(attachment app.RawObject) bool {
+	return attachment["type"] == "PropertyValue"
 }
 
 // PORT STATUS: confidence=high todos=0

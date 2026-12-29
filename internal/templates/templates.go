@@ -759,7 +759,7 @@ func truncate(s string, length int) string {
 }
 
 // dropMicroseconds is dt.replace(microsecond=0) of Python: it returns dt without the
-// fraction of its second. dt is in UTC, as the database gives it.
+// fraction of its second.
 func dropMicroseconds(dt time.Time) time.Time {
 	return dt.Truncate(time.Second)
 }
@@ -771,10 +771,11 @@ func safe(value string) template.HTML {
 
 // Funcs returns the functions of the templates, for Load: the filters of the original,
 // with their Jinja names, the Jinja filters "safe" and "truncate", and "isoformat" and
-// "drop_microseconds", which are methods of datetime in the original. emojify is left out: a Unicode emoji stays a character (ADR
-// 0079). A function takes its arguments in the order of the
-// Jinja filter, with the filtered value first. So a template calls a function with more
-// than one argument as {{ pluralize .Count "reply" "replies" }}, not with a pipeline.
+// "drop_microseconds", which are methods of datetime in the original. emojify is left
+// out: a Unicode emoji stays a character (ADR 0079). A function takes its arguments in
+// the order of the Jinja filter, with the filtered value first. So a template calls a
+// function with more than one argument as {{ pluralize .Count "reply" "replies" }}, not
+// with a pipeline.
 func Funcs() template.FuncMap {
 	return template.FuncMap{
 		"domain":              filterDomain,

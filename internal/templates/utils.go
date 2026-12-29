@@ -312,7 +312,7 @@ func (l Layout) ProfileURL(apActorID string) string {
 }
 
 // LookupURL returns the URL of the admin page that looks up query: the ID or the URL of an
-// actor or of an object.
+// actor or of an object, or the handle of an actor, as @user@example.com.
 func (l Layout) LookupURL(query string) string {
 	// BUG(port): as in ProfileURL, the value is not encoded.
 	return l.URLFor(route.GetLookup) + "?query=" + query
