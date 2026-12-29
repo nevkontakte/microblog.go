@@ -1,0 +1,62 @@
+{{/* Translated from app/templates/utils.html. */}}
+{{/*
+Each define is a macro of the original, without the prefix display_ or embed_. The defines
+post_button and get_button are all the admin_*_button macros. The data types are in
+utils.go.
+*/}}
+
+{{/* The data is the token, a string. */}}
+{{define "csrf_token"}}<input type="hidden" name="csrf_token" value="{{.}}">{{end}}
+
+{{/* The data is the URL, a string. */}}
+{{define "redirect_url"}}<input type="hidden" name="redirect_url" value="{{.}}">{{end}}
+
+{{/* The data is a PostButton. */}}
+{{define "post_button"}}
+<form action="{{.Action}}"{{with .Class}} class="{{.}}"{{end}} method="POST">
+    {{template "csrf_token" .CSRFToken}}
+    {{template "redirect_url" .RedirectURL}}
+    <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+    <input type="submit" value="{{.Label}}">
+</form>
+{{end}}
+
+{{/* The data is a GetButton. */}}
+{{define "get_button"}}
+<form action="{{.Action}}" method="GET">
+{{range $name, $values := .Fields}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">
+{{end}}{{end}}<button type="submit">{{.Label}}</button>
+</form>
+{{end}}
+
+{{/* The data is a BoxFilters. */}}
+{{define "box_filters"}}
+<nav class="flexbox box">
+<ul>
+    <li>Filter by</li>
+{{range .Filters}}
+    <li>{{template "nav_link" .}}</li>
+{{end}}
+{{with .ResetURL}}
+    <li>
+        <a href="{{.}}">Reset filter</a>
+    </li>
+{{end}}
+</ul>
+</nav>
+{{end}}
+
+{{/* The data is the URL of the resized icon, a string. */}}
+{{define "tiny_actor_icon"}}<img class="tiny-actor-icon" src="{{.}}" alt="">{{end}}
+
+{{/* The data is an ActorAction. */}}
+{{define "actor_action"}}
+<div class="actor-action">
+    <a href="{{.ProfileURL}}">
+        {{with .IconURL}}{{template "tiny_actor_icon" .}}{{end}} {{.DisplayName}}
+    </a> {{.Text}}
+    <span title="{{isoformat .Published}}">{{timeago .Published}}</span>
+</div>
+{{end}}
+
+{{/* PORT STATUS: confidence=high todos=0 */}}
