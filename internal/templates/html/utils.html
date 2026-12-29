@@ -2,7 +2,7 @@
 {{/*
 Each define is a macro of the original, without the prefix display_ or embed_. The defines
 post_button and get_button are all the admin_*_button macros. The data types are in
-utils.go and actor.go.
+utils.go, actor.go, attachments.go and object.go.
 */}}
 
 {{/* The data is the token, a string. */}}
@@ -283,6 +283,326 @@ calls this template only when the object has one. */}}
         </div>
     {{end}}
     {{end}}
+{{end}}
+
+{{/* The data is an ObjectBox. */}}
+{{define "object"}}
+{{if .IsShown}}
+{{$isArticleMode := .IsArticleMode}}
+{{$apType := .Object.APType}}
+<div class="ap-object {{if .Expanded}}ap-object-expanded {{end}}{{if .IsHEntry}}h-entry{{end}}" id="{{.Object.PermalinkID}}">
+
+    {{if $isArticleMode}}
+    <data class="h-card">
+        {{/* BUG(port): the original writes "None" when the local actor has no icon. */}}
+        <data class="u-photo" value="{{with .LocalActor.IconURL}}{{.}}{{else}}None{{end}}"></data>
+        <data class="u-url" value="{{.LocalActor.URL}}"></data>
+        <data class="p-name" value="{{.LocalActor.Handle}}"></data>
+    </data>
+    {{else}}
+    {{template "actor" .AuthorBox}}
+    {{end}}
+
+    {{if .InReplyTo}}
+    <p class="in-reply-to">in reply to <a href="{{.InReplyToURL}}" title="{{.InReplyTo}}" rel="nofollow">
+            this object
+        </a></p>
+    {{end}}
+
+    {{if or (eq $apType "Article") (eq $apType "Event")}}
+        <h2 class="p-name no-margin-top">{{with .Object.Name}}{{.}}{{else}}None{{end}}</h2>
+    {{end}}
+
+    {{if eq $apType "Event"}}
+        {{if and (.Object.APObject.Truthy "endTime") (.Object.APObject.Truthy "startTime")}}
+            <p>On {{format_date (parse_datetime (index .Object.APObject "startTime"))}}
+            (ends {{format_date (parse_datetime (index .Object.APObject "endTime"))}})</p>
+        {{end}}
+    {{end}}
+
+    {{with .Location}}
+        <div class="ap-place">
+            <h3>Location</h3>
+            {{.Name}}
+            <span class="h-geo">
+                <data class="p-latitude" value="{{.Latitude}}"></data>
+                <data class="p-longitude" value="{{.Longitude}}"></data>
+                <a href="https://www.openstreetmap.org/?mlat={{.Latitude}}&mlon={{.Longitude}}#map=16/{{.Latitude}}/{{.Longitude}}">{{.Latitude}},{{.Longitude}}</a>
+            </span>
+        </div>
+    {{end}}
+
+    {{if $isArticleMode}}
+                <time class="dt-published muted" datetime="{{.PublishedAtISO}}" title="{{.PublishedAtISO}}">{{.PublishedAt.Format "Jan 02, 2006"}}</time>
+    {{end}}
+
+    {{$summary := .Summary}}
+    {{if $summary}}
+    <details class="show-more-wrapper">
+        <summary>
+            <div class="p-summary">
+                <p>{{safe (clean_html $summary .Object)}}</p>
+            </div>
+            <span class="show-more-btn" aria-hidden="true"></span>
+        </summary>
+    {{end}}
+        <div class="obj-content">
+        <div class="e-content">
+            {{safe (clean_html .Object.Content .Object)}}
+        </div>
+
+    {{if eq $apType "Question"}}
+        {{$canVote := .CanVote}}
+        {{if $canVote}}
+            <form action="{{.URLFor "admin_actions_vote"}}" method="POST">
+                {{template "csrf_token" .CSRFToken}}
+                {{template "redirect_url" (.RedirectURL .Object.PermalinkID)}}
+                <input type="hidden" name="in_reply_to" value="{{.Object.APID}}">
+        {{end}}
+
+        {{with .Object.PollItems}}
+            <ul class="poll-items">
+            {{range .}}
+            <li>
+                {{$pct := poll_item_pct . $.Object.PollVotersCount}}
+                {{$name := index . "name"}}
+                <p>
+                    {{if $canVote}}
+                    <input type="{{if $.Object.IsOneOfPoll}}radio{{else}}checkbox{{end}}" name="name" value="{{$name}}" id="{{$.Object.PermalinkID}}-{{$name}}">
+                    <label for="{{$.Object.PermalinkID}}-{{$name}}">
+                    {{end}}
+
+                    {{safe (clean_html $name $.Object)}}
+
+                    {{if $.VotedFor .}}
+                    <span class="muted poll-vote">you voted for this answer</span>
+                    {{end}}
+
+                    {{if $canVote}}
+                    </label>
+                    {{end}}
+
+                    <span class="float-right">{{$pct}}% <span class="muted">({{$.ItemVotes .}} votes)</span></span>
+                </p>
+                <svg class="poll-bar">
+                    <line x1="0" y1="10px" x2="{{or $pct 1}}%" y2="10px"></line>
+                </svg>
+            </li>
+            {{end}}
+            </ul>
+        {{end}}
+
+        {{if $canVote}}
+            <p class="form">
+                <input type="submit" value="vote">
+            </p>
+            </form>
+        {{end}}
+    {{end}}
+
+        {{with .FirstOGMeta}}{{template "og_meta" .}}{{end}}
+
+        </div>
+    {{if $summary}}
+    </details>
+    {{end}}
+
+    <div class="activity-attachment">
+    {{template "attachments" .AttachmentItems}}
+    </div>
+
+    <nav class="flexbox activity-bar">
+    <ul>
+        <li>
+            <div><a href="{{.Object.URL}}"{{if .Object.IsFromInbox}} rel="nofollow"{{end}} class="object-permalink u-url u-uid">permalink</a></div>
+        </li>
+
+        {{with .RemoteInteractionURL}}
+            <li>
+                <a class="label-btn" href="{{.}}">
+                    interact from your instance
+                </a>
+            </li>
+        {{end}}
+
+        {{if not $isArticleMode}}
+            <li>
+                <time class="dt-published" datetime="{{.PublishedAtISO}}" title="{{.PublishedAtISO}}">{{timeago .PublishedAt}}</time>
+            </li>
+        {{end}}
+        {{if eq $apType "Question"}}
+            {{with .Object.PollEndTime}}
+                <li>
+                    {{if $.Object.IsPollEnded}}ended{{else}}ends{{end}}
+                    <time title="{{$.PollEndTimeISO}}">
+                        {{timeago .}}
+                    </time>
+                </li>
+            {{end}}
+            <li>
+                {{with .Object.PollVotersCount}}{{.}}{{else}}None{{end}} voters
+            </li>
+        {{end}}
+        {{if .IsAdmin}}
+            <li>
+                {{.VisibilityValue}}
+            </li>
+        {{end}}
+
+        {{if .Object.IsFromOutbox}}
+            {{with .LikesCount}}
+            <li>
+                <a href="{{$.Object.URL}}"><strong>{{.}}</strong> like{{pluralize . "" "s"}}</a>
+            </li>
+            {{end}}
+
+            {{with .AnnouncesCount}}
+            <li>
+                <a href="{{$.Object.URL}}"><strong>{{.}}</strong> share{{pluralize . "" "s"}}</a>
+            </li>
+            {{end}}
+
+            {{with .WebmentionsCount}}
+            <li>
+                <a href="{{$.Object.URL}}"><strong>{{.}}</strong> webmention{{pluralize . "" "s"}}</a>
+            </li>
+            {{end}}
+        {{end}}
+
+        {{if and (or .Object.IsFromOutbox .IsAdmin) .RepliesCount}}
+        <li>
+            <a href="{{.RepliesURL}}"><strong>{{.RepliesCount}}</strong> repl{{pluralize .RepliesCount "y" "ies"}}</a>
+        </li>
+        {{end}}
+
+    </ul>
+    </nav>
+
+    {{if .IsAdmin}}
+    <nav class="flexbox activity-bar">
+    <ul>
+        {{if .Object.IsFromOutbox}}
+            <li>
+                {{template "post_button" (.DeleteButton .Object.APID .PublicID)}}
+            </li>
+
+            <li>
+                {{if .IsPinned}}
+                    {{template "post_button" (.UnpinButton .Object.APID .Object.PermalinkID)}}
+                {{else}}
+                    {{/* BUG(port): the original passes object.permalink, which does not
+                    exist. So the pin button returns to the page without the fragment. */}}
+                    {{template "post_button" (.PinButton .Object.APID "")}}
+                {{end}}
+            </li>
+        {{end}}
+
+        <li>
+            {{template "get_button" (.ReplyButton .Object.APID)}}
+        </li>
+
+        {{if not .Object.IsFromOutbox}}
+            <li>
+                {{if .LikedViaOutboxObjectAPID}}
+                    {{template "post_button" (.UndoButton .LikedViaOutboxObjectAPID "unlike" .Object.PermalinkID)}}
+                {{else}}
+                    {{template "post_button" (.LikeButton .Object.APID .Object.PermalinkID)}}
+                {{end}}
+            </li>
+
+            <li>
+                {{if .IsBookmarked}}
+                    {{template "post_button" (.UnbookmarkButton .Object.APID .Object.PermalinkID)}}
+                {{else}}
+                    {{template "post_button" (.BookmarkButton .Object.APID .Object.PermalinkID)}}
+                {{end}}
+            </li>
+
+            {{if .IsShareable}}
+            <li>
+                {{if .AnnouncedViaOutboxObjectAPID}}
+                    {{template "post_button" (.UndoButton .AnnouncedViaOutboxObjectAPID "unshare" "")}}
+                {{else}}
+                    {{template "post_button" (.AnnounceButton .Object.APID .Object.PermalinkID)}}
+                {{end}}
+            </li>
+            {{end}}
+
+            {{if .Object.IsFromInbox}}
+                <li>
+                    {{template "get_button" (.ProfileButton .Object.Actor.APID)}}
+                </li>
+            {{end}}
+        {{end}}
+        {{if or .Object.IsFromInbox .Object.IsFromOutbox}}
+            <li>
+                {{template "get_button" (.ExpandButton .Object.APID)}}
+            </li>
+        {{end}}
+        {{if and .Object.IsFromInbox (not .AnnouncedViaOutboxObjectAPID) .Object.IsLocalReply}}
+            <li>
+                {{template "post_button" (.ForceDeleteButton .Object.APID "")}}
+            </li>
+        {{end}}
+    </ul>
+    </nav>
+    {{end}}
+
+    {{if or .Likes .Shares .Webmentions}}
+    <div class="public-interactions">
+        {{if .Likes}}
+            <div class="interactions-block">Likes
+                <div class="facepile-wrapper">
+                {{range .Likes}}
+                    <a href="{{$.FaceURL .}}" title="{{.Name}}" rel="noreferrer">
+                        <img src="{{.PictureURL}}" alt="{{.Name}}">
+                    </a>
+                {{end}}
+                {{if gt .MoreLikes 0}}
+                    <div class="and-x-more">
+                        and {{.MoreLikes}} more.
+                    </div>
+                {{end}}
+                </div>
+            </div>
+        {{end}}
+
+        {{if .Shares}}
+            <div class="interactions-block">Shares
+                <div class="facepile-wrapper">
+                {{range .Shares}}
+                    <a href="{{$.FaceURL .}}" title="{{.Name}}" rel="noreferrer">
+                        <img src="{{.PictureURL}}" alt="{{.Name}}">
+                    </a>
+                {{end}}
+                {{if gt .MoreShares 0}}
+                    <div class="and-x-more">
+                        and {{.MoreShares}} more.
+                    </div>
+                {{end}}
+                </div>
+            </div>
+        {{end}}
+
+        {{if .Webmentions}}
+            <div class="interactions-block">Webmentions
+                <div class="facepile-wrapper">
+                {{range .Webmentions}}
+                    {{with .AsFacepileItem}}
+                        <a href="{{.URL}}" title="{{.ActorName}}" rel="noreferrer">
+                            <img src="{{media_proxy_url .ActorIconURL}}" alt="{{.ActorName}}">
+                        </a>
+                    {{end}}
+                {{end}}
+                </div>
+            </div>
+        {{end}}
+
+    </div>
+    {{end}}
+
+</div>
+{{end}}
 {{end}}
 
 {{/* PORT STATUS: confidence=high todos=0 */}}
