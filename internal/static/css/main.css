@@ -1,0 +1,629 @@
+/* Translated from app/scss/main.scss. */
+
+:root {
+  --font-stack: Helvetica, sans-serif;
+  --background: #ddd;
+  --light-background: #e6e6e6;
+  --text-color: #111;
+  --primary-color: #1d781d;
+  --secondary-color: #781D78;
+  --form-background-color: #ccc;
+  --form-text-color: #333;
+  --muted-color: #555; /* solarized comment text */
+  --primary-button-text-color: #fff;
+  --code-highlight-background: #f0f0f0;
+}
+
+/*
+ * The port does not read a theme file. An owner who wants another theme dumps the
+ * assets and changes the custom properties above (ADR 0011).
+ */
+
+.primary-color {
+  color: var(--primary-color);
+}
+
+#admin .admin-menu {
+  margin-bottom: 30px;
+  padding: 0 20px;
+}
+
+.empty-state {
+  padding: 20px;
+}
+
+.public-top-menu {
+  margin: 30px 0 0 0;
+}
+
+.width-95 {
+  width: 95%;
+}
+
+.bold {
+  font-weight: bold;
+}
+
+.admin-new textarea {
+  font-size: 1.2em;
+  width: 95%;
+}
+
+.show-more-wrapper .p-summary {
+  display: inline-block;
+}
+
+.show-more-wrapper .show-more-btn {
+  margin-left: 5px;
+}
+
+.show-more-wrapper summary {
+  display: inline-block;
+}
+
+.show-more-wrapper summary::-webkit-details-marker {
+  display: none;
+}
+
+.show-more-wrapper:not([open]) .show-more-btn::after {
+  content: 'show more';
+}
+
+.show-more-wrapper[open] .show-more-btn::after {
+  content: 'show less';
+}
+
+.sensitive-attachment {
+  display: inline-block;
+}
+
+.sensitive-attachment .sensitive-attachment-state {
+  display: none;
+}
+
+.sensitive-attachment .sensitive-attachment-state:checked ~ .sensitive-attachment-box div {
+  display: none;
+}
+
+.sensitive-attachment .sensitive-attachment-box {
+  position: relative;
+}
+
+.sensitive-attachment .sensitive-attachment-box div {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+  backdrop-filter: blur(2em);
+}
+
+blockquote {
+  border-left: 3px solid var(--secondary-color);
+  margin-left: 0;
+  padding-left: 1.5em;
+}
+
+.muted {
+  color: var(--muted-color);
+}
+
+.light-background {
+  background: var(--light-background);
+}
+
+body {
+  font-family: var(--font-stack);
+  font-size: 20px;
+  line-height: 32px;
+  background: var(--background);
+  color: var(--text-color);
+  margin: 0;
+  padding: 0;
+  display: flex;
+  min-height: 100vh;
+  flex-direction: column;
+}
+
+a {
+  text-decoration: none;
+}
+
+dl {
+  display: flex;
+}
+
+dl dt {
+  width: 200px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+dl dd {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+dl dd p {
+  display: inline;
+}
+
+.shared-header {
+  margin-left: 20px;
+  margin-top: 30px;
+  margin-bottom: -20px;
+}
+
+.shared-header strong {
+  color: var(--primary-color);
+}
+
+.shared-header span {
+  color: var(--muted-color);
+}
+
+div.highlight {
+  background: var(--code-highlight-background);
+  padding: 0 10px;
+  overflow: auto;
+  display: block;
+  margin: 20px 0;
+}
+
+.box {
+  padding: 0 20px;
+}
+
+code, pre {
+  color: var(--secondary-color); /* #cb4b16; // #268bd2; // #2aa198; */
+  font-family: monospace;
+}
+
+.form input, .form select, .form textarea {
+  font-size: 20px;
+  border: 0;
+  padding: 5px;
+  background: var(--form-background-color);
+  color: var(--form-text-color);
+}
+
+.form input:focus, .form select:focus, .form textarea:focus {
+  outline: 1px solid var(--secondary-color);
+}
+
+.form input[type=submit] {
+  font-size: 20px;
+  outline: none;
+  background: var(--primary-color);
+  color: var(--primary-button-text-color);
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
+header {
+  padding: 0 20px;
+}
+
+header .title {
+  font-size: 1.3em;
+  text-decoration: none;
+}
+
+header .title .handle {
+  font-size: 0.85em;
+  color: var(--muted-color);
+}
+
+header .counter {
+  color: var(--muted-color);
+}
+
+header .summary a:hover {
+  text-decoration: underline;
+}
+
+a {
+  color: var(--primary-color);
+}
+
+a:hover {
+  color: var(--secondary-color);
+}
+
+#main {
+  display: flex;
+  flex: 1;
+}
+
+main {
+  width: 100%;
+  max-width: 1000px;
+  margin: 30px auto;
+}
+
+.main-flex {
+  display: flex;
+  flex: 1;
+}
+
+.centered {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  align-items: center;
+}
+
+.centered div {
+  display: block;
+}
+
+footer {
+  width: 100%;
+  max-width: 1000px;
+  margin: 20px auto;
+  color: var(--muted-color);
+}
+
+footer p {
+  margin: 0;
+}
+
+.tiny-actor-icon {
+  max-width: 24px;
+  max-height: 24px;
+  position: relative;
+  top: 5px;
+}
+
+.actor-box {
+  display: flex;
+  column-gap: 20px;
+  margin: 10px 0;
+}
+
+.actor-box .icon-box {
+  flex: 0 0 50px;
+}
+
+.actor-box .actor-handle {
+  font-size: 0.85em;
+  line-height: 1em;
+  color: var(--muted-color);
+}
+
+.actor-box .actor-icon {
+  max-width: 50px;
+}
+
+#articles {
+  list-style-type: none;
+  margin: 30px 0;
+  padding: 0 20px;
+}
+
+#articles li {
+  display: block;
+}
+
+#articles li span {
+  padding-right: 10px;
+}
+
+#notifications ul, #followers ul, #following ul {
+  list-style-type: none;
+  margin: 0;
+  padding: 0;
+}
+
+#notifications li, #followers li, #following li {
+  display: block;
+}
+
+.show-sensitive-btn, .show-more-btn, .label-btn {
+  font-size: 20px;
+  line-height: 32px;
+  font-family: var(--font-stack);
+  background: var(--form-background-color);
+  color: var(--form-text-color);
+  border: 1px solid var(--background);
+  padding: 8px 10px 5px 10px;
+  cursor: pointer;
+  padding: 10px 5px;
+  margin: 20px 0;
+}
+
+.show-sensitive-btn:hover, .show-more-btn:hover, .label-btn:hover {
+  border: 1px solid var(--form-text-color);
+}
+
+.show-hide-sensitive-btn {
+  display: inline-block;
+}
+
+.no-margin-top {
+  margin-top: 0;
+}
+
+.float-right {
+  float: right;
+}
+
+ul.poll-items {
+  list-style-type: none;
+  padding: 0;
+}
+
+ul.poll-items li {
+  display: block;
+}
+
+ul.poll-items li p {
+  margin: 20px 0 10px 0;
+}
+
+ul.poll-items li p .poll-vote {
+  padding-left: 20px;
+}
+
+ul.poll-items li .poll-bar {
+  width: 100%;
+  height: 20px;
+}
+
+ul.poll-items li .poll-bar line {
+  stroke: var(--secondary-color);
+  stroke-width: 20px;
+}
+
+.attachment-wrapper .attachment-item {
+  margin-top: 20px;
+}
+
+.attachment-wrapper img.attachment {
+  margin: 0;
+}
+
+.attachment-wrapper a.attachment {
+  display: inline-block;
+  margin-bottom: 15px;
+}
+
+.attachment-wrapper audio.attachment {
+  width: 480px;
+}
+
+nav form {
+  margin: 15px 0;
+}
+
+nav input[type=submit], nav button {
+  font-size: 20px;
+  line-height: 32px;
+  font-family: var(--font-stack);
+  background: var(--form-background-color);
+  color: var(--form-text-color);
+  border: 1px solid var(--background);
+  padding: 8px 10px 5px 10px;
+  cursor: pointer;
+}
+
+nav input[type=submit]:hover, nav button:hover {
+  border: 1px solid var(--form-text-color);
+}
+
+nav.flexbox ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  list-style-type: none;
+  margin: 0;
+  padding: 0;
+}
+
+nav.flexbox ul li {
+  margin-right: 20px;
+}
+
+nav.flexbox ul li:last-child {
+  margin-right: 0px;
+}
+
+nav.flexbox a:not(.label-btn) {
+  color: var(--primary-color);
+  text-decoration: none;
+}
+
+nav.flexbox a:not(.label-btn):hover, nav.flexbox a:not(.label-btn):active {
+  color: var(--secondary-color);
+  text-decoration: underline;
+}
+
+nav.flexbox a.active:not(.label-btn) {
+  color: var(--secondary-color);
+  font-weight: bold;
+}
+
+/* after nav.flexbox to override default behavior */
+a.label-btn {
+  color: var(--form-text-color);
+}
+
+a.label-btn:hover {
+  text-decoration: none;
+  color: var(--form-text-color);
+}
+
+.ap-object {
+  margin: 15px 0;
+  padding: 20px;
+}
+
+.ap-object nav {
+  color: var(--muted-color);
+}
+
+.ap-object .in-reply-to {
+  display: inline;
+  color: var(--muted-color);
+}
+
+.ap-object .e-content a:hover, .ap-object .activity-og-meta a:hover {
+  text-decoration: underline;
+}
+
+.ap-object .activity-attachment {
+  margin: 30px 0 20px 0;
+}
+
+.ap-object .activity-attachment img, .ap-object .activity-attachment audio, .ap-object .activity-attachment video {
+  max-width: calc(min(740px, 100%));
+}
+
+.ap-object img.inline-img {
+  display: block;
+  max-width: 740px;
+}
+
+.activity-og-meta {
+  display: flex;
+  column-gap: 20px;
+  margin: 20px 0;
+}
+
+.activity-og-meta img {
+  max-width: 200px;
+  max-height: 100px;
+}
+
+.activity-og-meta small {
+  display: block;
+}
+
+.ap-object-expanded {
+  border: 2px dashed var(--secondary-color);
+}
+
+.error-box, .scolor {
+  color: var(--secondary-color);
+}
+
+.actor-action {
+  margin-top: 20px;
+  margin-bottom: -20px;
+  padding: 0 20px;
+}
+
+.actor-action span {
+  color: var(--muted-color);
+}
+
+.actor-action span.new {
+  color: var(--secondary-color);
+}
+
+.actor-metadata {
+  color: var(--muted-color);
+}
+
+.emoji, .custom-emoji {
+  max-width: 25px;
+}
+
+.indieauth-box {
+  display: flex;
+  column-gap: 20px;
+}
+
+.indieauth-box .indieauth-logo {
+  flex: initial;
+  width: 100px;
+}
+
+.indieauth-box .indieauth-logo img {
+  max-width: 100px;
+}
+
+.indieauth-box .indieauth-details {
+  flex: 1;
+}
+
+.indieauth-box .indieauth-details div {
+  padding-left: 20px;
+}
+
+.indieauth-box .indieauth-details div a {
+  font-size: 1.2em;
+  font-weight: 600;
+}
+
+.public-interactions {
+  display: flex;
+  column-gap: 20px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+
+.public-interactions .interactions-block {
+  flex: 0 1 30%;
+  max-width: 50%;
+}
+
+.public-interactions .interactions-block .facepile-wrapper {
+  display: flex;
+  column-gap: 20px;
+  row-gap: 20px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+
+.public-interactions .interactions-block .facepile-wrapper a {
+  height: 50px;
+}
+
+.public-interactions .interactions-block .facepile-wrapper a img {
+  max-width: 50px;
+}
+
+.public-interactions .interactions-block .facepile-wrapper .and-x-more {
+  display: inline-block;
+  align-self: center;
+}
+
+.error-title a {
+  text-decoration: underline;
+}
+
+.ap-place h3 {
+  display: inline;
+  font-weight: normal;
+}
+
+.ap-place h3::after {
+  content: ': ';
+}
+
+.margin-top-20 {
+  margin-top: 20px;
+}
+
+.video-wrapper {
+  position: relative;
+}
+
+.video-gif-overlay {
+  display: none;
+}
+
+.video-gif-mode + .video-gif-overlay {
+  display: block;
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  padding: 0 3px;
+  font-size: 0.8em;
+  background: rgba(0,0,0,.5);
+  color: #fff;
+}
