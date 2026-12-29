@@ -1,0 +1,15 @@
+{{/* Translated from app/templates/error.html. The data is an ErrorPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.Title}}</title>
+</head>
+<body>
+<div id="main">
+<main class="main-flex">
+{{template "admin_menu" .}}
+<div class="centered primary-color box">
+    {{/* BUG(port): as in the original, the heading writes the CSRF error detail as HTML,
+    with the redirect_url of the request in it. */ -}}
+    <h1 class="error-title">{{safe .Title}}</h1>
+</div>
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
