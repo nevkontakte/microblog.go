@@ -265,6 +265,9 @@ calls this template only when the object has one. */}}
     {{else if eq .Kind "audio"}}
     <audio controls preload="metadata"  src="{{media_proxy_url .URL}}"{{if .Name}} title="{{.Name}}"{{end}} class="attachment u-audio"></audio>
     {{else if eq .Kind "link"}}
+    {{/* html/template writes #ZgotmplZ for a URL with a scheme other than http, https or
+    mailto, as magnet: or gemini:. The original writes the URL. This also blocks
+    javascript:, so the port keeps the difference. */}}
     <a href="{{.URL}}" class="attachment">{{truncate .URL 64}}</a> ({{.Mimetype}})
     {{else}}
     <a href="{{media_proxy_url .URL}}"{{if .Name}} title="{{.URL}}"{{end}} class="attachment">

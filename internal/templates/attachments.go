@@ -63,22 +63,17 @@ type AttachmentItem struct {
 // NewAttachmentItems returns the attachments of object for the template "attachments". It
 // leaves out the attachments of the type "PropertyValue". The result is empty when object
 // has no other attachment. It returns the errors of Attachments, Sensitive and
-// InlinedImages of object, and an error when an attachment has a width other than 0 and no
-// height.
+// InlinedImages of object, where the original reads these values, and an error when an
+// attachment has a width other than 0 and no height.
 func NewAttachmentItems(object app.BaseObject) ([]AttachmentItem, error) {
 	attachments, err := object.Attachments()
 	if err != nil {
 		return nil, fmt.Errorf("read the attachments to show: %w", err)
 	}
-	sensitive, err := object.Sensitive()
-	if err != nil {
-		return nil, fmt.Errorf("read the sensitive flag for the attachments: %w", err)
-	}
-	inlinedImages, err := object.InlinedImages()
-	if err != nil {
-		return nil, fmt.Errorf("read the inlined images for the attachments: %w", err)
-	}
-
+	// The original reads the sensitive flag only for an object with an attachment, and the
+	// inlined images only for an object with an image. Read them at the same points, so
+	// that a bad value fails the same pages.
+	var inlinedImages map[string]struct{}
 	items := []AttachmentItem{}
 	for _, attachment := range attachments {
 		if attachment.Type == "PropertyValue" {
@@ -100,7 +95,7 @@ func NewAttachmentItems(object app.BaseObject) ([]AttachmentItem, error) {
 		}
 
 		if attachment.Width != nil && *attachment.Width != 0 {
-			// The original compares the width with None here, and the page fails.
+			// BUG(port): the original compares the width with None here, and the page fails.
 			if attachment.Height == nil {
 				return nil, fmt.Errorf(
 					"find the orientation of the attachment %s: it has a width and no height",
@@ -112,9 +107,21 @@ func NewAttachmentItems(object app.BaseObject) ([]AttachmentItem, error) {
 			}
 		}
 
+		sensitive, err := object.Sensitive()
+		if err != nil {
+			return nil, fmt.Errorf("read the sensitive flag for the attachments: %w", err)
+		}
 		item.Sensitive = sensitive &&
 			(item.Kind == AttachmentImage || item.Kind == AttachmentVideo)
-		_, item.Inlined = inlinedImages[attachment.URL]
+		if item.Kind == AttachmentImage {
+			if inlinedImages == nil {
+				inlinedImages, err = object.InlinedImages()
+				if err != nil {
+					return nil, fmt.Errorf("read the inlined images for the attachments: %w", err)
+				}
+			}
+			_, item.Inlined = inlinedImages[attachment.URL]
+		}
 		if attachment.Name != nil {
 			item.Name = *attachment.Name
 		}
