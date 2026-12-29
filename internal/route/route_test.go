@@ -94,6 +94,26 @@ func TestURL(t *testing.T) {
 	}
 }
 
+func TestRequestURL(t *testing.T) {
+	const target = "https://example.com/t/caf%C3%A9?q=a%20b"
+
+	got := RequestURL(httptest.NewRequest("GET", target, nil))
+
+	if got != target {
+		t.Errorf("want: route.RequestURL(%q) returns %q; got: %q", target, target, got)
+	}
+}
+
+func TestRequestBaseURL(t *testing.T) {
+	const target, want = "https://example.com:8443/o/abc?page=2", "https://example.com:8443/"
+
+	got := RequestBaseURL(httptest.NewRequest("GET", target, nil))
+
+	if got != want {
+		t.Errorf("want: route.RequestBaseURL(%q) returns %q; got: %q", target, want, got)
+	}
+}
+
 // setNotesPath sets the notes path of the navigation bar for the test, and restores it at
 // the end of the test.
 func setNotesPath(t testing.TB, path string) {

@@ -10,41 +10,14 @@ import (
 )
 
 func TestEncodeCursor(t *testing.T) {
-	// The expected values are
-	// app.utils.pagination.encode_cursor(datetime.datetime(2021, 2, 3, 4, 5, 6, us)).
-	tests := []struct {
-		name string
-		val  time.Time
-		want string
-	}{
-		{
-			name: "no fraction",
-			val:  time.Date(2021, time.February, 3, 4, 5, 6, 0, time.UTC),
-			want: "MjAyMS0wMi0wM1QwNDowNTowNg==",
-		},
-		{
-			// A datetime of Python has no unit below the microsecond.
-			name: "less than one microsecond",
-			val:  time.Date(2021, time.February, 3, 4, 5, 6, 999, time.UTC),
-			want: "MjAyMS0wMi0wM1QwNDowNTowNg==",
-		},
-		{
-			name: "fraction with final zeros",
-			val:  time.Date(2021, time.February, 3, 4, 5, 6, 120_000_000, time.UTC),
-			want: "MjAyMS0wMi0wM1QwNDowNTowNi4xMjAwMDA=",
-		},
-		{
-			name: "one microsecond and more",
-			val:  time.Date(2021, time.February, 3, 4, 5, 6, 1_999, time.UTC),
-			want: "MjAyMS0wMi0wM1QwNDowNTowNi4wMDAwMDE=",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := pagination.EncodeCursor(tt.val); got != tt.want {
-				t.Errorf("want: pagination.EncodeCursor(%v) returns %q; got: %q", tt.val, tt.want, got)
-			}
-		})
+	// The expected value is app.utils.pagination.encode_cursor(
+	// datetime.datetime(2021, 2, 3, 4, 5, 6, 120000)). The test of datetime.Isoformat has
+	// the other forms of the time.
+	val := time.Date(2021, time.February, 3, 4, 5, 6, 120_000_000, time.UTC)
+	const want = "MjAyMS0wMi0wM1QwNDowNTowNi4xMjAwMDA="
+
+	if got := pagination.EncodeCursor(val); got != want {
+		t.Errorf("want: pagination.EncodeCursor(%v) returns %q; got: %q", val, want, got)
 	}
 }
 
