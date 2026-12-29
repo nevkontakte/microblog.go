@@ -3,7 +3,6 @@
 package templates
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -76,7 +75,8 @@ func (b ObjectBox) IsArticleMode() (bool, error) {
 func (b ObjectBox) AuthorBox() (ActorBox, error) {
 	actor := b.Object.Actor()
 	if actor == nil {
-		return ActorBox{}, errors.New("show the actor of the object: the actor is not loaded")
+		return ActorBox{}, fmt.Errorf("show the actor of the object %s: the actor is not loaded",
+			b.objectName())
 	}
 	box := b.Layout.ActorBox(actor, b.ActorsMetadata)
 	box.Embedded = true
@@ -124,7 +124,8 @@ func (b ObjectBox) PublishedAt() (time.Time, error) {
 		return time.Time{}, fmt.Errorf("read the publication time of the object: %w", err)
 	}
 	if !ok {
-		return time.Time{}, errors.New("show the publication time of the object: it has none")
+		return time.Time{}, fmt.Errorf("show the publication time of the object %s: it has none",
+			b.objectName())
 	}
 	return publishedAt, nil
 }
@@ -173,13 +174,7 @@ type ObjectPlace struct {
 // longitude, and else nil. A latitude or a longitude of 0 counts as missing, as in the
 // original.
 func (b ObjectBox) Location() *ObjectPlace {
-	var location app.RawObject
-	switch value := b.Object.APObject()["location"].(type) {
-	case map[string]any:
-		location = value
-	case app.RawObject:
-		location = value
-	}
+	location, _ := app.AsObject(b.Object.APObject()["location"])
 	if location["type"] != "Place" ||
 		!location.Truthy("latitude") || !location.Truthy("longitude") {
 		return nil
@@ -196,7 +191,10 @@ func (b ObjectBox) Location() *ObjectPlace {
 
 // pyString returns str(value) of Python for a string, a number or a boolean from JSON,
 // and "None" for nil. A RawObject holds each JSON number as a float64, so an integral
-// number has no ".0". A JSON "48.0" gives "48" here, and "48.0" in Python.
+// number has no ".0". A JSON "48.0" gives "48" here, and "48.0" in Python. An integer of
+// 1e16 or more gives an exponent here, and all its digits in Python. A list or an object
+// gives the form of fmt.Sprint, not the form of Python. The values that the page writes
+// are strings and numbers.
 func pyString(value any) string {
 	switch v := value.(type) {
 	case nil:
@@ -260,13 +258,8 @@ func (b ObjectBox) VotedFor(item app.RawObject) bool {
 // item. It returns "" when the replies have no total, and an error when item has no
 // replies.
 func (b ObjectBox) ItemVotes(item app.RawObject) (string, error) {
-	var replies map[string]any
-	switch value := item["replies"].(type) {
-	case map[string]any:
-		replies = value
-	case app.RawObject:
-		replies = value
-	default:
+	replies, ok := app.AsObject(item["replies"])
+	if !ok {
 		return "", fmt.Errorf("read the votes of the poll item %v: no replies object", item)
 	}
 	total, ok := replies["totalItems"]
@@ -309,14 +302,6 @@ func (b ObjectBox) RemoteInteractionURL() (string, error) {
 	}
 	// BUG(port): as in ProfileURL, the value is not encoded.
 	return b.URLFor(route.RemoteInteraction) + "?ap_id=" + apID, nil
-}
-
-// VisibilityValue is object.visibility.value: the value of the enum of the original, as
-// "public" or "followers-only".
-func (b ObjectBox) VisibilityValue() string {
-	// app.VisibilityEnum holds the name of the member. The value is the name in lower
-	// case, with "-" for "_".
-	return strings.ReplaceAll(strings.ToLower(string(b.Object.Visibility())), "_", "-")
 }
 
 // IsShareable reports whether the admin can share the object: object.visibility is public
@@ -439,6 +424,16 @@ func (b ObjectBox) FaceURL(face *app.Face) string {
 		return b.ProfileURL(*face.APActorID)
 	}
 	return face.URL
+}
+
+// objectName returns the ID of the object for an error message, or "(no ID)" when the ID
+// cannot be read.
+func (b ObjectBox) objectName() string {
+	apID, err := b.Object.APID()
+	if err != nil {
+		return "(no ID)"
+	}
+	return apID
 }
 
 // PORT STATUS: confidence=high todos=0

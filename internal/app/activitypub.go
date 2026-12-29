@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/config"
@@ -166,6 +167,13 @@ const (
 	VisibilityFollowersOnly VisibilityEnum = "FOLLOWERS_ONLY"
 	VisibilityDirect        VisibilityEnum = "DIRECT"
 )
+
+// Value returns the value of v in the enum of the original, as "public" or
+// "followers-only". A VisibilityEnum holds the name of the member, and the value is the
+// name in lower case, with "-" for "_".
+func (v VisibilityEnum) Value() string {
+	return strings.ReplaceAll(strings.ToLower(string(v)), "_", "-")
+}
 
 // GetDisplayName returns the text that the forms show for v. It panics for another
 // VisibilityEnum.
@@ -442,7 +450,7 @@ func ParseCollection(ctx context.Context, rawURL string, payload RawObject, leve
 				}
 				out = append(out, items...)
 			} else {
-				firstPage, ok := asObject(first)
+				firstPage, ok := AsObject(first)
 				if !ok {
 					return nil, fmt.Errorf("first is not a URL or an object: %v", first)
 				}
@@ -526,9 +534,9 @@ func itemList(obj RawObject, key string) (items []any, found bool, err error) {
 	return items, true, nil
 }
 
-// asObject returns v as a RawObject when v is a JSON object: a map[string]any, as JSON
+// AsObject returns v as a RawObject when v is a JSON object: a map[string]any, as JSON
 // decodes it, or a RawObject, as Go code builds it. It is Python's isinstance(v, dict).
-func asObject(v any) (RawObject, bool) {
+func AsObject(v any) (RawObject, bool) {
 	switch o := v.(type) {
 	case map[string]any:
 		return o, true
@@ -552,7 +560,7 @@ func objectItems(object map[string]any, key, what string) []RawObject {
 	}
 	var items []RawObject
 	for _, item := range AsList(value) {
-		obj, ok := asObject(item)
+		obj, ok := AsObject(item)
 		if !ok {
 			slog.Warn(fmt.Sprintf("Skipped %s that is not an object: %v", what, item))
 			continue
@@ -574,7 +582,7 @@ func AsList(val any) []any {
 // GetID returns val when it is a string, and its "id" when it is an object. It returns an
 // error when the result is not a string, and when the object has no "id".
 func GetID(val any) (string, error) {
-	if obj, ok := asObject(val); ok {
+	if obj, ok := AsObject(val); ok {
 		id, ok := obj["id"]
 		if !ok {
 			return "", fmt.Errorf("No id in %v", obj)
@@ -653,7 +661,7 @@ func GetObject(ctx context.Context, activity RawObject) (RawObject, error) {
 		return nil, fmt.Errorf("No object in %v", activity)
 	}
 
-	if object, ok := asObject(rawActivityObject); ok {
+	if object, ok := AsObject(rawActivityObject); ok {
 		return object, nil
 	}
 	objectID, ok := rawActivityObject.(string)
@@ -767,7 +775,7 @@ func UnwrapActivity(activity RawObject) (RawObject, error) {
 		return activity, nil
 	}
 
-	unwrappedObject, ok := asObject(activity["object"])
+	unwrappedObject, ok := AsObject(activity["object"])
 	if !ok {
 		return nil, fmt.Errorf("Unwrapped object is not an object in %v", activity)
 	}

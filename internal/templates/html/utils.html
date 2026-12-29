@@ -285,7 +285,11 @@ calls this template only when the object has one. */}}
     {{end}}
 {{end}}
 
-{{/* The data is an ObjectBox. */}}
+{{/*
+The data is an ObjectBox. As in the define attachments, html/template writes #ZgotmplZ
+for a link to a URL with a scheme other than http, https or mailto, as at:. The original
+writes the URL.
+*/}}
 {{define "object"}}
 {{if .IsShown}}
 {{$isArticleMode := .IsArticleMode}}
@@ -294,8 +298,9 @@ calls this template only when the object has one. */}}
 
     {{if $isArticleMode}}
     <data class="h-card">
-        {{/* BUG(port): the original writes "None" when the local actor has no icon. */}}
-        <data class="u-photo" value="{{with .LocalActor.IconURL}}{{.}}{{else}}None{{end}}"></data>
+        {{/* As in the header, no u-photo for an actor without an icon. The original writes
+        "None". */}}
+        {{with .LocalActor.IconURL}}<data class="u-photo" value="{{.}}"></data>{{end}}
         <data class="u-url" value="{{.LocalActor.URL}}"></data>
         <data class="p-name" value="{{.LocalActor.Handle}}"></data>
     </data>
@@ -310,6 +315,7 @@ calls this template only when the object has one. */}}
     {{end}}
 
     {{if or (eq $apType "Article") (eq $apType "Event")}}
+        {{/* BUG(port): the original writes "None" when the object has no name. */}}
         <h2 class="p-name no-margin-top">{{with .Object.Name}}{{.}}{{else}}None{{end}}</h2>
     {{end}}
 
@@ -440,12 +446,13 @@ calls this template only when the object has one. */}}
                 </li>
             {{end}}
             <li>
+                {{/* BUG(port): the original writes "None" when the poll has no count. */}}
                 {{with .Object.PollVotersCount}}{{.}}{{else}}None{{end}} voters
             </li>
         {{end}}
         {{if .IsAdmin}}
             <li>
-                {{.VisibilityValue}}
+                {{.Object.Visibility.Value}}
             </li>
         {{end}}
 

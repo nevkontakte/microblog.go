@@ -1682,7 +1682,7 @@ func computeRecipients(
 			return nil, fmt.Errorf("parse the recipient collection %s: %w", r, err)
 		}
 		for _, rawActor := range rawActors {
-			actorObject, ok := asObject(rawActor)
+			actorObject, ok := AsObject(rawActor)
 			if !ok {
 				return nil, fmt.Errorf("read the collection %s: %v is not an actor", r, rawActor)
 			}
@@ -2922,7 +2922,7 @@ func handleMoveActivity(
 		// BUG(port): for a single alias, the original tests for a substring.
 		referencesOld = strings.Contains(aliases, oldActorID)
 	default:
-		object, isObject := asObject(aks)
+		object, isObject := AsObject(aks)
 		if !isObject {
 			return fmt.Errorf("read the alsoKnownAs of %s: %v is not a list", newActorID, aks)
 		}
@@ -4481,7 +4481,7 @@ func FetchActorCollection(
 	}
 	actors := []BaseActor{}
 	for _, item := range items {
-		rawActor, ok := asObject(item)
+		rawActor, ok := AsObject(item)
 		if !ok {
 			return nil, fmt.Errorf("read the actor collection %s: item %v is not an object", url, item)
 		}

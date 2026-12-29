@@ -102,7 +102,7 @@ func TestLDSignatureRoundTrip(t *testing.T) {
 	if err := GenerateSignature(doc, k); err != nil {
 		t.Fatalf("want: GenerateSignature() returns no error; got: %v", err)
 	}
-	signature, ok := asObject(doc["signature"])
+	signature, ok := AsObject(doc["signature"])
 	if !ok {
 		t.Fatalf("want: GenerateSignature() adds a signature object; got: %v", doc["signature"])
 	}

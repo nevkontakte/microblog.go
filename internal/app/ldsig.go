@@ -85,7 +85,7 @@ func (networkLoader) LoadDocument(u string) (*ld.RemoteDocument, error) {
 // returns an error when doc["signature"] is not an object, and when the normalization
 // fails. It does not change doc.
 func optionsHash(doc RawObject) (string, error) {
-	signature, ok := asObject(doc["signature"])
+	signature, ok := AsObject(doc["signature"])
 	if !ok {
 		return "", fmt.Errorf("hash the options of the signature: the signature is not an object: %v",
 			doc["signature"])
@@ -166,7 +166,7 @@ func VerifySignature(
 		return false, nil
 	}
 
-	options, ok := asObject(doc["signature"])
+	options, ok := AsObject(doc["signature"])
 	if !ok {
 		return false, fmt.Errorf("the signature is not an object: %v", doc["signature"])
 	}
