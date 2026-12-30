@@ -1,4 +1,7 @@
 {{/* Translated from app/templates/admin_profile.html. The data is an AdminProfilePage. */ -}}
+{{/* The original puts its block head before its extends, so Jinja writes the title
+twice: once before the doctype, and once in the head. The text before the doctype puts the
+browser in quirks mode. The port writes the title only in the head. */ -}}
 {{template "layout_head" .}}
 <title>{{.LocalActor.DisplayName}} - {{.Actor.DisplayName}}</title>
 </head>
@@ -11,7 +14,7 @@
     {{range .InboxObjects}}
         {{if eq .APTypeColumn "Announce"}}
             {{template "actor_action" ($.ActorAction . "shared" true)}}
-            {{with $.SharedBox .}}{{template "object" .}}{{end}}
+            {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
         {{else}}
                 {{template "object" ($.ObjectBox .)}}
         {{end}}

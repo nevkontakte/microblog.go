@@ -128,19 +128,6 @@ func (p AdminProfilePage) DetailedActor() ActorBox {
 	return box
 }
 
-// SharedBox returns the box of the object that the activity announce shares. That object
-// can be an *app.InboxObject or an *app.OutboxObject. SharedBox returns nil when announce
-// has no such object, or when the object is not loaded. Then the page shows no box, as in
-// the original.
-func (p AdminProfilePage) SharedBox(announce *app.InboxObject) *ObjectBox {
-	shared := announce.RelatesToAnyboxObject()
-	if shared == nil {
-		return nil
-	}
-	box := p.ObjectBox(shared)
-	return &box
-}
-
 // SeeMoreURL returns the target of the "See more" link: a query with the "actor_id"
 // parameter of the request and NextCursor. The link is relative to the page. The original
 // writes request.url._path before the query, but the URL of Starlette has no such
@@ -170,9 +157,9 @@ type DirectMessageThread struct {
 	// Object is the last message of the thread. It is never nil. An inbox object must have
 	// its actor loaded, and an outbox object must have its attachments loaded.
 	Object app.AnyboxObject
-	// Actors are the actors of the other servers in the thread. When nobody answered a
-	// message of the local actor, they are the actors that the message mentions. It can be
-	// empty.
+	// Actors are the actors that sent a direct message of the thread to the local actor.
+	// When nobody answered a message of the local actor, they are the actors that the
+	// message mentions. It can be empty.
 	Actors []*app.Actor
 }
 
