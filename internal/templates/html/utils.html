@@ -216,4 +216,73 @@ utils.go and actor.go.
 </div>
 {{end}}
 
+{{/* The data is one entry of the og_meta column of an object: a map[string]any with the
+keys of app.OpenGraphMeta. "url", "title" and "site_name" are strings, and "image" is a
+string or nil. The page shows the first entry only. The caller passes that entry, and
+calls this template only when the object has one. */}}
+{{define "og_meta"}}
+<div class="activity-og-meta">
+    {{with .image}}
+    <div>
+        <img src="{{media_proxy_url .}}">
+    </div>
+    {{end}}
+    <div>
+        <a href="{{privacy_replace_url .url}}">{{.title}}</a>
+        {{with .site_name}}
+            <small>{{.}}</small>
+        {{end}}
+    </div>
+</div>
+{{end}}
+
+{{/* The data is a []AttachmentItem. */}}
+{{define "attachments"}}
+    {{range .}}
+    {{if .Sensitive}}
+    <div class="attachment-wrapper">
+        <label for="{{.ProxiedURL}}" class="label-btn show-hide-sensitive-btn">show/hide sensitive content</label>
+        <div>
+        <div class="sensitive-attachment">
+        <input class="sensitive-attachment-state" type="checkbox" id="{{.ProxiedURL}}" aria-hidden="true">
+        <div class="sensitive-attachment-box attachment-orientation-{{.Orientation}}">
+            <div></div>
+    {{else}}
+            <div class="attachment-item attachment-orientation-{{.Orientation}}">
+    {{end}}
+
+    {{if eq .Kind "image"}}
+        {{if not .Inlined}}
+        <a class="media-link" href="{{.ProxiedURL}}" target="_blank">
+            <img src="{{.ImageURL}}"{{if .Name}} title="{{.Name}}" alt="{{.Name}}"{{end}} class="attachment u-photo">
+        </a>
+        {{end}}
+    {{else if eq .Kind "video"}}
+    <div class="video-wrapper">
+    <video controls preload="metadata" src="{{media_proxy_url .URL}}"{{if .Name}} title="{{.Name}}"{{end}} class="u-video"></video>
+    <div class="video-gif-overlay">GIF</div>
+    </div>
+    {{else if eq .Kind "audio"}}
+    <audio controls preload="metadata"  src="{{media_proxy_url .URL}}"{{if .Name}} title="{{.Name}}"{{end}} class="attachment u-audio"></audio>
+    {{else if eq .Kind "link"}}
+    {{/* html/template writes #ZgotmplZ for a URL with a scheme other than http, https or
+    mailto, as magnet: or gemini:. The original writes the URL. This also blocks
+    javascript:, so the port keeps the difference. */}}
+    <a href="{{.URL}}" class="attachment">{{truncate .URL 64}}</a> ({{.Mimetype}})
+    {{else}}
+    <a href="{{media_proxy_url .URL}}"{{if .Name}} title="{{.URL}}"{{end}} class="attachment">
+        {{if .Name}}{{.Name}}{{else}}{{truncate .URL 64}}{{end}}
+    </a> ({{.Mimetype}})
+    {{end}}
+    {{if .Sensitive}}
+            </div>
+        </div>
+        </div>
+    </div>
+    {{else}}
+        </div>
+    {{end}}
+    {{end}}
+{{end}}
+
 {{/* PORT STATUS: confidence=high todos=0 */}}
