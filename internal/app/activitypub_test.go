@@ -64,6 +64,24 @@ func TestRawObjectTruthy(t *testing.T) {
 	}
 }
 
+func TestVisibilityEnumValue(t *testing.T) {
+	// Each value is the output of VisibilityEnum.<name>.value in Python.
+	tests := []struct {
+		v    VisibilityEnum
+		want string
+	}{
+		{VisibilityPublic, "public"},
+		{VisibilityFollowersOnly, "followers-only"},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.v), func(t *testing.T) {
+			if got := tt.v.Value(); got != tt.want {
+				t.Errorf("want: VisibilityEnum(%q).Value() returns %q; got: %q", tt.v, tt.want, got)
+			}
+		})
+	}
+}
+
 func TestVisibilityEnumGetDisplayName(t *testing.T) {
 	tests := []struct {
 		v    VisibilityEnum

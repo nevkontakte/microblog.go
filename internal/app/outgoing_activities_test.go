@@ -344,7 +344,7 @@ func TestProcessNextOutgoingActivitySignsAPublicCreate(t *testing.T) {
 
 	payload := decodeBody(t, deliverBody(t, s, newInbox(t), note))
 
-	signature, ok := asObject(payload["signature"])
+	signature, ok := AsObject(payload["signature"])
 	if !ok || signature["type"] != "RsaSignature2017" {
 		t.Fatalf("want: ProcessNextOutgoingActivity() sends an RsaSignature2017 signature; got: %v",
 			payload["signature"])

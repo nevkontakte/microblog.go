@@ -242,7 +242,7 @@ func getPublicKey(
 		owner = document["owner"]
 	} else {
 		owner = document["id"]
-		keyObject, ok = asObject(document["publicKey"])
+		keyObject, ok = AsObject(document["publicKey"])
 		if !ok {
 			return nil, fmt.Errorf("document of the key %s: publicKey is not an object: %v",
 				keyID, document["publicKey"])

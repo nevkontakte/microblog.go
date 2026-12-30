@@ -294,7 +294,7 @@ func (o ActorObject) OutboxURL() (string, error) {
 // SharedInboxURL implements BaseActor.SharedInboxURL.
 func (o ActorObject) SharedInboxURL() (string, error) {
 	if value, found := o["endpoints"]; found {
-		endpoints, ok := asObject(value)
+		endpoints, ok := AsObject(value)
 		if !ok {
 			// BUG(port): as in the original, "endpoints" that is not an object gives a
 			// 500.
@@ -317,7 +317,7 @@ func (o ActorObject) IconURL() (string, error) {
 	if !RawObject(o).Truthy("icon") {
 		return "", nil
 	}
-	icon, ok := asObject(o["icon"])
+	icon, ok := AsObject(o["icon"])
 	if !ok {
 		// BUG(port): as in the original, a truthy "icon" that is not an object gives a 500.
 		return "", fmt.Errorf("read the url of the icon: icon is not an object: %v",
@@ -332,7 +332,7 @@ func (o ActorObject) IconMediaType() (string, error) {
 	if !RawObject(o).Truthy("icon") {
 		return "", nil
 	}
-	icon, ok := asObject(o["icon"])
+	icon, ok := AsObject(o["icon"])
 	if !ok {
 		// BUG(port): as in the original, a truthy "icon" that is not an object gives a 500.
 		return "", fmt.Errorf("read the mediaType of the icon: icon is not an object: %v",
@@ -347,7 +347,7 @@ func (o ActorObject) ImageURL() (string, error) {
 	if !RawObject(o).Truthy("image") {
 		return "", nil
 	}
-	image, ok := asObject(o["image"])
+	image, ok := AsObject(o["image"])
 	if !ok {
 		// BUG(port): as in the original, a truthy "image" that is not an object gives a 500.
 		return "", fmt.Errorf("read the url of the image: image is not an object: %v",
@@ -359,7 +359,7 @@ func (o ActorObject) ImageURL() (string, error) {
 
 // PublicKeyAsPEM implements BaseActor.PublicKeyAsPEM.
 func (o ActorObject) PublicKeyAsPEM() (string, error) {
-	publicKey, _ := asObject(o["publicKey"])
+	publicKey, _ := AsObject(o["publicKey"])
 	value, ok := publicKey["publicKeyPem"].(string)
 	if !ok {
 		// BUG(port): as in the original, an actor without "publicKey.publicKeyPem" gives
@@ -372,7 +372,7 @@ func (o ActorObject) PublicKeyAsPEM() (string, error) {
 
 // PublicKeyID implements BaseActor.PublicKeyID.
 func (o ActorObject) PublicKeyID() (string, error) {
-	publicKey, _ := asObject(o["publicKey"])
+	publicKey, _ := AsObject(o["publicKey"])
 	value, ok := publicKey["id"].(string)
 	if !ok {
 		// BUG(port): as in the original, an actor without "publicKey.id" gives a 500.
@@ -965,7 +965,7 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get the icon URL of the actor %s: %w", actor.APID(), err)
 	}
-	icon, _ := asObject(apActor["icon"])
+	icon, _ := AsObject(apActor["icon"])
 	if _, ok := icon["url"].(string); !ok && icon.Truthy("url") {
 		return nil, fmt.Errorf("actor %s: the url of the icon is not a string: %v",
 			actor.APID(), icon["url"])
@@ -978,7 +978,7 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get the image URL of the actor %s: %w", actor.APID(), err)
 	}
-	image, _ := asObject(apActor["image"])
+	image, _ := AsObject(apActor["image"])
 	if _, ok := image["url"].(string); !ok && image.Truthy("url") {
 		return nil, fmt.Errorf("actor %s: the url of the image is not a string: %v",
 			actor.APID(), image["url"])

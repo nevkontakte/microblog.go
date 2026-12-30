@@ -357,7 +357,7 @@ func (o ObjectData) Attachments() ([]Attachment, error) {
 		rawLinks = AsList(value)
 	}
 	for _, rawLink := range rawLinks {
-		link, ok := asObject(rawLink)
+		link, ok := AsObject(rawLink)
 		if !ok {
 			continue
 		}
@@ -394,7 +394,7 @@ func (o ObjectData) Attachments() ([]Attachment, error) {
 			rawTags = AsList(value)
 		}
 		for _, rawTag := range rawTags {
-			tag, ok := asObject(rawTag)
+			tag, ok := AsObject(rawTag)
 			if !ok {
 				return nil, fmt.Errorf("read the video links of the object: tag %v is not an object", rawTag)
 			}
@@ -450,7 +450,7 @@ func (o ObjectData) URL() (string, error) {
 		for _, rawURL := range AsList(o["url"]) {
 			// BUG(port): the spec allows a link as a "url", and a link can be an IRI string.
 			// The original fails when it reads such an item.
-			u, ok := asObject(rawURL)
+			u, ok := AsObject(rawURL)
 			if !ok {
 				return "", fmt.Errorf("read the url of the object: item %v is not an object", rawURL)
 			}
@@ -635,7 +635,7 @@ func (o ObjectData) PollItems() ([]RawObject, error) {
 	for _, rawItem := range rawItems {
 		// BUG(port): the spec allows a link as an item of "oneOf" and "anyOf", and a link
 		// can be an IRI string. The original fails when it reads such an item.
-		item, ok := asObject(rawItem)
+		item, ok := AsObject(rawItem)
 		if !ok {
 			return nil, fmt.Errorf("read the poll items of the object: item %v is not an object", rawItem)
 		}
@@ -708,7 +708,7 @@ func (o ObjectData) PollVotersCount() (*int, error) {
 		if !ok {
 			continue
 		}
-		replies, ok := asObject(rawReplies)
+		replies, ok := AsObject(rawReplies)
 		if !ok {
 			return nil, fmt.Errorf("read the voters count of the object: replies %v is not an object", rawReplies)
 		}
