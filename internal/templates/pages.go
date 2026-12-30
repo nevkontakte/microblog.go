@@ -385,8 +385,9 @@ type IndieAuthFlowPage struct {
 // OrNone returns the string that value points to, or "None" when value is nil.
 func (p IndieAuthFlowPage) OrNone(value *string) string {
 	// BUG(port): as in the original, the page writes None for a missing value. The hidden
-	// fields send "None" back, and the POST handler takes it as the value. So a request
-	// without redirect_uri redirects to "None?code=…".
+	// field redirect_uri sends "None" back, and the POST handler takes it as the value. So
+	// a request without redirect_uri redirects to "None?code=…". The handler does not read
+	// the field me.
 	if value == nil {
 		return "None"
 	}

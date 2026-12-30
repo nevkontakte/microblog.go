@@ -19,7 +19,10 @@
             <div>
                 {{if .ClientURL}}
                     {{/* html/template writes #ZgotmplZ for a URL with a scheme other than
-                    http, https or mailto. The original writes the URL. */ -}}
+                    http, https or mailto. The original writes the URL. This also blocks
+                    javascript:, so the port keeps the difference. The URL comes from the
+                    client: from POST /oauth/register, which needs no login, or from the
+                    page of the client. */ -}}
                     <a class="scolor" href="{{.ClientURL}}">{{.OrNone .ClientName}}</a>
                 {{else}}
                     <span class="scolor">{{.OrNone .ClientName}}</span>
