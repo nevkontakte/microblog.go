@@ -163,4 +163,104 @@ type DirectMessageThread struct {
 	Actors []*app.Actor
 }
 
+// AdminNewPage is the data of "admin_new.html", the page where the admin writes a post.
+// The route is admin_new.
+type AdminNewPage struct {
+	Layout
+
+	// InReplyToObject is the saved object that the post answers, or nil for a new post.
+	// The route reads it with the ID in the "in_reply_to" query parameter, and fetches and
+	// saves an unknown object first. A saved object of the inbox must have its actor
+	// loaded, and an object of the outbox must have its attachments loaded.
+	InReplyToObject app.AnyboxObject
+	// Content is the first text of the post, as plain text. For a reply it has the handles
+	// of the actors to mention, each with a space after it. Otherwise it is the
+	// "with_content" query parameter and a space, or "" when the request has none.
+	Content string
+	// ContentWarning is the content warning of the post. It is the summary of
+	// InReplyToObject, or nil when there is no such object or it has no summary.
+	ContentWarning *string
+	// VisibilityChoices has one choice for each app.VisibilityEnum, in the order of the
+	// enum of the original.
+	VisibilityChoices []VisibilityChoice
+	// Visibility is the "with_visibility" query parameter, the name of an
+	// app.VisibilityEnum as "DIRECT", or nil when the request has none. It can be any
+	// string of the client. Another string selects no choice.
+	Visibility *string
+	// Emojis are the parts of config.Emojis between single spaces. A part is normally one
+	// Unicode emoji, but it can be any text of the configuration, also "".
+	Emojis []string
+	// CustomEmojis are the custom emoji of emoji.EmojisByName, in the order of their
+	// names. It can be empty.
+	CustomEmojis []CustomEmoji
+}
+
+// VisibilityChoice is one option of the menu of the visibility of a post.
+type VisibilityChoice struct {
+	// Name is the value of the option.
+	Name app.VisibilityEnum
+	// DisplayName is the text of the option, from app.VisibilityEnum.GetDisplayName.
+	DisplayName string
+}
+
+// CustomEmoji is a custom emoji that the admin can put into a post.
+type CustomEmoji struct {
+	// Name is the name of the emoji with its colons, as ":goose:".
+	Name string
+	// URL is the full URL of the image, the URL of the icon of the emoji.
+	URL string
+}
+
+// TypeLinks returns the menu of the types of post: "Note", "Article" and "Question". The
+// "type" query parameter selects the active link. A request without it selects "Note".
+func (p AdminNewPage) TypeLinks() []NavLink {
+	active := "Note"
+	if p.Request.URL.Query().Has("type") {
+		active = p.FormType()
+	}
+	var links []NavLink
+	for _, apType := range []string{"Note", "Article", "Question"} {
+		link := NavLink{URL: "?type=" + apType, Text: apType, Active: apType == active}
+		links = append(links, link)
+	}
+	return links
+}
+
+// FormType returns the "type" query parameter, or "" when the request has none. The form
+// has more fields for "Article" and "Question". Other values give the form of a note.
+func (p AdminNewPage) FormType() string {
+	return p.queryParam("type")
+}
+
+// InReplyTo returns the "in_reply_to" query parameter, or "" when the request has none.
+// The form sends it back.
+func (p AdminNewPage) InReplyTo() string {
+	return p.queryParam("in_reply_to")
+}
+
+// IsSelected reports whether the menu of the visibility selects the choice name: when
+// name is Visibility, or the visibility of InReplyToObject. So two choices can be
+// selected, and the browser then shows the last one.
+func (p AdminNewPage) IsSelected(name app.VisibilityEnum) bool {
+	if p.Visibility != nil && *p.Visibility == string(name) {
+		return true
+	}
+	return p.InReplyToObject != nil && p.InReplyToObject.Visibility() == name
+}
+
+// ContentWarningValue returns the string that ContentWarning points to, or "" when it is
+// nil. A template takes a pointer to "" as true, where the original takes "" as false.
+func (p AdminNewPage) ContentWarningValue() string {
+	if p.ContentWarning == nil {
+		return ""
+	}
+	return *p.ContentWarning
+}
+
+// PollAnswers returns the numbers of the answer fields of a poll. A Go template has no
+// list literal.
+func (p AdminNewPage) PollAnswers() []int {
+	return []int{1, 2, 3, 4}
+}
+
 // PORT STATUS: confidence=high todos=0
