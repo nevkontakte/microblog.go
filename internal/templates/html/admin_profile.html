@@ -1,0 +1,31 @@
+{{/* Translated from app/templates/admin_profile.html. The data is an AdminProfilePage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - {{.Actor.DisplayName}}</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+    {{template "actor" .DetailedActor}}
+    {{range .InboxObjects}}
+        {{if eq .APTypeColumn "Announce"}}
+            {{template "actor_action" ($.ActorAction . "shared" true)}}
+            {{with $.SharedBox .}}{{template "object" .}}{{end}}
+        {{else}}
+                {{template "object" ($.ObjectBox .)}}
+        {{end}}
+    {{end}}
+
+{{if .NextCursor}}
+<div class="box">
+    <p>
+    <a href="{{.SeeMoreURL}}">
+            See more
+        </a>
+    </p>
+</div>
+{{end}}
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

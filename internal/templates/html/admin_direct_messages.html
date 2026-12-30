@@ -1,0 +1,21 @@
+{{/* Translated from app/templates/admin_direct_messages.html. The data is an AdminDirectMessagesPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Direct messages</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{range .Threads}}
+    <div class="actor-action">
+    With {{range .Actors}}
+    <a href="{{$.ProfileURL .APID}}">
+        {{.Handle}}
+    </a>
+    {{end}}
+    </div>
+    {{template "object" ($.ObjectBox .Object)}}
+{{end}}
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
