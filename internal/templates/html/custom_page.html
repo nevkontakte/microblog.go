@@ -1,0 +1,33 @@
+{{/* Translated from app/templates/custom_page.html. The data is a CustomPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.Title}}</title>
+{{if .IsHomepage}}
+<link rel="indieauth-metadata" href="{{.URLFor "well_known_authorization_server"}}">
+<link rel="authorization_endpoint" href="{{.URLFor "indieauth_authorization_endpoint"}}">
+<link rel="token_endpoint" href="{{.URLFor "indieauth_token_endpoint"}}">
+<link rel="micropub" href="{{.URLFor "micropub_endpoint"}}">
+<link rel="alternate" href="{{.LocalActor.URL}}" title="ActivityPub profile"  type="application/activity+json">
+<meta content="profile" property="og:type" />
+<meta content="{{.LocalActor.URL}}" property="og:url" />
+<meta content="{{.LocalActor.DisplayName}}'s microblog" property="og:site_name" />
+<meta content="Homepage" property="og:title" />
+<meta content="{{.LocalActor.Summary | html2text | trim}}" property="og:description" />
+{{/* The original writes content="None" when there is no icon. The port writes no
+og:image then, as the owner decided in the review of #153. */ -}}
+{{with .IconURL}}<meta content="{{.}}" property="og:image" />{{end}}
+<meta content="summary" property="twitter:card" />
+<meta content="{{.LocalActor.Handle}}" property="profile:username" />
+{{end}}
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+<div class="box">
+    {{.Content}}
+</div>
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

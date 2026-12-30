@@ -1,0 +1,22 @@
+{{/* Translated from app/templates/remote_follow.html. The data is a RemoteFollowPage. */ -}}
+{{template "layout_head" .}}
+<title>Remote follow {{.LocalActor.DisplayName}}</title>
+<meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+<div class="box">
+<h2>Remotely follow {{.LocalActor.DisplayName}}</h2>
+<form class="form" action="{{.URLFor "post_remote_follow"}}" method="POST">
+    {{template "csrf_token" .CSRFToken}}
+    <input type="text" name="profile" placeholder="you@instance.tld" autofocus>
+    <input type="submit" value="follow">
+</form>
+</div>
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
