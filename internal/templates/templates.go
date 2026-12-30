@@ -749,8 +749,9 @@ func safe(value string) template.HTML {
 }
 
 // Funcs returns the functions of the templates, for Load: the filters of the original,
-// with their Jinja names, and the Jinja filter "safe". emojify is left out: a Unicode
-// emoji stays a character (ADR 0079). A function takes its arguments in the order of the
+// with their Jinja names, the Jinja filter "safe", and "isoformat", which is a method of
+// datetime in the original. emojify is left out: a Unicode emoji stays a character (ADR
+// 0079). A function takes its arguments in the order of the
 // Jinja filter, with the filtered value first. So a template calls a function with more
 // than one argument as {{ pluralize .Count "reply" "replies" }}, not with a pipeline.
 func Funcs() template.FuncMap {
@@ -760,6 +761,7 @@ func Funcs() template.FuncMap {
 		"clean_html":          cleanHTML,
 		"clean_html_wm":       cleanHTMLWM,
 		"timeago":             timeago,
+		"isoformat":           datetime.Isoformat,
 		"format_date":         formatDate,
 		"has_media_type":      hasMediaType,
 		"html2text":           html2text.Convert,

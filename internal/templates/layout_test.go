@@ -22,16 +22,16 @@ func requestLayout(baseURL, target string) templates.Layout {
 	}
 }
 
-// renderPart renders the part name of the embedded templates with layout. It gives each
+// renderPart renders the part name of the embedded templates with data. It gives each
 // run of white space as one space: white space is not part of the contract of a part, so
 // the tests of the parts compare fragments of this output.
-func renderPart(t testing.TB, name string, layout templates.Layout) string {
+func renderPart(t testing.TB, name string, data any) string {
 	t.Helper()
 	tmpl, err := templates.Load(templates.Embedded(), templates.Funcs())
 	if err != nil {
 		t.Fatalf("want: templates.Load() loads the embedded templates; got: %v", err)
 	}
-	got, err := tmpl.Render(name, layout)
+	got, err := tmpl.Render(name, data)
 	if err != nil {
 		t.Fatalf("want: Templates.Render(%q) returns no error; got: %v", name, err)
 	}

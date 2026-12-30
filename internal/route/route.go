@@ -216,6 +216,25 @@ func Path(name Name, params ...string) string {
 // the scheme and the host of r, then Path(name, params...). The host is the Host header of
 // r, with its port. URL panics as Path does.
 func URL(r *http.Request, name Name, params ...string) string {
+	return origin(r) + Path(name, params...)
+}
+
+// RequestURL is str(request.url) of Starlette. It returns the absolute URL of r: the
+// scheme and the host as in URL, then the path and the query of r. r.URL of a server
+// request has no scheme and no host, so r.URL.String() gives only the path and the query.
+// The path keeps the percent-encoding that the client sent. Starlette decodes it.
+func RequestURL(r *http.Request) string {
+	return origin(r) + r.URL.RequestURI()
+}
+
+// RequestBaseURL is str(request.base_url) of Starlette. It returns the scheme and the host
+// of r as in URL, then "/".
+func RequestBaseURL(r *http.Request) string {
+	return origin(r) + "/"
+}
+
+// origin returns the scheme and the host of r, as "https://example.com:8000".
+func origin(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
@@ -223,7 +242,7 @@ func URL(r *http.Request, name Name, params ...string) string {
 	// TODO(port): take the scheme from X-Forwarded-Proto when the port of uvicorn's
 	// ProxyHeadersMiddleware trusts the peer (rulebook §2, "ProxyHeaders"). That port
 	// decides where the request keeps the scheme.
-	return scheme + "://" + r.Host + Path(name, params...)
+	return scheme + "://" + r.Host
 }
 
 // PORT STATUS: confidence=high todos=1

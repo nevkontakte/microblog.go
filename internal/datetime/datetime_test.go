@@ -70,6 +70,28 @@ func TestParseIsoformat(t *testing.T) {
 	}
 }
 
+func TestIsoformat(t *testing.T) {
+	// The expected values are datetime.datetime(2024, 1, 2, 3, 4, 5, us).isoformat().
+	tests := []struct {
+		name  string
+		nanos int
+		want  string
+	}{
+		{name: "no fraction", want: "2024-01-02T03:04:05"},
+		// A datetime of Python has no unit below the microsecond.
+		{name: "less than one microsecond", nanos: 999, want: "2024-01-02T03:04:05"},
+		{name: "microseconds with final zeros", nanos: 120_000_000, want: "2024-01-02T03:04:05.120000"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dt := time.Date(2024, time.January, 2, 3, 4, 5, tt.nanos, time.UTC)
+			if got := datetime.Isoformat(dt); got != tt.want {
+				t.Errorf("want: datetime.Isoformat(%v) returns %q; got: %q", dt, tt.want, got)
+			}
+		})
+	}
+}
+
 func TestAsUTC(t *testing.T) {
 	// Probe: `as_utc(dt).isoformat()`, with `dt = datetime(2024, 1, 2, 3, 4, 5, 6, tzinfo=...)`.
 	// It keeps the fields and replaces the zone, so the instant changes.
