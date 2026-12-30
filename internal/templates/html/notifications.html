@@ -73,8 +73,9 @@
             {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
         {{else}}
         <div class="actor-action">
-            {{/* Python 3.11 writes the class and the name of the member. */}}
-            Implement NotificationType.{{.NotificationType}}
+            {{/* Python 3.11 writes the class and the name of the member. BUG(port): as
+            in the original, a notification without a type writes None. */}}
+            Implement {{with .NotificationType}}NotificationType.{{.}}{{else}}None{{end}}
         </div>
         {{- end}}
     </div>
@@ -84,7 +85,7 @@
 {{if .NextCursor}}
 <div class="box">
     <p>
-        <a href="{{.MoreURL}}">
+        <a href="{{.SeeMoreURL}}">
             See more{{if .MoreUnreadCount}} ({{.MoreUnreadCount}} unread left){{end}}
         </a>
     </p>

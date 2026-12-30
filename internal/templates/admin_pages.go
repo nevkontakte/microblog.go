@@ -7,7 +7,6 @@ package templates
 import (
 	"fmt"
 	"html/template"
-	"strings"
 	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
@@ -260,7 +259,7 @@ func (p AdminNewPage) PollAnswers() []int {
 }
 
 // NotificationsPage is the data of "notifications.html", the list of the notifications of
-// the admin.
+// the admin. The route is GET /admin/notifications.
 type NotificationsPage struct {
 	Layout
 
@@ -279,14 +278,14 @@ type NotificationsPage struct {
 	MoreUnreadCount int64
 }
 
-// TypeValue returns notification_type.value of the original: the name of the type of
-// notification in lower case, as "new_follower". It returns an error when notification has
-// no type, where the original fails too.
-func (p NotificationsPage) TypeValue(notification *app.Notification) (string, error) {
+// TypeValue returns notification_type.value of the original, as "new_follower", or ""
+// when notification has no type. Then the page writes the line of an unknown type, as the
+// original does.
+func (p NotificationsPage) TypeValue(notification *app.Notification) string {
 	if notification.NotificationType == nil {
-		return "", fmt.Errorf("read the type of the notification %d: it has none", notification.ID)
+		return ""
 	}
-	return strings.ToLower(string(*notification.NotificationType)), nil
+	return notification.NotificationType.Value()
 }
 
 // NotificationActorAction is the data of the template "notif_actor_action", the macro
@@ -362,7 +361,8 @@ type WebmentionNotice struct {
 	// Source is the URL of the page that sent the Webmention, or "" when the Webmention is
 	// not loaded.
 	Source string
-	// Author is the author of the source page, or nil when the page names none.
+	// Author is the author of the source page, or nil when the Webmention is not loaded or
+	// AsFacepileItem finds no author.
 	Author *webmention.Webmention
 }
 
@@ -377,12 +377,10 @@ func (p NotificationsPage) WebmentionNotice(
 	return notice
 }
 
-// MoreURL returns the URL of the "See more" link, relative to the URL of the page.
-// NextCursor must not be "".
-func (p NotificationsPage) MoreURL() string {
-	// BUG(port): the original writes request.url._path before the "?". The URL object of
-	// Starlette has no such attribute, so the original writes "" and the link is relative.
-	// As in the original, the cursor is not encoded.
+// SeeMoreURL returns the target of the "See more" link. NextCursor must not be "". The
+// URL is relative, as "?cursor=…". The original starts it with request.url._path, which
+// Starlette 0.19.1 does not have, so Jinja writes "" for it.
+func (p NotificationsPage) SeeMoreURL() string {
 	return "?cursor=" + p.NextCursor
 }
 
