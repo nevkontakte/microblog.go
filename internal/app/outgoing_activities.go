@@ -318,8 +318,8 @@ func FetchNextOutgoingActivity(
 	// PERF(port): load both objects in the query of the delivery, as the joinedload of the
 	// original does.
 	if nextActivity.InboxObjectID != nil {
-		inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.id = ?", *nextActivity.InboxObjectID))
+		inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+			SelectInboxObject+"WHERE inbox.id = ?", *nextActivity.InboxObjectID))
 		if err != nil {
 			return nil, fmt.Errorf("load the inbox object of the delivery %d: %w", nextActivity.ID, err)
 		}
@@ -328,8 +328,8 @@ func FetchNextOutgoingActivity(
 		}
 	}
 	if nextActivity.OutboxObjectID != nil {
-		outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+"WHERE outbox.id = ?", *nextActivity.OutboxObjectID))
+		outboxObjects, err := ScanOutboxObjects(dbSession.Query(ctx,
+			SelectOutboxObject+"WHERE outbox.id = ?", *nextActivity.OutboxObjectID))
 		if err != nil {
 			return nil, fmt.Errorf("load the outbox object of the delivery %d: %w", nextActivity.ID, err)
 		}

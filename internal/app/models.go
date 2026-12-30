@@ -94,17 +94,17 @@ func (a *Actor) IsFromDB() bool {
 	return true
 }
 
-// selectActor reads all the columns of an actor, as select(models.Actor) in the original.
-// A query adds its WHERE clause, and gives its rows to oneActorOrNil (ADR 0069).
-const selectActor = "SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, " +
+// SelectActor reads all the columns of an actor, as select(models.Actor) in the original.
+// A query adds its WHERE clause, and gives its rows to OneActorOrNil (ADR 0069).
+const SelectActor = "SELECT actor.id, actor.created_at, actor.updated_at, actor.ap_id, " +
 	"actor.ap_actor, actor.ap_type, actor.handle, actor.is_blocked, actor.is_deleted, " +
 	"actor.are_announces_hidden_from_stream FROM actor "
 
-// oneActorOrNil returns the actor in rows, the result of a selectActor query, or nil when
+// OneActorOrNil returns the actor in rows, the result of a SelectActor query, or nil when
 // rows is empty. It is scalar_one_or_none of the original: it returns an error when rows
 // holds more than one actor. It returns err, the error of the query, when it is not nil.
 // It closes rows.
-func oneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
+func OneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query the actor: %w", err)
 	}
@@ -134,9 +134,9 @@ func oneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
 	return actor, nil
 }
 
-// selectInboxObject reads all the columns of an inbox object. A query adds its WHERE
-// clause, and gives its rows to scanInboxObjects.
-const selectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,
+// SelectInboxObject reads all the columns of an inbox object. A query adds its WHERE
+// clause, and gives its rows to ScanInboxObjects.
+const SelectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,
 	inbox.actor_id, inbox.server, inbox.is_hidden_from_stream, inbox.ap_actor_id,
 	inbox.ap_type, inbox.ap_id, inbox.ap_context, inbox.ap_published_at, inbox.ap_object,
 	inbox.activity_object_ap_id, inbox.visibility, inbox.conversation,
@@ -147,10 +147,10 @@ const selectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,
 	inbox.replies_count, inbox.og_meta FROM inbox
 `
 
-// scanInboxObjects returns the inbox objects in rows, the result of a selectInboxObject
+// ScanInboxObjects returns the inbox objects in rows, the result of a SelectInboxObject
 // query, without their relations. It returns err, the error of the query, when it is not
 // nil. It closes rows. When rows is empty, it returns an empty slice and no error.
-func scanInboxObjects(rows *sql.Rows, err error) ([]*InboxObject, error) {
+func ScanInboxObjects(rows *sql.Rows, err error) ([]*InboxObject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query the inbox objects: %w", err)
 	}
@@ -183,9 +183,9 @@ func scanInboxObjects(rows *sql.Rows, err error) ([]*InboxObject, error) {
 	return objects, nil
 }
 
-// selectOutboxObject reads all the columns of an outbox object. A query adds its WHERE
-// clause, and gives its rows to scanOutboxObjects.
-const selectOutboxObject = `SELECT outbox.id, outbox.created_at, outbox.updated_at,
+// SelectOutboxObject reads all the columns of an outbox object. A query adds its WHERE
+// clause, and gives its rows to ScanOutboxObjects.
+const SelectOutboxObject = `SELECT outbox.id, outbox.created_at, outbox.updated_at,
 	outbox.is_hidden_from_homepage, outbox.public_id, outbox.slug, outbox.ap_type,
 	outbox.ap_id, outbox.ap_context, outbox.ap_object, outbox.activity_object_ap_id,
 	outbox.source, outbox.revisions, outbox.ap_published_at, outbox.visibility,
@@ -196,11 +196,11 @@ const selectOutboxObject = `SELECT outbox.id, outbox.created_at, outbox.updated_
 	outbox.undone_by_outbox_object_id FROM outbox
 `
 
-// scanOutboxObjects returns the outbox objects in rows, the result of a
-// selectOutboxObject query, without their relations. It returns err, the error of the
+// ScanOutboxObjects returns the outbox objects in rows, the result of a
+// SelectOutboxObject query, without their relations. It returns err, the error of the
 // query, when it is not nil. It closes rows. When rows is empty, it returns an empty
 // slice and no error.
-func scanOutboxObjects(rows *sql.Rows, err error) ([]*OutboxObject, error) {
+func ScanOutboxObjects(rows *sql.Rows, err error) ([]*OutboxObject, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query the outbox objects: %w", err)
 	}
@@ -254,12 +254,12 @@ func outgoingActivityDest(a *OutgoingActivity) []any {
 	}
 }
 
-// loadOutboxObjectAttachments sets the attachments of outboxObject, each with its Upload.
+// LoadOutboxObjectAttachments sets the attachments of outboxObject, each with its Upload.
 // It returns the errors of the database.
 //
 // PERF(port): load the attachments in the query of the caller, as the joinedload of the
 // original does.
-func loadOutboxObjectAttachments(
+func LoadOutboxObjectAttachments(
 	ctx context.Context, dbSession *database.Session, outboxObject *OutboxObject,
 ) error {
 	rows, err := dbSession.Query(ctx,
@@ -298,23 +298,23 @@ func loadOutboxObjectAttachments(
 	return nil
 }
 
-// loadInboxObjectRelations loads the actor of inboxObject, and the inbox object and the
+// LoadInboxObjectRelations loads the actor of inboxObject, and the inbox object and the
 // outbox object that it relates to. A relation whose row does not exist stays nil.
 //
 // PERF(port): load the relations in the query of the caller, as the joinedload of the
 // original does.
-func loadInboxObjectRelations(
+func LoadInboxObjectRelations(
 	ctx context.Context, dbSession *database.Session, inboxObject *InboxObject,
 ) error {
 	var err error
-	inboxObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.id = ?", inboxObject.ActorID))
+	inboxObject.ActorRelation, err = OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.id = ?", inboxObject.ActorID))
 	if err != nil {
 		return fmt.Errorf("load the actor: %w", err)
 	}
 	if inboxObject.RelatesToInboxObjectID != nil {
-		related, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.id = ?", inboxObject.RelatesToInboxObjectID))
+		related, err := ScanInboxObjects(dbSession.Query(ctx,
+			SelectInboxObject+"WHERE inbox.id = ?", inboxObject.RelatesToInboxObjectID))
 		if err != nil {
 			return fmt.Errorf("load the related inbox object: %w", err)
 		}
@@ -323,8 +323,8 @@ func loadInboxObjectRelations(
 		}
 	}
 	if inboxObject.RelatesToOutboxObjectID != nil {
-		related, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+"WHERE outbox.id = ?", inboxObject.RelatesToOutboxObjectID))
+		related, err := ScanOutboxObjects(dbSession.Query(ctx,
+			SelectOutboxObject+"WHERE outbox.id = ?", inboxObject.RelatesToOutboxObjectID))
 		if err != nil {
 			return fmt.Errorf("load the related outbox object: %w", err)
 		}

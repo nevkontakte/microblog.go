@@ -188,8 +188,8 @@ func getPublicKey(
 
 	// Check if the key belongs to an actor already in DB
 	actorID, _, _ := strings.Cut(keyID, "#")
-	existingActor, err := oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.ap_id = ?", actorID))
+	existingActor, err := OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.ap_id = ?", actorID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the actor of the key %s: %w", keyID, err)
 	}
