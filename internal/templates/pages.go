@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -240,6 +241,79 @@ func (p ObjectPage) replyNode(node *app.ReplyTreeNode) ReplyNode {
 		data.Children = append(data.Children, p.replyNode(child))
 	}
 	return data
+}
+
+// FollowersPage is the data of "followers.html", the public list of the followers.
+type FollowersPage struct {
+	Layout
+
+	// Followers are the newest followers, the newest first. The route gives 20 at most.
+	// Each one must have its Actor loaded. It can be empty.
+	Followers []*app.Follower
+	// ActorsMetadata holds the relations of the actors of Followers, by the ID of the
+	// actor. The route fills it only for the admin. It can be nil.
+	ActorsMetadata app.ActorsMetadata
+}
+
+// More returns the number of followers that the page does not list: FollowersCount less
+// the length of Followers. It can be 0 or negative, and the page says nothing then.
+func (p FollowersPage) More() int64 { return p.FollowersCount - int64(len(p.Followers)) }
+
+// FollowingPage is the data of "following.html", the public list of the followed actors.
+type FollowingPage struct {
+	Layout
+
+	// Following are the newest followed actors, the newest first. The route gives 20 at
+	// most. Each one must have its Actor loaded. It can be empty.
+	Following []*app.Following
+	// ActorsMetadata holds the relations of the actors of Following, by the ID of the
+	// actor. The route fills it only for the admin. It can be nil.
+	ActorsMetadata app.ActorsMetadata
+}
+
+// More returns the number of followed actors that the page does not list: FollowingCount
+// less the length of Following. It can be 0 or negative, and the page says nothing then.
+func (p FollowingPage) More() int64 { return p.FollowingCount - int64(len(p.Following)) }
+
+// CustomPage is the data of "custom_page.html", a page that the admin wrote as an HTML
+// file (app/customization.py).
+type CustomPage struct {
+	Layout
+
+	// Title is the title of the document, as plain text.
+	Title string
+	// Content is the text of the HTML file of the admin. The page writes it as it is. It
+	// can be empty.
+	Content template.HTML
+}
+
+// IsHomepage reports whether the path of the request is "/". The page of this path also
+// has the links and the metadata of the profile in its head.
+func (p CustomPage) IsHomepage() bool { return p.Request.URL.Path == "/" }
+
+// Description returns the summary of the local actor as text, without white space at the
+// ends. It is "" when the actor has no summary.
+func (p CustomPage) Description() string {
+	// strip of Python also removes the four separators U+001C to U+001F.
+	return strings.TrimFunc(html2text.Convert(p.LocalActor.Summary()), func(r rune) bool {
+		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
+	})
+}
+
+// RemoteFollowPage is the data of "remote_follow.html", the form where a visitor gives
+// their handle to follow the local actor. It has only the values of Layout.
+type RemoteFollowPage struct {
+	Layout
+}
+
+// RemoteInteractPage is the data of "remote_interact.html", the form where a visitor
+// gives their handle to interact with an object of this server.
+type RemoteInteractPage struct {
+	Layout
+
+	// OutboxObject is the object. It is never nil, and it must have its attachments
+	// loaded.
+	OutboxObject *app.OutboxObject
 }
 
 // PORT STATUS: confidence=high todos=0

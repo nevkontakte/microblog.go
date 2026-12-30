@@ -1,0 +1,28 @@
+{{/* Translated from app/templates/remote_interact.html. The data is a RemoteInteractPage. */ -}}
+{{template "layout_head" .}}
+<title>Interact from your instance</title>
+<meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+<div class="box">
+    <h2>Interact with this object</h2>
+</div>
+
+{{template "object" (.ObjectBox .OutboxObject)}}
+
+<div class="box">
+    <form class="form" action="{{.URLFor "post_remote_interaction"}}" method="POST">
+        {{template "csrf_token" .CSRFToken}}
+        <input type="text" name="profile" placeholder="you@instance.tld" autofocus>
+        <input type="hidden" name="ap_id" value="{{.OutboxObject.APID}}">
+        <input type="submit" value="interact from your instance">
+    </form>
+</div>
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

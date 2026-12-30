@@ -1,0 +1,33 @@
+{{/* Translated from app/templates/followers.html. The data is a FollowersPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}}'s followers</title>
+<meta name="robots" content="noindex, nofollow">
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+<div id="followers">
+<ul>
+{{range .Followers}}
+<li>{{template "actor" ($.ActorBox .Actor $.ActorsMetadata)}}</li>
+{{end}}
+</ul>
+
+{{$more := .More}}
+{{if gt $more 0}}
+<div class="box">
+    <p>And {{$more}} more.</p>
+</div>
+{{end}}
+
+{{if .IsAdmin}}
+<div class="box">
+    <p><a href="{{.URLFor "admin_inbox"}}?filter_by=Follow">Manage followers</a></p>
+</div>
+{{end}}
+
+</div>
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
