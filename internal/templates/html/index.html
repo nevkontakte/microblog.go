@@ -1,0 +1,63 @@
+{{/* Translated from app/templates/index.html. The data is an IndexPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}}'s microblog</title>
+<link rel="indieauth-metadata" href="{{.URLFor "well_known_authorization_server"}}">
+<link rel="authorization_endpoint" href="{{.URLFor "indieauth_authorization_endpoint"}}">
+<link rel="token_endpoint" href="{{.URLFor "indieauth_token_endpoint"}}">
+<link rel="micropub" href="{{.URLFor "micropub_endpoint"}}">
+<link rel="alternate" href="{{.LocalActor.URL}}" title="ActivityPub profile"  type="application/activity+json">
+<meta content="profile" property="og:type" />
+<meta content="{{.LocalActor.URL}}" property="og:url" />
+<meta content="{{.LocalActor.DisplayName}}'s microblog" property="og:site_name" />
+<meta content="Homepage" property="og:title" />
+<meta content="{{.Description}}" property="og:description" />
+{{/* The original writes content="None" without an icon. The port writes no og:image then,
+as the owner decided in the review of #153. */ -}}
+{{with .IconURL}}<meta content="{{.}}" property="og:image" />{{end}}
+<meta content="summary" property="twitter:card" />
+<meta content="{{.LocalActor.Handle}}" property="profile:username" />
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+{{if .Objects}}
+
+    <div class="h-feed">
+    <data class="p-name" value="{{.LocalActor.DisplayName}}'s notes"></data>
+    {{range .Objects}}
+    {{if or (eq .APTypeColumn "Note") (eq .APTypeColumn "Video") (eq .APTypeColumn "Question")}}
+    {{template "object" ($.ObjectBox .)}}
+    {{else if eq .APTypeColumn "Announce"}}
+    <div class="h-entry" id="{{.PermalinkID}}">
+        <div class="shared-header"><strong><a class="p-author h-card" href="{{$.LocalActor.URL}}">{{template "tiny_actor_icon" $.LocalActor.ResizedIconURL}}  {{safe (clean_html $.LocalActor.DisplayName $.LocalActor)}}</a></strong> shared <span title="{{isoformat .APPublishedAtColumn}}">{{timeago .APPublishedAtColumn}}</span></div>
+        <div class="h-cite u-repost-of">
+            {{with $.SharedBox .}}{{template "object" .}}{{end}}
+        </div>
+    </div>
+    {{end}}
+    {{end}}
+    </div>
+
+    {{if or .HasPreviousPage .HasNextPage}}
+        <div class="box">
+            {{if .HasPreviousPage}}
+            <a href="{{.URLFor "index"}}?page={{.PreviousPage}}">Previous</a>
+            {{end}}
+
+            {{if .HasNextPage}}
+            <a href="{{.URLFor "index"}}?page={{.NextPage}}">Next</a>
+            {{end}}
+        </div>
+    {{end}}
+
+{{else}}
+    <div class="empty-state">
+        <p>Nothing to see here yet!</p>
+    </div>
+{{end}}
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
