@@ -1004,3 +1004,230 @@ func TestRemoteInteractPage(t *testing.T) {
 			`<input type="hidden" name="ap_id" value="https://me.example/o/abc"> `+
 			`<input type="submit" value="interact from your instance"> </form> </div>`)
 }
+
+// The expected markup of the two tests below is the output of Jinja 3.1.6 for the template
+// of the original, without the white space.
+func TestLookupPage(t *testing.T) {
+	const (
+		intro = `<div class="box"> <p>Interact with an ActivityPub object via its URL ` +
+			`or look for a user using <i>@user@domain.tld</i></p> ` +
+			`<form class="form" action="https://me.example/admin/lookup" method="GET"> `
+		submit   = ` <input type="submit" value="Lookup"> </form> </div>`
+		errorBox = ` <div class="box error-box"> <p>`
+		errorEnd = `</p> </div>`
+		query    = "@bob@remote.example"
+		searched = intro + `<input type="text" name="query" value="` + query + `" autofocus>` +
+			submit + errorBox
+	)
+	tests := []struct {
+		name  string
+		query string
+		error app.FetchErrorTypeEnum
+		want  string
+	}{
+		{
+			name: "no query",
+			want: intro + `<input type="text" name="query" value="" autofocus>` + submit,
+		},
+		{
+			name:  "not found",
+			query: query,
+			error: app.FetchErrorTypeNotFound,
+			want:  searched + "The remote object is unavailable." + errorEnd,
+		},
+		{
+			name:  "unauthorized",
+			query: query,
+			error: app.FetchErrorTypeUnauthorized,
+			want:  searched + "Missing permissions to fetch the remote object." + errorEnd,
+		},
+		{
+			name:  "timeout",
+			query: query,
+			error: app.FetchErrorTypeTimeout,
+			want:  searched + "Lookup timed out, please try refreshing the page." + errorEnd,
+		},
+		{
+			name:  "another error",
+			query: query,
+			error: app.FetchErrorTypeInternalError,
+			want: searched +
+				"Unexpected error, please check the logs and report an issue if needed." + errorEnd,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			data := templates.LookupPage{Layout: pageLayout(t), Query: tt.query, Error: tt.error}
+
+			got := executePage(t, "lookup.html", data)
+
+			checkFragments(t, `Templates.Execute("lookup.html")`, got,
+				[]string{`<title>Alice - Lookup</title>`}, nil)
+			if diff := cmp.Diff(tt.want, between(t, got, "<main>", "</main>")); diff != "" {
+				t.Errorf("Templates.Execute(\"lookup.html\") returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestLookupPageResult(t *testing.T) {
+	const (
+		// Only the box of an actor with details has this link.
+		details = `class="label-btn">remote profile</a>`
+		// Only the box of an object has this form.
+		like = `action="https://me.example/admin/actions/like"`
+		// Each box of an actor has this text when the page passes the relations of the actor.
+		follower = "<li>follows you</li>"
+	)
+	tests := []struct {
+		name string
+		// result sets the result of the lookup of actor in page.
+		result  func(t testing.TB, page *templates.LookupPage, actor *app.RemoteActor)
+		want    []string
+		notWant []string
+	}{
+		{
+			name: "an actor",
+			result: func(_ testing.TB, page *templates.LookupPage, actor *app.RemoteActor) {
+				page.Actor = actor
+			},
+			want:    []string{details, follower},
+			notWant: []string{like, "error-box"},
+		},
+		{
+			name: "an object",
+			result: func(t testing.TB, page *templates.LookupPage, actor *app.RemoteActor) {
+				t.Helper()
+				raw := app.RawObject{
+					"id": remoteObjectID, "type": "Note", "attributedTo": remoteActorID,
+					"published": "2024-01-02T03:04:05Z", "to": []any{app.ASPublic},
+					"content": "<p>Hello</p>",
+				}
+				object, err := app.NewRemoteObject(raw, actor)
+				if err != nil {
+					t.Fatalf("want: app.NewRemoteObject(%v) returns no error; got: %v", raw, err)
+				}
+				page.Object = object
+			},
+			want:    []string{like, follower, "<p>Hello</p>"},
+			notWant: []string{details, "error-box"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			layout := pageLayout(t)
+			layout.IsAdmin = true
+			data := templates.LookupPage{
+				Layout:         layout,
+				ActorsMetadata: app.ActorsMetadata{remoteActorID: {IsFollower: true}},
+			}
+			tt.result(t, &data, boxActor(t, nil))
+
+			got := executePage(t, "lookup.html", data)
+
+			content := between(t, got, "<main>", "</main>")
+			checkFragments(t, `Templates.Execute("lookup.html")`, content,
+				tt.want, tt.notWant)
+		})
+	}
+}
+
+func TestIndieAuthFlowPage(t *testing.T) {
+	// The original has <div class"indieauth-box">, with no "=". The port fixes the typo.
+	const (
+		start = `<div class="box"> <div class="indieauth-box"> `
+		form  = `<form method="POST" action="https://me.example/admin/indieauth" class="form"> ` +
+			`<input type="hidden" name="csrf_token" value="csrfToken"> `
+		end = `<input type="submit" value="login"> </form> </div> </div> </div> </div>`
+	)
+	tests := []struct {
+		name string
+		page templates.IndieAuthFlowPage
+		want string
+	}{
+		{
+			name: "all values",
+			page: templates.IndieAuthFlowPage{
+				// The media proxy keeps a URL of this server.
+				ClientLogo:          localURL + "/logo.png",
+				ClientName:          new("My app"),
+				ClientURL:           "https://app.example/",
+				Scopes:              []string{"profile", "create"},
+				RedirectURI:         new("https://app.example/callback"),
+				State:               "xyz",
+				ClientID:            "https://app.example/",
+				Me:                  new(localURL),
+				ResponseType:        "code",
+				CodeChallenge:       "challenge",
+				CodeChallengeMethod: "S256",
+			},
+			want: start +
+				`<div class="indieauth-logo"> ` +
+				`<img src="https://me.example/logo.png" alt="My app logo"> </div> ` +
+				`<div class="indieauth-details"> <div> ` +
+				`<a class="scolor" href="https://app.example/">My app</a> ` +
+				`<p>wants you to login as <strong class="lcolor">https://me.example</strong> ` +
+				`with the following redirect URI: <code>https://app.example/callback</code>.</p> ` +
+				form +
+				`<h3>Scopes</h3> <ul> ` +
+				`<li><input type="checkbox" name="scopes" value="profile" id="scope-profile">` +
+				`<label for="scope-profile">profile</label> </li> ` +
+				`<li><input type="checkbox" name="scopes" value="create" id="scope-create">` +
+				`<label for="scope-create">create</label> </li> </ul> ` +
+				`<input type="hidden" name="redirect_uri" value="https://app.example/callback"> ` +
+				`<input type="hidden" name="state" value="xyz"> ` +
+				`<input type="hidden" name="client_id" value="https://app.example/"> ` +
+				`<input type="hidden" name="me" value="https://me.example"> ` +
+				`<input type="hidden" name="response_type" value="code"> ` +
+				`<input type="hidden" name="code_challenge" value="challenge"> ` +
+				`<input type="hidden" name="code_challenge_method" value="S256"> ` +
+				end,
+		},
+		{
+			// No logo, no URL, no scopes, and None for each value that can be None.
+			name: "missing values",
+			page: templates.IndieAuthFlowPage{ClientID: "abc", ResponseType: "id"},
+			want: start +
+				`<div class="indieauth-details"> <div> <span class="scolor">None</span> ` +
+				`<p>wants you to login with the following redirect URI: <code>None</code>.</p> ` +
+				form +
+				`<input type="hidden" name="redirect_uri" value="None"> ` +
+				`<input type="hidden" name="state" value=""> ` +
+				`<input type="hidden" name="client_id" value="abc"> ` +
+				`<input type="hidden" name="me" value="None"> ` +
+				`<input type="hidden" name="response_type" value="id"> ` +
+				`<input type="hidden" name="code_challenge" value=""> ` +
+				`<input type="hidden" name="code_challenge_method" value=""> ` +
+				end,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			data := tt.page
+			data.Layout = pageLayout(t)
+
+			got := executePage(t, "indieauth_flow.html", data)
+
+			if diff := cmp.Diff(tt.want, between(t, got, "<main>", "</main>")); diff != "" {
+				t.Errorf("Templates.Execute(\"indieauth_flow.html\") returned diff (-want,+got):\n%s",
+					diff)
+			}
+		})
+	}
+}
+
+// A pointer to "" is true in a template, and "" is false in the original.
+func TestIndieAuthFlowPageWithAnEmptyMe(t *testing.T) {
+	setConfig(t)
+	data := templates.IndieAuthFlowPage{Layout: pageLayout(t), Me: new("")}
+
+	got := executePage(t, "indieauth_flow.html", data)
+
+	checkFragments(t, `Templates.Execute("indieauth_flow.html")`, got, []string{
+		`<p>wants you to login with the following redirect URI:`,
+		`<input type="hidden" name="me" value="">`,
+	}, []string{`class="lcolor"`})
+}
