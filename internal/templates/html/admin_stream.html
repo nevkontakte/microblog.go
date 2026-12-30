@@ -1,0 +1,19 @@
+{{/* Translated from app/templates/admin_stream.html. The data is an AdminStreamPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Stream</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{range .Stream}}
+{{if eq .APTypeColumn "Announce"}}
+    {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+{{else if or (eq .APTypeColumn "Article") (eq .APTypeColumn "Note") (eq .APTypeColumn "Video")}}
+{{template "object" ($.ObjectBox .)}}
+{{end}}
+{{end}}
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

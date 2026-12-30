@@ -1,0 +1,49 @@
+{{/* Translated from app/templates/admin_inbox.html. The data is an AdminInboxPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Inbox</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{if .ShowFilters}}
+{{template "box_filters" (.BoxFilters "admin_inbox")}}
+{{end}}
+
+{{if not .Inbox}}
+<div class="box">
+    <p>Nothing to see yet, <a href="{{.URLFor "get_lookup"}}">start following people in the lookup section</a>.</p>
+</div>
+{{end}}
+
+{{range .Inbox}}
+{{if eq .APTypeColumn "Announce"}}
+    {{template "actor_action" ($.ActorAction . "shared" true)}}
+    {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+{{else if or (eq .APTypeColumn "Article") (eq .APTypeColumn "Note") (eq .APTypeColumn "Video") (eq .APTypeColumn "Page") (eq .APTypeColumn "Question")}}
+{{template "object" ($.ObjectBox .)}}
+{{else if eq .APTypeColumn "Follow"}}
+    {{template "actor_action" ($.ActorAction . "followed you" false)}}
+    {{template "actor" ($.ActorBox .Actor $.ActorsMetadata)}}
+{{else if eq .APTypeColumn "Like"}}
+    {{template "actor_action" ($.ActorAction . "liked one of your posts" true)}}
+    {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+{{else}}
+    {{/* TODO(port): the original also writes inbox_object.ap_object, as str() of Python
+    writes a dict. The port has no such function, and RawObject does not keep the order of
+    the keys. */ -}}
+    <p>
+    Implement {{.APTypeColumn}}
+    </p>
+{{end}}
+{{end}}
+
+{{if .NextCursor}}
+<div class="box">
+    <p><a href="{{.SeeMoreURL}}">See more</a></p>
+</div>
+{{end}}
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=1 */}}
