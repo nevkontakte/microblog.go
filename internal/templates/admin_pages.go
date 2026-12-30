@@ -6,6 +6,7 @@ package templates
 
 import (
 	"fmt"
+	"html/template"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/route"
@@ -97,6 +98,69 @@ func (l Layout) filteredPageURL(listURL, cursor string) string {
 		pageURL += "&filter_by=" + filterBy
 	}
 	return pageURL
+}
+
+// AdminProfilePage is the data of "admin_profile.html", the admin page of a saved actor
+// with their posts and shares. The route is GET /admin/profile.
+type AdminProfilePage struct {
+	Layout
+
+	// Actor is the actor of the "actor_id" query parameter. It is never nil, because the
+	// route gives a 404 for an unknown actor.
+	Actor *app.Actor
+	// ActorsMetadata holds the relations of Actor, by the ID of the actor.
+	ActorsMetadata app.ActorsMetadata
+	// InboxObjects are the objects of Actor, the newest first. The route gives 20 at most,
+	// of the types "Note", "Article", "Video", "Page" and "Announce". Each one must have
+	// its actor loaded. An "Announce" must have the object that it shares loaded: an inbox
+	// object with its actor, or an outbox object with its attachments. It can be empty.
+	InboxObjects []*app.InboxObject
+	// NextCursor is the "cursor" query parameter of the next page, or "" when there is no
+	// next page.
+	NextCursor string
+}
+
+// DetailedActor is display_actor(actor, actors_metadata, with_details=True). Actor must
+// not be nil.
+func (p AdminProfilePage) DetailedActor() ActorBox {
+	box := p.ActorBox(p.Actor, p.ActorsMetadata)
+	box.WithDetails = true
+	return box
+}
+
+// SeeMoreURL returns the target of the "See more" link: a query with the "actor_id"
+// parameter of the request and NextCursor. The link is relative to the page. The original
+// writes request.url._path before the query, but the URL of Starlette has no such
+// attribute, so Jinja writes "".
+//
+// The type is template.URL, because html/template takes the ":" of an actor ID as the end
+// of a scheme and drops the link. The value starts with "?", so it cannot have a scheme.
+func (p AdminProfilePage) SeeMoreURL() template.URL {
+	// BUG(port): as in the original, the values are not encoded, so an ID with & or #
+	// breaks the link.
+	return template.URL("?actor_id=" + p.queryParam("actor_id") + "&cursor=" + p.NextCursor)
+}
+
+// AdminDirectMessagesPage is the data of "admin_direct_messages.html", the list of the
+// threads of direct messages. The route is GET /admin/direct_messages.
+type AdminDirectMessagesPage struct {
+	Layout
+
+	// Threads are the threads, the one with the newest message first. It can be empty.
+	Threads []DirectMessageThread
+}
+
+// DirectMessageThread is one thread of AdminDirectMessagesPage. The original also gives
+// the page the counts and the dates of the thread (convo). The page does not use them, so
+// this type leaves them out.
+type DirectMessageThread struct {
+	// Object is the last message of the thread. It is never nil. An inbox object must have
+	// its actor loaded, and an outbox object must have its attachments loaded.
+	Object app.AnyboxObject
+	// Actors are the actors that sent a direct message of the thread to the local actor.
+	// When nobody answered a message of the local actor, they are the actors that the
+	// message mentions. It can be empty.
+	Actors []*app.Actor
 }
 
 // PORT STATUS: confidence=high todos=0
