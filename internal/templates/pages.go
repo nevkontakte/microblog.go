@@ -12,6 +12,8 @@ import (
 	"golang.org/x/net/html/atom"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
+	"github.com/nevkontakte/microblog.go/internal/html2text"
+	"github.com/nevkontakte/microblog.go/internal/text"
 )
 
 // ErrorPage is the data of "error.html", the page of an HTTP error.
@@ -133,6 +135,111 @@ type ArticlesPage struct {
 
 	// Objects are the public articles, the newest first. It can be empty.
 	Objects []*app.OutboxObject
+}
+
+// ObjectPage is the data of "object.html": the page of an object with the tree of its
+// conversation.
+type ObjectPage struct {
+	Layout
+
+	// RepliesTree is the tree of the conversation. It is never nil. The objects in it are as
+	// ObjectBox.Object needs them. The node of the object of the page has IsRequested set.
+	// The tree can have no such node: for a visitor who is not the admin, the tree has only
+	// public and unlisted objects, also when the page shows an object for the followers. The
+	// public pages also add the replies from Webmentions to the children of the root.
+	RepliesTree *app.ReplyTreeNode
+	// OutboxObject is the object of a public page. It is nil on the admin page of an object,
+	// which then has no header and no metadata in its head.
+	OutboxObject *app.OutboxObject
+	// Likes and Shares are the faces of the actors that liked and shared the object of the
+	// page. The admin page has none.
+	Likes, Shares []*app.Face
+	// Webmentions are the Webmentions of the object of the page that are not a like, a
+	// reply or a repost. The admin page has none.
+	Webmentions []*app.Webmention
+}
+
+// ObjectName is outbox_object.name: the name of OutboxObject, or "" when it has none.
+// OutboxObject must not be nil. It returns the error of BaseObject.Name.
+func (p ObjectPage) ObjectName() (string, error) {
+	name, err := p.OutboxObject.Name()
+	if err != nil {
+		return "", fmt.Errorf("read the name of the object of the page: %w", err)
+	}
+	if name == nil {
+		return "", nil
+	}
+	return *name, nil
+}
+
+// Excerpt is the variable excerpt of the original: the start of the text of OutboxObject,
+// for the title and the description of the page. The text comes from the content of the
+// object, or from its summary when the content is missing or "". OutboxObject must not
+// be nil.
+//
+// It returns an error when the content is missing or "" and the summary is missing. It
+// also returns the errors of BaseObject.Content and BaseObject.Summary.
+func (p ObjectPage) Excerpt() (string, error) {
+	source, err := p.OutboxObject.Content()
+	if err != nil {
+		return "", fmt.Errorf("read the content for the excerpt: %w", err)
+	}
+	if source == nil || *source == "" {
+		source, err = p.OutboxObject.Summary()
+		if err != nil {
+			return "", fmt.Errorf("read the summary for the excerpt: %w", err)
+		}
+	}
+	if source == nil {
+		// BUG(port): as in the original, such an object gives a 500.
+		return "", fmt.Errorf("make the excerpt of the object %s: it has no content and no summary",
+			p.OutboxObject.APIDColumn)
+	}
+	return truncateWords(text.PyStrip(html2text.Convert(*source)), 50), nil
+}
+
+// ReplyNode is the data of the template "replies_tree", the macro display_replies_tree:
+// one node of the tree of a conversation, with the nodes of its replies. ObjectPage.Replies
+// makes it.
+type ReplyNode struct {
+	// Object is the box of the object of the node, or nil when the node is a reply from a
+	// Webmention.
+	Object *ObjectBox
+	// WebmentionReply is the box of the reply from a Webmention, or nil.
+	WebmentionReply *WebmentionReplyBox
+	// IsRequested is true for the node of the object that the page shows.
+	IsRequested bool
+	// Children are the replies to the node, in the order of the tree.
+	Children []ReplyNode
+}
+
+// Replies returns the data of RepliesTree, which must not be nil.
+func (p ObjectPage) Replies() ReplyNode {
+	return p.replyNode(p.RepliesTree)
+}
+
+// replyNode returns the data of node and of all the nodes below it.
+func (p ObjectPage) replyNode(node *app.ReplyTreeNode) ReplyNode {
+	data := ReplyNode{IsRequested: node.IsRequested}
+	switch {
+	case node.IsRequested:
+		box := p.ObjectBox(node.APObject)
+		box.Likes, box.Shares, box.Webmentions = p.Likes, p.Shares, p.Webmentions
+		box.Expanded = !node.IsRoot
+		box.IsObjectPage = true
+		box.IsHEntry = false
+		data.Object = &box
+	case node.WmReply != nil:
+		data.WebmentionReply = &WebmentionReplyBox{Layout: p.Layout, Reply: node.WmReply}
+	default:
+		box := p.ObjectBox(node.APObject)
+		box.IsHEntry = false
+		data.Object = &box
+	}
+	for _, child := range node.Children {
+		data.Children = append(data.Children, p.replyNode(child))
+	}
+	return data
 }
 
 // PORT STATUS: confidence=high todos=0

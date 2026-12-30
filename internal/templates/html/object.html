@@ -1,0 +1,57 @@
+{{/* Translated from app/templates/object.html. The data is an ObjectPage. */ -}}
+{{template "layout_head" .}}
+{{if .OutboxObject}}
+{{$excerpt := .Excerpt}}
+{{$name := .ObjectName}}
+<title>{{if $name}}{{$name}}{{else}}{{.LocalActor.DisplayName}}: "{{$excerpt}}"{{end}}</title>
+<link rel="webmention" href="{{.URLFor "webmention_endpoint"}}">
+<link rel="alternate" href="{{.RequestURL}}" type="application/activity+json">
+<meta name="description" content="{{$excerpt}}">
+<meta content="article" property="og:type" />
+<meta content="{{.OutboxObject.URL}}" property="og:url" />
+<meta content="{{.LocalActor.DisplayName}}'s microblog" property="og:site_name" />
+<meta content="{{if $name}}{{$name}}{{else}}Note{{end}}" property="og:title" />
+<meta content="{{$excerpt}}" property="og:description" />
+{{/* The original writes content="None" for an actor without an icon. The port writes no
+og:image then, as the owner decided in the review of #153. */}}
+{{with .LocalActor.IconURL}}<meta content="{{.}}" property="og:image" />{{end}}
+<meta content="summary" property="twitter:card" />
+{{end}}
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{if .OutboxObject}}
+{{template "header" .}}
+{{end}}
+
+<div class="h-entry">
+{{template "replies_tree" .Replies}}
+</div>
+
+{{template "footer" .}}
+
+{{/* replies_tree is the macro display_replies_tree. Its data is a ReplyNode. */}}
+{{define "replies_tree"}}
+
+{{if .IsRequested}}
+{{template "object" .Object}}
+{{else}}
+    {{if .WebmentionReply}}
+        {{/* u-comment h-cite is displayed by default for webmention */}}
+        {{template "webmention_reply" .WebmentionReply}}
+    {{else}}
+        <div class="u-comment h-cite">
+            {{template "object" .Object}}
+        </div>
+    {{end}}
+{{end}}
+
+{{range .Children}}
+    {{template "replies_tree" .}}
+{{end}}
+
+{{end}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
