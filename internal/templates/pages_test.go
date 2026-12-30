@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/templates"
@@ -420,6 +421,402 @@ func TestArticlesPage(t *testing.T) {
 			if diff := cmp.Diff(tt.want, content); diff != "" {
 				t.Errorf("Templates.Execute(\"articles.html\") content returned diff "+
 					"(-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestObjectPageHead(t *testing.T) {
+	// head gives the metadata of the page of the object, as the original writes it. title,
+	// ogTitle and image are the parts that change between the cases.
+	head := func(title, ogTitle, image string) string {
+		return `<title>` + title + `</title> ` +
+			`<link rel="webmention" href="https://me.example/webmentions"> ` +
+			`<link rel="alternate" href="https://me.example/page" ` +
+			`type="application/activity+json"> ` +
+			`<meta name="description" content="Hello"> ` +
+			`<meta content="article" property="og:type" /> ` +
+			`<meta content="https://me.example/o/abc" property="og:url" /> ` +
+			`<meta content="Alice's microblog" property="og:site_name" /> ` +
+			`<meta content="` + ogTitle + `" property="og:title" /> ` +
+			`<meta content="Hello" property="og:description" /> ` +
+			image +
+			`<meta content="summary" property="twitter:card" />`
+	}
+	// Each want is the output of Jinja for the block head of the original, with the same
+	// values. The only difference is the og:image of an actor without an icon.
+	tests := []struct {
+		name string
+		// object and actor have the properties of the object and of the local actor that
+		// the case adds.
+		object, actor app.RawObject
+		want          string
+	}{
+		{
+			// The original writes content="None" for og:image. The owner decided in the
+			// review of #153 that the port writes no og:image.
+			name: "an object without a name and an actor without an icon",
+			want: head(`Alice: "Hello"`, "Note", ""),
+		},
+		{
+			name:   "an object with a name",
+			object: app.RawObject{"name": `My <article> & "more"`},
+			want: head(`My &lt;article&gt; &amp; &#34;more&#34;`,
+				`My &lt;article&gt; &amp; &#34;more&#34;`, ""),
+		},
+		{
+			name:  "an actor with an icon",
+			actor: app.RawObject{"icon": map[string]any{"url": localURL + "/icon.png"}},
+			want: head(`Alice: "Hello"`, "Note",
+				`<meta content="https://me.example/icon.png" property="og:image" /> `),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			setLocalActor(t)
+			object := outboxObject("Note", tt.object)
+			data := templates.ObjectPage{
+				Layout:       pageLayout(t),
+				RepliesTree:  &app.ReplyTreeNode{APObject: object, IsRequested: true, IsRoot: true},
+				OutboxObject: object,
+			}
+			data.LocalActor = localActor(t, tt.actor)
+
+			page := executePage(t, "object.html", data)
+
+			got := "<title>" + between(t, page, "<title>", "</head>")
+			if diff := cmp.Diff(tt.want, got); diff != "" {
+				t.Errorf(`Templates.Execute("object.html") returned diff (-want,+got) `+
+					"in the head:\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestObjectPageParts(t *testing.T) {
+	const (
+		adminMenu = `<div id="admin">`
+		header    = `<header id="header">`
+	)
+	tests := []struct {
+		name    string
+		isAdmin bool
+		// isAdminPage gives the data of the admin page of an object, without OutboxObject.
+		isAdminPage bool
+		want        []string
+		notWant     []string
+	}{
+		{
+			name:    "the public page for a visitor",
+			want:    []string{"<title>", header},
+			notWant: []string{adminMenu},
+		},
+		{
+			name:    "the public page for the admin",
+			isAdmin: true,
+			want:    []string{"<title>", adminMenu, header},
+		},
+		{
+			name:        "the admin page",
+			isAdmin:     true,
+			isAdminPage: true,
+			want: []string{
+				`<style></style> </head> <body> <div id="main"> <main> ` + adminMenu,
+			},
+			notWant: []string{"<title>", header, `rel="webmention"`, "og:type"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			setLocalActor(t)
+			object := outboxObject("Note", nil)
+			data := templates.ObjectPage{
+				Layout:      pageLayout(t),
+				RepliesTree: &app.ReplyTreeNode{APObject: object, IsRequested: true, IsRoot: true},
+			}
+			data.IsAdmin = tt.isAdmin
+			if !tt.isAdminPage {
+				data.OutboxObject = object
+			}
+
+			got := executePage(t, "object.html", data)
+
+			want := append([]string{
+				`<!DOCTYPE HTML>`,
+				`<div class="h-entry"> <div class="ap-object`,
+				`<footer class="footer">`,
+				`</html>`,
+			}, tt.want...)
+			checkFragments(t, `Templates.Execute("object.html")`, got, want, tt.notWant)
+		})
+	}
+}
+
+// The markup of the tree is the macro display_replies_tree of the original. The defines
+// "object" and "webmention_reply" write each node, and they have their own tests.
+func TestObjectPageTree(t *testing.T) {
+	setConfig(t)
+	setLocalActor(t)
+	root := outboxObject("Note", app.RawObject{"content": "<p>Root</p>"})
+	requested := outboxObject("Note", nil)
+	sibling := inboxQuestion(t, endedPollEnd)
+	reply := &app.WebmentionReply{
+		Face:         &app.Face{URL: "https://remote.example/bob", Name: "Bob"},
+		Content:      "<p>A reply</p>",
+		URL:          "https://remote.example/bob/reply",
+		PublishedAt:  time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
+		InReplyTo:    outboxObjectID,
+		WebmentionID: 7,
+	}
+	layout := pageLayout(t)
+	data := templates.ObjectPage{
+		Layout: layout,
+		RepliesTree: &app.ReplyTreeNode{
+			APObject: root,
+			IsRoot:   true,
+			Children: []*app.ReplyTreeNode{
+				{
+					APObject:    requested,
+					IsRequested: true,
+					Children:    []*app.ReplyTreeNode{{WmReply: reply}},
+				},
+				{APObject: sibling},
+			},
+		},
+		OutboxObject: requested,
+		Likes:        []*app.Face{{URL: "https://remote.example/carol", Name: "Carol"}},
+		Shares:       []*app.Face{{URL: "https://remote.example/dan", Name: "Dan"}},
+		Webmentions: []*app.Webmention{{
+			Source: "https://remote.example/mention", Target: outboxObjectID,
+		}},
+	}
+	// comment gives the markup of a node that is not the requested object and not a reply
+	// from a Webmention.
+	comment := func(object app.BaseObject) string {
+		box := layout.ObjectBox(object)
+		box.IsHEntry = false
+		return `<div class="u-comment h-cite"> ` + renderPart(t, "object", box) + ` </div>`
+	}
+	requestedBox := layout.ObjectBox(requested)
+	requestedBox.Likes, requestedBox.Shares = data.Likes, data.Shares
+	requestedBox.Webmentions = data.Webmentions
+	requestedBox.Expanded, requestedBox.IsObjectPage, requestedBox.IsHEntry = true, true, false
+	replyBox := templates.WebmentionReplyBox{Layout: layout, Reply: reply}
+	want := strings.Join([]string{
+		`<div class="h-entry">`,
+		comment(root),
+		renderPart(t, "object", requestedBox),
+		renderPart(t, "webmention_reply", replyBox),
+		comment(sibling),
+		`</div>`,
+	}, " ")
+
+	page := executePage(t, "object.html", data)
+
+	got := `<div class="h-entry"> ` + between(t, page, `<div class="h-entry">`, `</main>`)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf(`Templates.Execute("object.html") returned diff (-want,+got) in the tree:`+
+			"\n%s", diff)
+	}
+}
+
+func TestObjectPageReplies(t *testing.T) {
+	setLocalActor(t)
+	object := outboxObject("Note", nil)
+	other := inboxQuestion(t, openPollEnd)
+	reply := &app.WebmentionReply{WebmentionID: 7}
+	likes := []*app.Face{{Name: "Carol"}}
+	shares := []*app.Face{{Name: "Dan"}}
+	webmentions := []*app.Webmention{{ID: 3}}
+	// requestedNode gives the data of the node of the requested object.
+	requestedNode := func(isExpanded bool, children ...templates.ReplyNode) templates.ReplyNode {
+		box := templates.Layout{}.ObjectBox(object)
+		box.Likes, box.Shares, box.Webmentions = likes, shares, webmentions
+		box.Expanded, box.IsObjectPage, box.IsHEntry = isExpanded, true, false
+		return templates.ReplyNode{Object: &box, IsRequested: true, Children: children}
+	}
+	// otherNode gives the data of the node of another object.
+	otherNode := func(children ...templates.ReplyNode) templates.ReplyNode {
+		box := templates.Layout{}.ObjectBox(other)
+		box.IsHEntry = false
+		return templates.ReplyNode{Object: &box, Children: children}
+	}
+	webmentionNode := templates.ReplyNode{
+		WebmentionReply: &templates.WebmentionReplyBox{Reply: reply},
+	}
+	tests := []struct {
+		name string
+		tree *app.ReplyTreeNode
+		want templates.ReplyNode
+	}{
+		{
+			// The requested object is not expanded when it is the root.
+			name: "the requested object is the root",
+			tree: &app.ReplyTreeNode{
+				APObject: object, IsRequested: true, IsRoot: true,
+				Children: []*app.ReplyTreeNode{{APObject: other}, {WmReply: reply}},
+			},
+			want: requestedNode(false, otherNode(), webmentionNode),
+		},
+		{
+			name: "the requested object is a reply",
+			tree: &app.ReplyTreeNode{
+				APObject: other, IsRoot: true,
+				Children: []*app.ReplyTreeNode{{
+					APObject: object, IsRequested: true,
+					Children: []*app.ReplyTreeNode{{APObject: other}},
+				}},
+			},
+			want: otherNode(requestedNode(true, otherNode())),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := templates.ObjectPage{
+				RepliesTree: tt.tree, Likes: likes, Shares: shares, Webmentions: webmentions,
+			}
+
+			got := data.Replies()
+
+			// Each box has the Layout of the page, which is empty here.
+			if diff := cmp.Diff(tt.want, got, cmpopts.IgnoreTypes(templates.Layout{})); diff != "" {
+				t.Errorf("ObjectPage.Replies() returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestObjectPageObjectName(t *testing.T) {
+	tests := []struct {
+		name      string
+		object    app.RawObject
+		want      string
+		wantError bool
+	}{
+		{name: "a name", object: app.RawObject{"name": "My article"}, want: "My article"},
+		{name: "no name"},
+		{name: "a name that is a list", object: app.RawObject{"name": []any{}}, wantError: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := templates.ObjectPage{OutboxObject: outboxObject("Note", tt.object)}
+
+			got, err := data.ObjectName()
+
+			if (err != nil) != tt.wantError {
+				t.Fatalf("want: ObjectPage.ObjectName() returns an error: %t; got: %v",
+					tt.wantError, err)
+			}
+			if got != tt.want {
+				t.Errorf("want: ObjectPage.ObjectName() returns %q; got: %q", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestObjectPageExcerpt(t *testing.T) {
+	// Each object has the content "<p>Hello</p>" unless the case changes it.
+	tests := []struct {
+		name      string
+		object    app.RawObject
+		want      string
+		wantError bool
+	}{
+		{
+			name:   "the content and not the summary",
+			object: app.RawObject{"summary": "A summary"},
+			want:   "Hello",
+		},
+		{
+			name:   "no content",
+			object: app.RawObject{"content": nil, "summary": "<p>A summary</p>"},
+			want:   "A summary",
+		},
+		{
+			name:   "the content is empty",
+			object: app.RawObject{"content": "", "summary": "<p>A summary</p>"},
+			want:   "A summary",
+		},
+		{
+			name:      "no content and no summary",
+			object:    app.RawObject{"content": nil},
+			wantError: true,
+		},
+		{
+			name:      "a content that is a list",
+			object:    app.RawObject{"content": []any{"Hello"}},
+			wantError: true,
+		},
+		{
+			name:      "a summary that is a list",
+			object:    app.RawObject{"content": "", "summary": []any{"Hello"}},
+			wantError: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := templates.ObjectPage{OutboxObject: outboxObject("Note", tt.object)}
+
+			got, err := data.Excerpt()
+
+			if (err != nil) != tt.wantError {
+				t.Fatalf("want: ObjectPage.Excerpt() returns an error: %t; got: %v",
+					tt.wantError, err)
+			}
+			if got != tt.want {
+				t.Errorf("want: ObjectPage.Excerpt() returns %q; got: %q", tt.want, got)
+			}
+		})
+	}
+}
+
+// The excerpt is truncate(50) of Jinja, without killwords. TestTruncate tests the form of
+// the filter with killwords.
+func TestObjectPageExcerptLength(t *testing.T) {
+	// Each want is the output of this Python, with s the text of the content of the case:
+	// jinja2.Environment().from_string("{{ s | truncate(50) }}").render(s=s)
+	tests := []struct{ name, content, want string }{
+		{
+			// 55 characters and 56 bytes: the leeway counts characters.
+			name:    "at the leeway",
+			content: strings.Repeat("abcde ", 9) + "é",
+			want:    strings.Repeat("abcde ", 9) + "é",
+		},
+		{
+			// The cut is at the end of a word, and the filter also drops that word.
+			name:    "over the leeway",
+			content: strings.Repeat("abcde ", 9) + "ab",
+			want:    strings.Repeat("abcde ", 6) + "abcde...",
+		},
+		{
+			name:    "no space",
+			content: strings.Repeat("é", 56),
+			want:    strings.Repeat("é", 47) + "...",
+		},
+		{
+			// The text is "abc def", an empty line and the letters. A line break does not
+			// divide words.
+			name:    "a line break",
+			content: "<p>abc def</p><p>" + strings.Repeat("g", 60) + "</p>",
+			want:    "abc...",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			data := templates.ObjectPage{
+				OutboxObject: outboxObject("Note", app.RawObject{"content": tt.content}),
+			}
+
+			got, err := data.Excerpt()
+			if err != nil {
+				t.Fatalf("want: ObjectPage.Excerpt() returns no error; got: %v", err)
+			}
+
+			if got != tt.want {
+				t.Errorf("want: ObjectPage.Excerpt() of %q returns %q; got: %q",
+					tt.content, tt.want, got)
 			}
 		})
 	}
