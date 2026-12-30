@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
-	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
@@ -290,15 +289,6 @@ type CustomPage struct {
 // IsHomepage reports whether the path of the request is "/". The page of this path also
 // has the links and the metadata of the profile in its head.
 func (p CustomPage) IsHomepage() bool { return p.Request.URL.Path == "/" }
-
-// Description returns the summary of the local actor as text, without white space at the
-// ends. It is "" when the actor has no summary.
-func (p CustomPage) Description() string {
-	// strip of Python also removes the four separators U+001C to U+001F.
-	return strings.TrimFunc(html2text.Convert(p.LocalActor.Summary()), func(r rune) bool {
-		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
-	})
-}
 
 // RemoteFollowPage is the data of "remote_follow.html", the form where a visitor gives
 // their handle to follow the local actor. It has only the values of Layout.
