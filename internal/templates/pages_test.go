@@ -2,6 +2,7 @@ package templates_test
 
 import (
 	"fmt"
+	"html/template"
 	"regexp"
 	"strings"
 	"testing"
@@ -820,4 +821,186 @@ func TestObjectPageExcerptLength(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkPageContent executes the page name with data. It compares the parts that the page
+// itself writes with wantHead and wantContent: the head from <title>, and the content
+// between the header and the footer.
+func checkPageContent(t testing.TB, name string, data any, wantHead, wantContent string) {
+	t.Helper()
+	got := executePage(t, name, data)
+	head := "<title>" + between(t, got, "<title>", "</head>")
+	content := between(t, got, "</header>", "</main>")
+	if diff := cmp.Diff(wantHead, head); diff != "" {
+		t.Errorf("the head of Templates.Execute(%q) returned diff (-want,+got):\n%s", name, diff)
+	}
+	if diff := cmp.Diff(wantContent, content); diff != "" {
+		t.Errorf("the content of Templates.Execute(%q) returned diff (-want,+got):\n%s",
+			name, diff)
+	}
+}
+
+// The expected markup of the tests below is the output of Jinja for the template of the
+// original, with stubs for its layout, its header and its macros.
+
+func TestFollowListPages(t *testing.T) {
+	const noIndex = ` <meta name="robots" content="noindex, nofollow">`
+	pages := []struct {
+		page string
+		// data gives the data of the page with the actors of its list.
+		data     func(templates.Layout, []*app.Actor, app.ActorsMetadata) any
+		wantHead string
+		// wantID is the id of the element of the list.
+		wantID     string
+		wantManage string
+	}{
+		{
+			page: "followers.html",
+			data: func(l templates.Layout, actors []*app.Actor, m app.ActorsMetadata) any {
+				l.FollowersCount = int64(3 * len(actors))
+				data := templates.FollowersPage{Layout: l, ActorsMetadata: m}
+				for _, actor := range actors {
+					data.Followers = append(data.Followers, &app.Follower{Actor: actor})
+				}
+				return data
+			},
+			wantHead: `<title>Alice's followers</title>` + noIndex,
+			wantID:   "followers",
+			wantManage: `<a href="https://me.example/admin/inbox?filter_by=Follow">` +
+				`Manage followers</a>`,
+		},
+		{
+			page: "following.html",
+			data: func(l templates.Layout, actors []*app.Actor, m app.ActorsMetadata) any {
+				l.FollowingCount = int64(3 * len(actors))
+				data := templates.FollowingPage{Layout: l, ActorsMetadata: m}
+				for _, actor := range actors {
+					data.Following = append(data.Following, &app.Following{Actor: actor})
+				}
+				return data
+			},
+			wantHead: `<title>Alice's follows</title>` + noIndex,
+			wantID:   "following",
+			wantManage: `<a href="https://me.example/admin/outbox?filter_by=Follow">` +
+				`Manage follows</a>`,
+		},
+	}
+	for _, tt := range pages {
+		t.Run(tt.page+" for a visitor without actors", func(t *testing.T) {
+			setConfig(t)
+			data := tt.data(pageLayout(t), nil, nil)
+
+			want := `<div id="` + tt.wantID + `"> <ul> </ul> </div>`
+			checkPageContent(t, tt.page, data, tt.wantHead, want)
+		})
+		t.Run(tt.page+" for the admin with more actors", func(t *testing.T) {
+			setConfig(t)
+			layout := pageLayout(t)
+			layout.IsAdmin = true
+			actor := savedBoxActor(t, nil)
+			metadata := app.ActorsMetadata{remoteActorID: {IsFollower: true}}
+
+			// The list has 1 of 3 actors. The box of the actor has the relation.
+			box := renderPart(t, "actor", layout.ActorBox(actor, metadata))
+			want := `<div id="` + tt.wantID + `"> <ul> <li> ` + box + ` </li> </ul> ` +
+				`<div class="box"> <p>And 2 more.</p> </div> ` +
+				`<div class="box"> <p>` + tt.wantManage + `</p> </div> </div>`
+			checkPageContent(t, tt.page, tt.data(layout, []*app.Actor{actor}, metadata),
+				tt.wantHead, want)
+		})
+	}
+}
+
+func TestCustomPage(t *testing.T) {
+	const (
+		title   = `<title>Me &amp; &lt;you&gt;</title>`
+		iconURL = localURL + "/icon.png"
+
+		profile = title +
+			` <link rel="indieauth-metadata" ` +
+			`href="https://me.example/.well-known/oauth-authorization-server">` +
+			` <link rel="authorization_endpoint" href="https://me.example/auth">` +
+			` <link rel="token_endpoint" href="https://me.example/token">` +
+			` <link rel="micropub" href="https://me.example/micropub">` +
+			` <link rel="alternate" href="https://me.example" title="ActivityPub profile" ` +
+			`type="application/activity+json">` +
+			` <meta content="profile" property="og:type" />` +
+			` <meta content="https://me.example" property="og:url" />` +
+			` <meta content="Alice's microblog" property="og:site_name" />` +
+			` <meta content="Homepage" property="og:title" />` +
+			` <meta content="Hello &amp; _welcome_" property="og:description" />`
+		twitter = ` <meta content="summary" property="twitter:card" />` +
+			` <meta content="@alice@me.example" property="profile:username" />`
+	)
+	tests := []struct {
+		name     string
+		path     string
+		iconURL  *string
+		wantHead string
+	}{
+		{
+			name: "the homepage", path: "/", iconURL: new(iconURL),
+			wantHead: profile +
+				` <meta content="https://me.example/icon.png" property="og:image" />` + twitter,
+		},
+		{
+			// The original writes content="None". The owner decided in the review of #153
+			// that the port writes no og:image.
+			name: "the homepage without an icon", path: "/",
+			wantHead: profile + twitter,
+		},
+		{name: "another page", path: "/about", iconURL: new(iconURL), wantHead: title},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			layout := requestLayout(localURL, localURL+tt.path)
+			layout.LocalActor = localActor(t, app.RawObject{
+				"summary": "<p>Hello &amp; <em>welcome</em></p>",
+			})
+			layout.IconURL = tt.iconURL
+			data := templates.CustomPage{
+				Layout:  layout,
+				Title:   "Me & <you>",
+				Content: template.HTML(`<h1 class="t">About "me"</h1>`),
+			}
+
+			checkPageContent(t, "custom_page.html", data, tt.wantHead,
+				`<div class="box"> <h1 class="t">About "me"</h1> </div>`)
+		})
+	}
+}
+
+func TestRemoteFollowPage(t *testing.T) {
+	setConfig(t)
+	data := templates.RemoteFollowPage{Layout: pageLayout(t)}
+
+	checkPageContent(t, "remote_follow.html", data,
+		`<title>Remote follow Alice</title> <meta name="robots" content="noindex, nofollow">`,
+		`<div class="box"> <h2>Remotely follow Alice</h2> `+
+			`<form class="form" action="https://me.example/remote_follow" method="POST"> `+
+			`<input type="hidden" name="csrf_token" value="csrfToken"> `+
+			`<input type="text" name="profile" placeholder="you@instance.tld" autofocus> `+
+			`<input type="submit" value="follow"> </form> </div>`)
+}
+
+func TestRemoteInteractPage(t *testing.T) {
+	setConfig(t)
+	setLocalActor(t)
+	layout := pageLayout(t)
+	object := outboxObject("Note", nil)
+	data := templates.RemoteInteractPage{Layout: layout, OutboxObject: object}
+
+	// The original shows the object with the defaults of display_object.
+	box := renderPart(t, "object", layout.ObjectBox(object))
+	checkPageContent(t, "remote_interact.html", data,
+		`<title>Interact from your instance</title> `+
+			`<meta name="robots" content="noindex, nofollow">`,
+		`<div class="box"> <h2>Interact with this object</h2> </div> `+box+
+			` <div class="box"> <form class="form" `+
+			`action="https://me.example/remote_interaction" method="POST"> `+
+			`<input type="hidden" name="csrf_token" value="csrfToken"> `+
+			`<input type="text" name="profile" placeholder="you@instance.tld" autofocus> `+
+			`<input type="hidden" name="ap_id" value="https://me.example/o/abc"> `+
+			`<input type="submit" value="interact from your instance"> </form> </div>`)
 }
