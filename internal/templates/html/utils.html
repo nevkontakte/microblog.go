@@ -2,7 +2,7 @@
 {{/*
 Each define is a macro of the original, without the prefix display_ or embed_. The defines
 post_button and get_button are all the admin_*_button macros. The data types are in
-utils.go.
+utils.go and actor.go.
 */}}
 
 {{/* The data is the token, a string. */}}
@@ -56,6 +56,163 @@ utils.go.
         {{with .IconURL}}{{template "tiny_actor_icon" .}}{{end}} {{.DisplayName}}
     </a> {{.Text}}
     <span title="{{isoformat .Published}}">{{timeago .Published}}</span>
+</div>
+{{end}}
+
+{{/* The data is an ActorBox. */}}
+{{define "actor"}}
+{{if not .Embedded}}
+<div class="ap-object">
+{{end}}
+
+<div class="actor-box h-card p-author">
+    <div class="icon-box">
+        <img src="{{.Actor.ResizedIconURL}}" alt="{{.Actor.DisplayName}}'s avatar" class="actor-icon u-photo">
+    </div>
+    <a href="{{.Actor.URL}}" class="u-url">
+        <div><strong>{{safe (clean_html .Actor.DisplayName .Actor)}}</strong></div>
+        <div class="actor-handle p-name">{{.Actor.Handle}}</div>
+    </a>
+</div>
+
+{{if and .IsAdmin .Metadata}}
+<div>
+    <nav class="flexbox actor-metadata">
+        <ul>
+            {{if .Metadata.HasBlockedLocalActor}}
+                <li>blocked you</li>
+            {{end}}
+            {{if .Metadata.IsFollowing}}
+                <li>already following</li>
+                <li>{{template "post_button" (.UndoFollowButton "unfollow")}}</li>
+                {{if not .WithDetails}}
+                    <li>{{template "get_button" (.ProfileButton .Actor.APID)}}</li>
+                {{end}}
+            {{else if .Metadata.IsFollowRequestSent}}
+                {{if .Metadata.IsFollowRequestRejected}}
+                    <li>follow request rejected</li>
+                    {{if not .Metadata.HasBlockedLocalActor}}
+                        <li>{{template "post_button" (.FollowButton .Actor.APID)}}</li>
+                    {{end}}
+                {{else}}
+                    <li>follow request sent</li>
+                    <li>{{template "post_button" (.UndoFollowButton "undo follow")}}</li>
+                {{end}}
+            {{else if not .Actor.MovedTo}}
+                <li>{{template "post_button" (.FollowButton .Actor.APID)}}</li>
+            {{end}}
+            {{if .Metadata.IsFollower}}
+                <li>follows you</li>
+                {{if and (not .Metadata.IsFollowing) (not .WithDetails)}}
+                    <li>{{template "get_button" (.ProfileButton .Actor.APID)}}</li>
+                {{end}}
+            {{else if and .Actor.IsFromDB (not .WithDetails) (not .Metadata.IsFollowing)}}
+                <li>{{template "get_button" (.ProfileButton .Actor.APID)}}</li>
+            {{end}}
+            {{if .Actor.MovedTo}}
+            <li>has moved to {{if .Metadata.MovedTo}}<a href="{{.ProfileURL .Actor.MovedTo}}">{{.Metadata.MovedTo.Handle}}</a>{{else}}<a href="{{.LookupURL .Actor.MovedTo}}">{{.Actor.MovedTo}}</a>{{end}}</li>
+            {{end}}
+            {{if .Actor.IsFromDB}}
+                {{if .IsBlocked}}
+                    <li>blocked</li>
+                    <li>{{template "post_button" (.UnblockButton .Actor.APID)}}</li>
+                {{else}}
+                    <li>{{template "post_button" (.BlockButton .Actor.APID)}}</li>
+                {{end}}
+            {{end}}
+                <li>{{template "get_button" (.DMButton .Actor.Handle)}}</li>
+                <li>{{template "get_button" (.MentionButton .Actor.Handle)}}</li>
+            {{if .PendingFollow}}
+                {{if and (not .IsFollowAccepted) (not .IsFollowRejected)}}
+                    <li>
+                        {{template "post_button" (.AcceptFollowButton .PendingFollow.ID)}}
+                    </li>
+                    <li>
+                        {{template "post_button" (.RejectFollowButton .PendingFollow.ID)}}
+                    </li>
+                {{else if .IsFollowAccepted}}
+                    <li>accepted</li>
+                {{else}}
+                    <li>rejected</li>
+                {{end}}
+            {{end}}
+            {{if .AreAnnouncesHidden}}
+                <li>{{template "post_button" (.ShowSharesButton .Actor.APID)}}</li>
+            {{else}}
+                <li>{{template "post_button" (.HideSharesButton .Actor.APID)}}</li>
+            {{end}}
+            {{if .WithDetails}}
+                <li><a href="{{.Actor.URL}}" class="label-btn">remote profile</a></li>
+            {{end}}
+        </ul>
+    </nav>
+</div>
+{{end}}
+
+{{if .WithDetails}}
+    {{if .Actor.Summary}}
+        <div class="p-note">
+            {{safe (clean_html .Actor.Summary .Actor)}}
+        </div>
+    {{end}}
+
+    {{if .Actor.Attachments}}
+    <div id="profile-props">
+        {{range .Actor.Attachments}}
+            <dl>
+                {{if $.IsPropertyValue .}}
+                <dt class="muted" title="{{.name}}">{{.name}}</dt>
+                <dd>{{safe (clean_html .value $.Actor)}}</dd>
+                {{end}}
+            </dl>
+        {{end}}
+    </div>
+    {{end}}
+{{end}}
+
+{{if not .Embedded}}
+</div>
+{{end}}
+{{end}}
+
+{{/* The data is a WebmentionReplyBox. */}}
+{{define "webmention_reply"}}
+<div class="ap-object u-comment h-cite">
+<div class="actor-box h-card p-author">
+    <div class="icon-box">
+        <img src="{{.Reply.Face.PictureURL}}" alt="{{.Reply.Face.Name}}'s avatar" class="actor-icon u-photo">
+    </div>
+    <a href="{{.Reply.Face.URL}}" class="u-url">
+        <div><strong class="p-name">{{safe (clean_html_wm .Reply.Face.Name)}}</strong></div>
+        <div class="actor-handle">{{truncate .Reply.Face.URL 64}}</div>
+    </a>
+</div>
+
+    <p class="in-reply-to">in reply to <a href="{{.Reply.InReplyTo}}" title="{{.Reply.InReplyTo}}" rel="nofollow">
+        this object
+    </a></p>
+
+    <div class="obj-content margin-top-20">
+    <div class="e-content">
+        {{safe (clean_html_wm .Reply.Content)}}
+    </div>
+    </div>
+
+    <nav class="flexbox activity-bar margin-top-20">
+    <ul>
+        <li>
+            <div><a href="{{.Reply.URL}}" rel="nofollow" class="object-permalink u-url u-uid">permalink</a></div>
+        </li>
+        <li>
+            <time class="dt-published" datetime="{{isoformat (drop_microseconds .Reply.PublishedAt)}}" title="{{isoformat (drop_microseconds .Reply.PublishedAt)}}">{{timeago .Reply.PublishedAt}}</time>
+        </li>
+        {{if .IsAdmin}}
+            <li>
+                {{template "post_button" (.ForceDeleteWebmentionButton .Reply.WebmentionID "")}}
+            </li>
+        {{end}}
+    </ul>
+    </nav>
 </div>
 {{end}}
 

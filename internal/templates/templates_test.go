@@ -639,3 +639,26 @@ func TestRenderTemplateWritesNothingOnError(t *testing.T) {
 			rec.Code, rec.Header(), rec.Body.String())
 	}
 }
+
+func TestTruncate(t *testing.T) {
+	// Each want is the output of this Python, with s the value of the case:
+	// jinja2.Environment().from_string("{{ s | truncate(10, True) }}").render(s=s)
+	tests := []struct{ name, value, want string }{
+		{
+			// 15 characters and 30 bytes: the leeway counts characters.
+			name:  "at the leeway",
+			value: strings.Repeat("é", 15),
+			want:  strings.Repeat("é", 15),
+		},
+		{
+			name:  "over the leeway",
+			value: strings.Repeat("é", 16),
+			want:  strings.Repeat("é", 7) + "...",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			checkPage(t, `{{truncate . 10}}`, tt.value, tt.want)
+		})
+	}
+}
