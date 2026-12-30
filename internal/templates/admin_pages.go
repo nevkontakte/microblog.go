@@ -11,12 +11,13 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/route"
 )
 
-// AdminStreamPage is the data of "admin_stream.html", the list of objects of the inbox.
-// The route is GET /admin/bookmarks.
+// AdminStreamPage is the data of "admin_stream.html", the list of the bookmarked objects.
+// The route is GET /admin/bookmarks. The route GET /admin/stream uses AdminInboxPage.
 type AdminStreamPage struct {
 	Layout
 
-	// Stream are the objects of the page, the newest first. The page shows the types
+	// Stream are the bookmarked objects of the inbox that are not deleted, the newest
+	// first. The route gives 20 at most. The page shows the types
 	// "Article", "Note", "Video" and "Announce", and skips the others. Each object must
 	// have its actor loaded. An "Announce" must have the object that it shares loaded: an
 	// inbox object with its actor, or an outbox object with its attachments. The page
