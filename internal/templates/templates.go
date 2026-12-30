@@ -744,7 +744,7 @@ func pollItemPct(item app.RawObject, votersCount int) (int, error) {
 }
 
 // truncate is the Jinja filter truncate(length, True): it cuts a long s, also in the
-// middle of a word. The templates use only this form, so the port has no other. length
+// middle of a word. This is the only form that the templates can call. length
 // counts characters, not bytes. truncate returns s when it has at most length+5
 // characters, and else its first length-3 characters and "...". length must be at least 3.
 func truncate(s string, length int) string {
@@ -756,6 +756,21 @@ func truncate(s string, length int) string {
 		return s
 	}
 	return string(runes[:length-len(end)]) + end
+}
+
+// truncateWords is the Jinja filter truncate(length): as truncate, but it also drops the
+// last word of the text that it keeps, which can be a part of a word. It drops no text
+// when the kept text has no space. Only a space divides the words.
+func truncateWords(s string, length int) string {
+	cut := truncate(s, length)
+	if cut == s {
+		return s
+	}
+	kept := strings.TrimSuffix(cut, "...")
+	if i := strings.LastIndex(kept, " "); i >= 0 {
+		kept = kept[:i]
+	}
+	return kept + "..."
 }
 
 // dropMicroseconds is dt.replace(microsecond=0) of Python: it returns dt without the
