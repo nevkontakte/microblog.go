@@ -24,12 +24,8 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/urlcheck"
 )
 
-// ogPropertyRegex matches the property names of Open Graph. titleSpaceRegex matches the
-// white space that Python's str.strip removes at the ends of a string.
-var (
-	ogPropertyRegex = regexp.MustCompile(`^og`)
-	titleSpaceRegex = regexp.MustCompile(`^[` + text.PySpace + `]+|[` + text.PySpace + `]+$`)
-)
+// ogPropertyRegex matches the property names of Open Graph.
+var ogPropertyRegex = regexp.MustCompile(`^og`)
 
 // errScrapTimeout is the error of ScrapOGMeta when the scrape takes more than 5 seconds.
 var errScrapTimeout = errors.New("scraping of the OG meta timed out")
@@ -114,7 +110,7 @@ func scrapOGMeta(ctx context.Context, rawURL, htmlText string) (*OpenGraphMeta, 
 	// A missing key is the None of the original.
 	raw := map[string]string{
 		"url":   rawURL,
-		"title": titleSpaceRegex.ReplaceAllString(title.String(), ""),
+		"title": text.PyStrip(title.String()),
 	}
 	// A URL that does not parse has no host (ADR 0030).
 	if parsedURL, err := url.Parse(rawURL); err == nil {

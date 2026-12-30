@@ -1,0 +1,22 @@
+{{/* Translated from app/templates/articles.html. The data is an ArticlesPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}}'s articles</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+{{template "header" .}}
+
+<ul class="h-feed" id="articles">
+<data class="p-name" value="{{.LocalActor.DisplayName}}'s articles"></data>
+{{range .Objects}}
+    <li class="h-entry">
+        {{/* BUG(port): the original writes "None" when the article has no name. */ -}}
+        <time class="muted dt-published" datetime="{{isoformat .APPublishedAtColumn}}">{{.APPublishedAtColumn.Format "Jan 02, 2006"}}</time> <a href="{{.URL}}" class="u-url u-uid p-name">{{with .Name}}{{.}}{{else}}None{{end}}</a>
+    </li>
+{{end}}
+</ul>
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

@@ -64,3 +64,28 @@ func TestSlugify(t *testing.T) {
 		})
 	}
 }
+
+func TestPyStrip(t *testing.T) {
+	// space is each character for which str.isspace() of Python 3.11 is true.
+	const space = "\t\n\v\f\r\x1c\x1d\x1e\x1f \u0085\u00a0\u1680\u2000\u2001\u2002\u2003" +
+		"\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+	// Probe: `ascii(s.strip())`, in Python 3.11.
+	tests := []struct{ name, in, want string }{
+		{
+			"each space character at the ends and inside",
+			space + "a" + space + "b" + space,
+			"a" + space + "b",
+		},
+		{"only spaces", " \t\n", ""},
+		{"zero width space and byte order mark stay", "\u200b a \ufeff", "\u200b a \ufeff"},
+		{"Mongolian vowel separator stays", "\u180e", "\u180e"},
+		{"NUL stays", "\x00a\x00", "\x00a\x00"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := text.PyStrip(tt.in); got != tt.want {
+				t.Errorf("want: text.PyStrip(%q) returns %q; got: %q", tt.in, tt.want, got)
+			}
+		})
+	}
+}

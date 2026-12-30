@@ -19,7 +19,14 @@ const PySpace = `\t\n\v\f\r\x{1c}-\x{1f}\x{85}\p{Z}`
 var (
 	nonSlugChar   = regexp.MustCompile(`[^\p{L}\p{N}_` + PySpace + `-]`)
 	slugSeparator = regexp.MustCompile(`[-` + PySpace + `]+`)
+	edgeSpace     = regexp.MustCompile(`^[` + PySpace + `]+|[` + PySpace + `]+$`)
 )
+
+// PyStrip gives the result of Python's str.strip(): s without the characters of PySpace
+// at its start and at its end.
+func PyStrip(s string) string {
+	return edgeSpace.ReplaceAllString(s, "")
+}
 
 // PyLower gives the result of Python 3.11's str.lower(). It differs from
 // strings.ToLower for U+0130 and for a capital sigma at the end of a word.

@@ -792,6 +792,7 @@ func Funcs() template.FuncMap {
 		"poll_item_pct":       pollItemPct,
 		"privacy_replace_url": privacyreplace.ReplaceURL,
 		"safe":                safe,
+		"trim":                text.PyStrip,
 		"truncate":            truncate,
 		"drop_microseconds":   dropMicroseconds,
 	}
