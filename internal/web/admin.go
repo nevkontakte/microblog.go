@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1703,6 +1705,362 @@ func (s *Server) AdminActionsUnpin(w http.ResponseWriter, r *http.Request) error
 		return fmt.Errorf("commit the unpin of %s: %w", apObjectID, err)
 	}
 	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsNew serves POST /admin/actions/new. It saves the uploads, publishes a new
+// Note, Article or Question, and redirects to the page of the new object.
+//
+// It reads these form fields:
+//   - "redirect_url" (required). The route does not use its value.
+//   - "visibility" (required), the name of an app.VisibilityEnum.
+//   - "content", "content_warning" and "in_reply_to" (optional text).
+//   - "name" (optional text), which makes an Article.
+//   - "is_sensitive" (optional boolean).
+//   - "files" (optional uploads).
+//   - "alt_<file name>", the alternative text of a file.
+//   - "poll_type" (optional), which makes a Question.
+//   - "poll_answer_1" to "poll_answer_4" and "poll_duration" (minutes), for a Question.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse,
+// and with the status 422 for an object without content. It returns a
+// *form.ValidationError for a missing or invalid field.
+//
+// It returns another error for an unknown visibility. It also does so for a Question with
+// fewer than 2 answers or without a valid duration. The failures of the uploads and of
+// app.SendCreate give an error too.
+func (s *Server) AdminActionsNew(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	parseErr := r.ParseMultipartForm(form.MaxMemory)
+	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
+		return &httperror.ServerError{
+			Status: http.StatusBadRequest,
+			Detail: "There was an error parsing the body",
+		}
+	}
+	// Starlette gives the last value of a repeated field.
+	formData := map[string]string{}
+	for key, values := range r.PostForm {
+		formData[key] = values[len(values)-1]
+	}
+	var files []*multipart.FileHeader
+	if r.MultipartForm != nil {
+		files = r.MultipartForm.File["files"]
+	}
+
+	var fieldErrors []form.FieldError
+	// A part with an empty file name is in PostForm as "". It is an empty upload, not a
+	// text value.
+	for i, value := range r.PostForm["files"] {
+		if value != "" || r.MultipartForm == nil {
+			fieldErrors = append(fieldErrors, form.FieldError{
+				Loc:  []any{"body", "files", i},
+				Msg:  "Expected UploadFile, received: <class 'str'>",
+				Type: "value_error",
+			})
+		}
+	}
+	redirectURL := formData["redirect_url"]
+	if redirectURL == "" {
+		fieldErrors = append(fieldErrors, form.FieldError{
+			Loc: []any{"body", "redirect_url"}, Msg: "field required", Type: "value_error.missing",
+		})
+	}
+	isSensitive := false
+	switch strings.ToLower(formData["is_sensitive"]) {
+	case "1", "on", "t", "true", "y", "yes":
+		isSensitive = true
+	case "", "0", "off", "f", "false", "n", "no":
+	default:
+		fieldErrors = append(fieldErrors, form.FieldError{
+			Loc:  []any{"body", "is_sensitive"},
+			Msg:  "value could not be parsed to a boolean",
+			Type: "type_error.bool",
+		})
+	}
+	visibility := formData["visibility"]
+	if visibility == "" {
+		fieldErrors = append(fieldErrors, form.FieldError{
+			Loc: []any{"body", "visibility"}, Msg: "field required", Type: "value_error.missing",
+		})
+	}
+	if len(fieldErrors) > 0 {
+		return &form.ValidationError{Errors: fieldErrors}
+	}
+
+	content := formData["content"]
+	contentWarning := formData["content_warning"]
+	if content == "" && contentWarning == "" {
+		return &httperror.ServerError{
+			Status: http.StatusUnprocessableEntity,
+			Detail: "Error: object must have a content",
+		}
+	}
+
+	// Do like Mastodon, if there's only a CW with no content and some attachments,
+	// swap the CW and the content
+	if content == "" && contentWarning != "" && len(files)+len(r.PostForm["files"]) >= 1 {
+		content = contentWarning
+		isSensitive = true
+		contentWarning = ""
+	}
+
+	if content == "" {
+		return &httperror.ServerError{
+			Status: http.StatusUnprocessableEntity,
+			Detail: "Error: objec must have a content",
+		}
+	}
+
+	// XXX: for some reason, no files restuls in an empty single file
+	var uploads []app.UploadWithName
+	if len(files) >= 1 {
+		for _, f := range files {
+			upload, err := app.SaveUpload(ctx, dbSession, f)
+			if err != nil {
+				return fmt.Errorf("save the upload %q of the new object: %w", f.Filename, err)
+			}
+			var alt *string
+			if value, ok := formData["alt_"+f.Filename]; ok {
+				alt = &value
+			}
+			uploads = append(uploads, app.UploadWithName{
+				Upload: upload, Filename: f.Filename, Alt: alt,
+			})
+		}
+	}
+
+	apType := "Note"
+
+	var pollDuration time.Duration
+	var pollAnswers []string
+	pollType := formData["poll_type"]
+	name := formData["name"]
+	if pollType != "" {
+		apType = "Question"
+		pollAnswers = []string{}
+		for _, i := range []string{"1", "2", "3", "4"} {
+			if answer := formData["poll_answer_"+i]; answer != "" {
+				pollAnswers = append(pollAnswers, answer)
+			}
+		}
+
+		if len(pollAnswers) < 2 {
+			// BUG(port): bad form input gives a 500, and the saved uploads stay.
+			return errors.New("Question must have at least 2 answers")
+		}
+
+		// BUG(port): a missing or invalid poll_duration gives a 500.
+		minutes, err := strconv.Atoi(strings.TrimSpace(formData["poll_duration"]))
+		if err != nil {
+			return fmt.Errorf("parse the poll_duration of the new Question: %w", err)
+		}
+		pollDuration = time.Duration(minutes) * time.Minute
+	} else if name != "" {
+		apType = "Article"
+	}
+
+	switch app.VisibilityEnum(visibility) {
+	case app.VisibilityPublic, app.VisibilityUnlisted, app.VisibilityFollowersOnly,
+		app.VisibilityDirect:
+	default:
+		// BUG(port): an unknown visibility gives a 500 (KeyError in the original).
+		return fmt.Errorf("read the visibility of the new %s: unknown name %q", apType, visibility)
+	}
+	opts := app.SendCreateOptions{
+		IsSensitive:  contentWarning != "" || isSensitive,
+		PollAnswers:  pollAnswers,
+		PollDuration: pollDuration,
+	}
+	if contentWarning != "" {
+		opts.ContentWarning = &contentWarning
+	}
+	if pollType != "" {
+		opts.PollType = &pollType
+	}
+	if name != "" {
+		opts.Name = &name
+	}
+	var inReplyTo *string
+	if value := formData["in_reply_to"]; value != "" {
+		inReplyTo = &value
+	}
+	publicID, _, err := app.SendCreate(
+		ctx, dbSession, apType, content, uploads, inReplyTo, app.VisibilityEnum(visibility), opts)
+	if err != nil {
+		return fmt.Errorf("send the new %s: %w", apType, err)
+	}
+	response.Redirect(w, route.URL(r, route.OutboxByPublicID, "public_id", publicID),
+		http.StatusFound)
+	return nil
+}
+
+// AdminActionsVote serves POST /admin/actions/vote. It votes on a poll, then redirects.
+// It reads these form fields:
+//   - "redirect_url" (required), the target of the redirect.
+//   - "in_reply_to" (required), the ID of the poll.
+//   - "name", the chosen answers. It takes each value.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It returns a *form.ValidationError for a missing field, and the errors of app.SendVote.
+func (s *Server) AdminActionsVote(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	parseErr := r.ParseMultipartForm(form.MaxMemory)
+	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
+		return &httperror.ServerError{
+			Status: http.StatusBadRequest,
+			Detail: "There was an error parsing the body",
+		}
+	}
+	// Starlette gives the last value of a repeated field.
+	formData := map[string]string{}
+	for key, values := range r.PostForm {
+		formData[key] = values[len(values)-1]
+	}
+	var fieldErrors []form.FieldError
+	redirectURL := formData["redirect_url"]
+	if redirectURL == "" {
+		fieldErrors = append(fieldErrors, form.FieldError{
+			Loc: []any{"body", "redirect_url"}, Msg: "field required", Type: "value_error.missing",
+		})
+	}
+	inReplyTo := formData["in_reply_to"]
+	if inReplyTo == "" {
+		fieldErrors = append(fieldErrors, form.FieldError{
+			Loc: []any{"body", "in_reply_to"}, Msg: "field required", Type: "value_error.missing",
+		})
+	}
+	if len(fieldErrors) > 0 {
+		return &form.ValidationError{Errors: fieldErrors}
+	}
+
+	// SendVote stores the names as a JSON list, so the slice must not be nil.
+	names := append([]string{}, r.PostForm["name"]...)
+	slog.InfoContext(ctx, fmt.Sprintf("names=%q", names))
+	if _, err := app.SendVote(ctx, dbSession, inReplyTo, names); err != nil {
+		return fmt.Errorf("vote in the poll %s: %w", inReplyTo, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// Login serves GET /admin/login. It shows the password form, or redirects a logged-in
+// user to the admin stream. It reads the session cookie and the query parameter
+// "redirect", the target after the login. It returns the errors of the database, of the
+// CSRF token and of the page.
+func (s *Server) Login(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+
+	if templates.IsCurrentUserAdmin(r) {
+		response.Redirect(w, route.URL(r, route.AdminStream), http.StatusFound)
+		return nil
+	}
+
+	layout, err := templates.NewLayout(ctx, r)
+	if err != nil {
+		return fmt.Errorf("make the layout of the login page: %w", err)
+	}
+	// Starlette gives the last value of a repeated parameter.
+	var redirect string
+	if values := r.URL.Query()["redirect"]; len(values) > 0 {
+		redirect = values[len(values)-1]
+	}
+	err = s.Templates.RenderTemplate(w, "login.html",
+		templates.LoginPage{Layout: layout, Redirect: redirect}, http.StatusOK, nil)
+	if err != nil {
+		return fmt.Errorf("show the login page: %w", err)
+	}
+	return nil
+}
+
+// LoginValidation serves POST /admin/login. It checks the password, sets the session
+// cookie and redirects. It reads the form fields "password" (required) and "redirect",
+// the target of the redirect. The default target is the admin stream. A wrong password
+// gives the login page with the status 403.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse,
+// and a *form.ValidationError for a missing password. It returns other errors for an
+// invalid password hash in the configuration. The failures of the database, of the tokens
+// and of the page give an error too.
+func (s *Server) LoginValidation(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+
+	parseErr := r.ParseMultipartForm(form.MaxMemory)
+	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
+		return &httperror.ServerError{
+			Status: http.StatusBadRequest,
+			Detail: "There was an error parsing the body",
+		}
+	}
+	// Starlette gives the last value of a repeated field.
+	formData := map[string]string{}
+	for key, values := range r.PostForm {
+		formData[key] = values[len(values)-1]
+	}
+	password := formData["password"]
+	if password == "" {
+		return &form.ValidationError{Errors: []form.FieldError{{
+			Loc: []any{"body", "password"}, Msg: "field required", Type: "value_error.missing",
+		}}}
+	}
+
+	ok, err := config.VerifyPassword(password)
+	if err != nil {
+		return fmt.Errorf("verify the password of the login: %w", err)
+	}
+	if !ok {
+		slog.WarnContext(ctx, "Invalid password")
+		layout, err := templates.NewLayout(ctx, r)
+		if err != nil {
+			return fmt.Errorf("make the layout of the refused login: %w", err)
+		}
+		// BUG(port): the redirect comes from the query and not from the form, so a wrong
+		// password can lose the target.
+		var redirect string
+		if values := r.URL.Query()["redirect"]; len(values) > 0 {
+			redirect = values[len(values)-1]
+		}
+		err = s.Templates.RenderTemplate(w, "login.html",
+			templates.LoginPage{Layout: layout, Error: "Invalid password", Redirect: redirect},
+			http.StatusForbidden, nil)
+		if err != nil {
+			return fmt.Errorf("show the refused login page: %w", err)
+		}
+		return nil
+	}
+
+	session, err := config.SessionSerializer.Dumps(map[string]any{"is_logged_in": true})
+	if err != nil {
+		return fmt.Errorf("sign the session of the login: %w", err)
+	}
+	if err := response.SetCookie(w, "session", session); err != nil {
+		return fmt.Errorf("set the session of the login: %w", err)
+	}
+	// BUG(port): the redirect target is not checked, so it can be another site.
+	redirectURL := formData["redirect"]
+	if redirectURL == "" {
+		redirectURL = route.URL(r, route.AdminStream)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+
+	return nil
+}
+
+// Logout serves GET /admin/logout. It sets the session cookie to a logged-out session and
+// redirects to the homepage. It returns the errors of the token and of the cookie.
+func (s *Server) Logout(w http.ResponseWriter, r *http.Request) error {
+	session, err := config.SessionSerializer.Dumps(map[string]any{"is_logged_in": false})
+	if err != nil {
+		return fmt.Errorf("sign the session of the logout: %w", err)
+	}
+	if err := response.SetCookie(w, "session", session); err != nil {
+		return fmt.Errorf("set the session of the logout: %w", err)
+	}
+	response.Redirect(w, route.URL(r, route.Index), http.StatusFound)
 	return nil
 }
 
