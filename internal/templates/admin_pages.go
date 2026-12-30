@@ -164,7 +164,7 @@ type DirectMessageThread struct {
 }
 
 // AdminNewPage is the data of "admin_new.html", the page where the admin writes a post.
-// The route is admin_new.
+// The route is GET /admin/new.
 type AdminNewPage struct {
 	Layout
 
@@ -175,18 +175,20 @@ type AdminNewPage struct {
 	InReplyToObject app.AnyboxObject
 	// Content is the first text of the post, as plain text. For a reply it has the handles
 	// of the actors to mention, each with a space after it. Otherwise it is the
-	// "with_content" query parameter and a space, or "" when the request has none.
+	// "with_content" query parameter and a space, or "" when the parameter is missing or
+	// empty.
 	Content string
 	// ContentWarning is the content warning of the post. It is the summary of
-	// InReplyToObject, or nil when there is no such object or it has no summary.
-	ContentWarning *string
+	// InReplyToObject, or "" when there is no such object or its summary is missing or
+	// empty.
+	ContentWarning string
 	// VisibilityChoices has one choice for each app.VisibilityEnum, in the order of the
 	// enum of the original.
 	VisibilityChoices []VisibilityChoice
 	// Visibility is the "with_visibility" query parameter, the name of an
-	// app.VisibilityEnum as "DIRECT", or nil when the request has none. It can be any
+	// app.VisibilityEnum as "DIRECT", or "" when the request has none. It can be any
 	// string of the client. Another string selects no choice.
-	Visibility *string
+	Visibility string
 	// Emojis are the parts of config.Emojis between single spaces. A part is normally one
 	// Unicode emoji, but it can be any text of the configuration, also "".
 	Emojis []string
@@ -242,19 +244,10 @@ func (p AdminNewPage) InReplyTo() string {
 // name is Visibility, or the visibility of InReplyToObject. So two choices can be
 // selected, and the browser then shows the last one.
 func (p AdminNewPage) IsSelected(name app.VisibilityEnum) bool {
-	if p.Visibility != nil && *p.Visibility == string(name) {
+	if p.Visibility == string(name) {
 		return true
 	}
 	return p.InReplyToObject != nil && p.InReplyToObject.Visibility() == name
-}
-
-// ContentWarningValue returns the string that ContentWarning points to, or "" when it is
-// nil. A template takes a pointer to "" as true, where the original takes "" as false.
-func (p AdminNewPage) ContentWarningValue() string {
-	if p.ContentWarning == nil {
-		return ""
-	}
-	return *p.ContentWarning
 }
 
 // PollAnswers returns the numbers of the answer fields of a poll. A Go template has no
