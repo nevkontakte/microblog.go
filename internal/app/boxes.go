@@ -34,7 +34,7 @@ import (
 // the user can review each follow request. config.Cfg.DisabledNotifications holds the
 // disabled types as the names of the types in lower case, for example "undo_like".
 func IsNotificationEnabled(notificationType NotificationType) bool {
-	value := strings.ToLower(string(notificationType))
+	value := notificationType.Value()
 	if value == "pending_incoming_follower" {
 		// This one cannot be disabled as it would prevent manually reviewing
 		// follow requests.

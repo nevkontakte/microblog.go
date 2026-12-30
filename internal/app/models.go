@@ -1065,6 +1065,12 @@ const (
 	NotificationTypeUnblock NotificationType = "UNBLOCK"
 )
 
+// Value returns the value of the member in the original: its name in lower case, as
+// "new_follower". The configuration and the templates use the value.
+func (t NotificationType) Value() string {
+	return strings.ToLower(string(t))
+}
+
 // Notification is a notification for the user.
 type Notification struct {
 	ID               int64             `db:"id"`

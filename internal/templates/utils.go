@@ -345,6 +345,23 @@ func (l Layout) ActorAction(
 		return ActorAction{}, fmt.Errorf("show the action of %s: the actor is not loaded",
 			object.APIDColumn)
 	}
+	// An InboxObject reads the time from its column, so there is always a time.
+	published, _, err := object.APPublishedAt()
+	if err != nil {
+		return ActorAction{}, fmt.Errorf("read the time of %s: %w", object.APIDColumn, err)
+	}
+	line, err := l.actorActionAt(actor, text, withIcon, published)
+	if err != nil {
+		return ActorAction{}, fmt.Errorf("show the action of %s: %w", object.APIDColumn, err)
+	}
+	return line, nil
+}
+
+// actorActionAt returns the line that says that actor did text at the time published.
+// actor must not be nil. withIcon and the errors are as in ActorAction.
+func (l Layout) actorActionAt(
+	actor app.BaseActor, text string, withIcon bool, published time.Time,
+) (ActorAction, error) {
 	name, err := actor.DisplayName()
 	if err != nil {
 		return ActorAction{}, fmt.Errorf("read the display name of %s: %w", actor.APID(), err)
@@ -359,11 +376,6 @@ func (l Layout) ActorAction(
 		if err != nil {
 			return ActorAction{}, fmt.Errorf("get the icon of %s: %w", actor.APID(), err)
 		}
-	}
-	// An InboxObject reads the time from its column, so there is always a time.
-	published, _, err := object.APPublishedAt()
-	if err != nil {
-		return ActorAction{}, fmt.Errorf("read the time of %s: %w", object.APIDColumn, err)
 	}
 	return ActorAction{
 		ProfileURL:  l.ProfileURL(actor.APID()),
