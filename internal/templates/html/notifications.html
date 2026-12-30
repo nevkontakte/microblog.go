@@ -1,0 +1,120 @@
+{{/* Translated from app/templates/notifications.html. The data is a NotificationsPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Notifications</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+    <div class="box">
+    <h2>Notifications</h2>
+    </div>
+    <div id="notifications">
+    {{- range .Notifications}}
+    <div>
+        {{- $type := $.TypeValue .}}
+        {{- if eq $type "new_follower"}}
+            {{template "notif_actor_action" ($.ActorLine . "followed you" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{- else if eq $type "pending_incoming_follower"}}
+            {{template "notif_actor_action" ($.ActorLine . "sent a follow request" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{else if eq $type "rejected_follower"}}
+        {{else if eq $type "unfollow"}}
+            {{template "notif_actor_action" ($.ActorLine . "unfollowed you" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{- else if eq $type "follow_request_accepted"}}
+            {{template "notif_actor_action" ($.ActorLine . "accepted your follow request" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{- else if eq $type "follow_request_rejected"}}
+            {{template "notif_actor_action" ($.ActorLine . "rejected your follow request" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{else if eq $type "blocked"}}
+            {{template "notif_actor_action" ($.ActorLine . "blocked you" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{else if eq $type "unblocked"}}
+            {{template "notif_actor_action" ($.ActorLine . "unblocked you" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{else if eq $type "block"}}
+            {{template "notif_actor_action" ($.ActorLine . "was blocked" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{else if eq $type "unblock"}}
+            {{template "notif_actor_action" ($.ActorLine . "was unblocked" false)}}
+            {{template "actor" ($.NotificationActorBox . $.ActorsMetadata)}}
+        {{- else if and (eq $type "move") .InboxObject}}
+            {{/* For a move, the actor of the notification is the target, and the inbox
+            object is the Move activity. The box of the target has no actions, because the
+            original passes no actors_metadata. */}}
+            {{template "actor_action" ($.MoveLine .)}}
+            {{template "actor" ($.NotificationActorBox . nil)}}
+        {{else if eq $type "like"}}
+            {{template "notif_actor_action" ($.ActorLine . "liked a post" true)}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "undo_like"}}
+            {{template "notif_actor_action" ($.ActorLine . "unliked a post" true)}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "announce"}}
+            {{template "notif_actor_action" ($.ActorLine . "shared a post" true)}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "undo_announce"}}
+            {{template "notif_actor_action" ($.ActorLine . "unshared a post" true)}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "mention"}}
+            {{template "notif_actor_action" ($.ActorLine . "mentioned you" false)}}
+            {{with .InboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "new_webmention"}}
+            {{template "webmention_notice" ($.WebmentionNotice . "new")}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "updated_webmention"}}
+            {{template "webmention_notice" ($.WebmentionNotice . "updated")}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else if eq $type "deleted_webmention"}}
+            {{template "webmention_notice" ($.WebmentionNotice . "deleted")}}
+            {{with .OutboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+        {{else}}
+        <div class="actor-action">
+            {{/* Python 3.11 writes the class and the name of the member. */}}
+            Implement NotificationType.{{.NotificationType}}
+        </div>
+        {{- end}}
+    </div>
+    {{- end}}
+    </div>
+
+{{if .NextCursor}}
+<div class="box">
+    <p>
+        <a href="{{.MoreURL}}">
+            See more{{if .MoreUnreadCount}} ({{.MoreUnreadCount}} unread left){{end}}
+        </a>
+    </p>
+</div>
+{{end}}
+
+{{template "footer" .}}
+
+{{/* The data is a NotificationActorAction. */}}
+{{define "notif_actor_action"}}
+<div class="actor-action">
+    <a href="{{.ProfileURL}}">
+        {{with .IconURL}}{{template "tiny_actor_icon" .}}{{end}} {{.DisplayName}}</a> {{.Text}}
+    <span title="{{isoformat .Published}}">{{timeago .Published}}</span>
+    {{if .IsNew}}
+        <span class="new">new</span>
+    {{end}}
+</div>
+{{end}}
+
+{{/* The data is a WebmentionNotice. */}}
+{{define "webmention_notice"}}
+<div class="actor-action" title="{{isoformat .Published}}">
+    {{.Verb}} webmention from 
+    {{with .Author}}
+        {{/* BUG(port): the original writes facepile_item.actor_url, which does not exist.
+        So the link to the author is empty. */}}
+        <a href="">{{.ActorName}}</a>
+    {{end}}
+    <a class="bold" href="{{.Source}}">{{.Source}}</a>
+</div>
+{{end}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

@@ -7,9 +7,12 @@ package templates
 import (
 	"fmt"
 	"html/template"
+	"strings"
+	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/route"
+	"github.com/nevkontakte/microblog.go/internal/webmention"
 )
 
 // AdminStreamPage is the data of "admin_stream.html", the list of the bookmarked objects.
@@ -254,6 +257,133 @@ func (p AdminNewPage) IsSelected(name app.VisibilityEnum) bool {
 // list literal.
 func (p AdminNewPage) PollAnswers() []int {
 	return []int{1, 2, 3, 4}
+}
+
+// NotificationsPage is the data of "notifications.html", the list of the notifications of
+// the admin.
+type NotificationsPage struct {
+	Layout
+
+	// Notifications are the notifications of the page, the newest first. It can be empty.
+	// Each one must have its related objects loaded: the Actor, the InboxObject with its
+	// actor, the OutboxObject with its attachments, and the Webmention. A related object
+	// that does not exist stays nil.
+	Notifications []*app.Notification
+	// ActorsMetadata holds the relations of the actors of Notifications, by the ID of the
+	// actor. It can be nil.
+	ActorsMetadata app.ActorsMetadata
+	// NextCursor is the cursor of the next page, or "" when there is no next page.
+	NextCursor string
+	// MoreUnreadCount is the number of new notifications on the pages after this one. It
+	// is 0 when there is no next page.
+	MoreUnreadCount int64
+}
+
+// TypeValue returns notification_type.value of the original: the name of the type of
+// notification in lower case, as "new_follower". It returns an error when notification has
+// no type, where the original fails too.
+func (p NotificationsPage) TypeValue(notification *app.Notification) (string, error) {
+	if notification.NotificationType == nil {
+		return "", fmt.Errorf("read the type of the notification %d: it has none", notification.ID)
+	}
+	return strings.ToLower(string(*notification.NotificationType)), nil
+}
+
+// NotificationActorAction is the data of the template "notif_actor_action", the macro
+// notif_actor_action: a line that says what the actor of a notification did.
+type NotificationActorAction struct {
+	ActorAction
+
+	// IsNew marks a notification that the admin did not see before.
+	IsNew bool
+}
+
+// ActorLine returns the line that says that the actor of notification did text. withIcon
+// shows the icon of the actor. It returns an error when notification has no loaded actor,
+// and in the cases of Layout.ActorAction.
+func (p NotificationsPage) ActorLine(
+	notification *app.Notification, text string, withIcon bool,
+) (NotificationActorAction, error) {
+	if notification.Actor == nil {
+		return NotificationActorAction{}, fmt.Errorf(
+			"show the line of the notification %d: the actor is not loaded", notification.ID)
+	}
+	line, err := p.actorActionAt(notification.Actor, text, withIcon, notification.CreatedAt)
+	if err != nil {
+		return NotificationActorAction{}, fmt.Errorf(
+			"show the line of the notification %d: %w", notification.ID, err)
+	}
+	return NotificationActorAction{ActorAction: line, IsNew: notification.IsNew}, nil
+}
+
+// MoveLine returns the line that says that the actor of a "move" notification has moved.
+// The actor of the line is the actor of the Move activity, which is the old account. The
+// time is the time of notification. InboxObject must not be nil. It returns an error when
+// the activity has no loaded actor, and in the cases of Layout.ActorAction.
+func (p NotificationsPage) MoveLine(notification *app.Notification) (ActorAction, error) {
+	actor := notification.InboxObject.Actor()
+	if actor == nil {
+		return ActorAction{}, fmt.Errorf(
+			"show the move of the notification %d: the old actor is not loaded", notification.ID)
+	}
+	line, err := p.actorActionAt(actor, "has moved to", true, notification.CreatedAt)
+	if err != nil {
+		return ActorAction{}, fmt.Errorf(
+			"show the move of the notification %d: %w", notification.ID, err)
+	}
+	return line, nil
+}
+
+// NotificationActorBox returns the box of the actor of notification, with the relations
+// that metadata holds for it. metadata can be nil. The box of a pending follow request
+// also has the request. It returns an error when notification has no loaded actor.
+func (p NotificationsPage) NotificationActorBox(
+	notification *app.Notification, metadata app.ActorsMetadata,
+) (ActorBox, error) {
+	if notification.Actor == nil {
+		return ActorBox{}, fmt.Errorf(
+			"show the actor of the notification %d: the actor is not loaded", notification.ID)
+	}
+	box := p.ActorBox(notification.Actor, metadata)
+	if t := notification.NotificationType; t != nil &&
+		*t == app.NotificationTypePendingIncomingFollower {
+		box.PendingFollow = notification
+	}
+	return box, nil
+}
+
+// WebmentionNotice is the data of the template "webmention_notice": the line of a
+// notification about a Webmention.
+type WebmentionNotice struct {
+	// Verb says what happened to the Webmention: "new", "updated" or "deleted".
+	Verb string
+	// Published is the time of the notification.
+	Published time.Time
+	// Source is the URL of the page that sent the Webmention, or "" when the Webmention is
+	// not loaded.
+	Source string
+	// Author is the author of the source page, or nil when the page names none.
+	Author *webmention.Webmention
+}
+
+// WebmentionNotice returns the line of notification. verb is as WebmentionNotice.Verb.
+func (p NotificationsPage) WebmentionNotice(
+	notification *app.Notification, verb string,
+) WebmentionNotice {
+	notice := WebmentionNotice{Verb: verb, Published: notification.CreatedAt}
+	if mention := notification.Webmention; mention != nil {
+		notice.Source, notice.Author = mention.Source, mention.AsFacepileItem()
+	}
+	return notice
+}
+
+// MoreURL returns the URL of the "See more" link, relative to the URL of the page.
+// NextCursor must not be "".
+func (p NotificationsPage) MoreURL() string {
+	// BUG(port): the original writes request.url._path before the "?". The URL object of
+	// Starlette has no such attribute, so the original writes "" and the link is relative.
+	// As in the original, the cursor is not encoded.
+	return "?cursor=" + p.NextCursor
 }
 
 // PORT STATUS: confidence=high todos=0
