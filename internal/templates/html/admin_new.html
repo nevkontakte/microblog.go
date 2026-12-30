@@ -1,0 +1,99 @@
+{{/* Translated from app/templates/admin_new.html. The data is an AdminNewPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - New</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{if .InReplyToObject}}
+<div class="actor-action">In reply to:</div>
+{{template "object" (.ObjectBox .InReplyToObject)}}
+{{end}}
+
+<div class="box">
+<nav class="flexbox">
+<ul>
+{{range .TypeLinks}}
+<li>{{template "nav_link" .}}
+    </li>
+{{end}}
+</ul>
+</nav>
+
+
+<form class="form admin-new" action="{{.URLFor "admin_actions_new"}}" enctype="multipart/form-data" method="POST">
+    {{template "csrf_token" .CSRFToken}}
+    {{template "redirect_url" (.RedirectURL "")}}
+    <p>
+    <select name="visibility">
+        {{range .VisibilityChoices}}
+        <option value="{{.Name}}" {{if $.IsSelected .Name}}selected{{end}}>{{.DisplayName}}</option>
+        {{end}}
+    </select>
+    </p>
+
+    {{if eq .FormType "Article"}}
+    <p>
+        <input type="text" class="width-95" name="name" placeholder="Title">
+    </p>
+    {{end}}
+
+    {{/* The original shows each emoji as an image. The port writes it as text (ADR 0079).
+    The original also writes the text of the setting as HTML. The port escapes it, so that
+    the setting cannot add markup to the page.
+
+    TODO(port): new.js reads the alt attribute of the clicked emoji. Here a Unicode emoji
+    is a span without an img, so the port of new.js must insert the text of such a span. */}}
+    {{range .Emojis}}
+    <span class="ji">{{.}}</span>
+    {{end}}
+    {{range .CustomEmojis}}
+    <span class="ji"><img src="{{.URL}}" alt="{{.Name}}" title="{{.Name}}" class="custom-emoji"></span>
+    {{end}}
+
+    <textarea name="content" rows="10" cols="50" autofocus="autofocus" designMode="on" placeholder="Hey!">{{.Content}}</textarea>
+
+    {{if eq .FormType "Question"}}
+        <p>
+            <select name="poll_type">
+                <option value="oneOf">single choice</option>
+                <option value="anyOf">multiple choices</option>
+            </select>
+        </p>
+        <p>
+            <select name="poll_duration">
+                <option value="5">ends in 5 minutes</option>
+                <option value="30">ends in 30 minutes</option>
+                <option value="60">ends in 1 hour</option>
+                <option value="360">ends in 6 hours</option>
+                <option value="1440">ends in 1 day</option>
+            </select>
+        </p>
+        {{range .PollAnswers}}
+            <p>
+            <input type="text" name="poll_answer_{{.}}" class="width-95" placeholder="Option {{.}}, leave empty to disable">
+            </p>
+        {{end}}
+    {{end}}
+
+    <p>
+    <input type="text" name="content_warning" placeholder="content warning (will mark the post as sensitive)"{{with .ContentWarning}} value="{{.}}"{{end}} class="width-95">
+    </p>
+    <p>
+        <input type="checkbox" name="is_sensitive" id="is_sensitive"> <label for="is_sensitive">Mark attachment(s) as sensitive</label>
+    </p>
+    <input type="hidden" name="in_reply_to" value="{{.InReplyTo}}">
+    <p>
+        <input id="files" name="files" type="file" class="width-95" multiple>
+    </p>
+    <div id="alts"></div>
+    <p>
+        <input type="submit" value="Publish">
+    </p>
+</form>
+</div>
+<script src="{{.BaseURL}}/static/new.js?v={{.JSHash}}"></script>
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=1 */}}
