@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
-	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/html2text"
+	"github.com/nevkontakte/microblog.go/internal/text"
 )
 
 // ErrorPage is the data of "error.html", the page of an HTTP error.
@@ -143,7 +143,9 @@ type ObjectPage struct {
 	Layout
 
 	// RepliesTree is the tree of the conversation. It is never nil. The objects in it are as
-	// ObjectBox.Object needs them. One node has IsRequested set, the object of the page. The
+	// ObjectBox.Object needs them. The node of the object of the page has IsRequested set.
+	// The tree can have no such node: for a visitor who is not the admin, the tree has only
+	// public and unlisted objects, also when the page shows an object for the followers. The
 	// public pages also add the replies from Webmentions to the children of the root.
 	RepliesTree *app.ReplyTreeNode
 	// OutboxObject is the object of a public page. It is nil on the admin page of an object,
@@ -172,16 +174,17 @@ func (p ObjectPage) ObjectName() (string, error) {
 
 // Excerpt is the variable excerpt of the original: the start of the text of OutboxObject,
 // for the title and the description of the page. The text comes from the content of the
-// object, or from its summary when it has no content. OutboxObject must not be nil.
+// object, or from its summary when the content is missing or "". OutboxObject must not
+// be nil.
 //
-// It returns an error when the object has no content and no summary, and the errors of
-// BaseObject.Content and BaseObject.Summary.
+// It returns an error when the content is missing or "" and the summary is missing. It
+// also returns the errors of BaseObject.Content and BaseObject.Summary.
 func (p ObjectPage) Excerpt() (string, error) {
 	source, err := p.OutboxObject.Content()
 	if err != nil {
 		return "", fmt.Errorf("read the content for the excerpt: %w", err)
 	}
-	if source == nil {
+	if source == nil || *source == "" {
 		source, err = p.OutboxObject.Summary()
 		if err != nil {
 			return "", fmt.Errorf("read the summary for the excerpt: %w", err)
@@ -192,12 +195,7 @@ func (p ObjectPage) Excerpt() (string, error) {
 		return "", fmt.Errorf("make the excerpt of the object %s: it has no content and no summary",
 			p.OutboxObject.APIDColumn)
 	}
-	// This is str.strip() of Python. It also removes U+001C to U+001F, which
-	// unicode.IsSpace does not include.
-	excerpt := strings.TrimFunc(html2text.Convert(*source), func(r rune) bool {
-		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
-	})
-	return truncateWords(excerpt, 50), nil
+	return truncateWords(text.PyStrip(html2text.Convert(*source)), 50), nil
 }
 
 // ReplyNode is the data of the template "replies_tree", the macro display_replies_tree:
