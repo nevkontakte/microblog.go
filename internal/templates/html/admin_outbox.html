@@ -1,0 +1,36 @@
+{{/* Translated from app/templates/admin_outbox.html. The data is an AdminOutboxPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Outbox</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+{{template "box_filters" (.BoxFilters "admin_outbox")}}
+
+{{range .Outbox}}
+
+    {{if eq .APTypeColumn "Announce"}}
+        <div class="actor-action">You shared <span title="{{isoformat .APPublishedAtColumn}}">{{timeago .APPublishedAtColumn}}</span></div>
+        {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+    {{else if eq .APTypeColumn "Like"}}
+        <div class="actor-action">You liked <span title="{{isoformat .APPublishedAtColumn}}">{{timeago .APPublishedAtColumn}}</span></div>
+        {{with .RelatesToAnyboxObject}}{{template "object" ($.ObjectBox .)}}{{end}}
+    {{else if eq .APTypeColumn "Follow"}}
+        <div class="actor-action">You followed <span title="{{isoformat .APPublishedAtColumn}}">{{timeago .APPublishedAtColumn}}</span></div>
+        {{template "actor" ($.FollowedActorBox .)}}
+    {{else if or (eq .APTypeColumn "Article") (eq .APTypeColumn "Note") (eq .APTypeColumn "Video") (eq .APTypeColumn "Question")}}
+        {{template "object" ($.ObjectBox .)}}
+    {{end}}
+
+{{end}}
+
+{{if .NextCursor}}
+<div class="box">
+    <p><a href="{{.SeeMoreURL}}">See more</a></p>
+</div>
+{{end}}
+
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
