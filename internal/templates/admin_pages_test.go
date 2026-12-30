@@ -1,6 +1,7 @@
 package templates_test
 
 import (
+	"io"
 	"regexp"
 	"strings"
 	"testing"
@@ -845,6 +846,422 @@ func TestAdminNewPageFieldsOfTheType(t *testing.T) {
 			if diff := cmp.Diff(tt.wantAfter, after); diff != "" {
 				t.Errorf("Templates.Execute(\"admin_new.html\") fields after the text "+
 					"returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// notifiedAt is the time of each notification. The words of timeago for this time do not
+// change before the year 2060.
+var notifiedAt = time.Date(1980, time.January, 2, 3, 4, 5, 0, time.UTC)
+
+// notification gives a notification of the type notificationType about the actor of
+// savedBoxActor, with the name "Alice R.".
+func notification(t testing.TB, notificationType app.NotificationType) *app.Notification {
+	t.Helper()
+	return &app.Notification{
+		ID:               7,
+		CreatedAt:        notifiedAt,
+		NotificationType: &notificationType,
+		Actor:            savedBoxActor(t, app.RawObject{"name": "Alice R."}),
+	}
+}
+
+// notificationsPage gives the NotificationsPage of the admin with the notifications list.
+func notificationsPage(t testing.TB, list ...*app.Notification) templates.NotificationsPage {
+	t.Helper()
+	layout := pageLayout(t)
+	layout.IsAdmin = true
+	return templates.NotificationsPage{Layout: layout, Notifications: list}
+}
+
+// The expected markup of the pages below is the output of Jinja for the template of the
+// original, with each run of white space as one space.
+
+func TestNotificationsPageList(t *testing.T) {
+	const list = `<div id="notifications"> </div>`
+	tests := []struct {
+		name       string
+		nextCursor string
+		unread     int64
+		want       string
+	}{
+		{name: "one page", want: list},
+		{
+			name:       "a next page",
+			nextCursor: "abc=",
+			want: list + ` <div class="box"> <p> <a href="?cursor=abc="> ` +
+				`See more </a> </p> </div>`,
+		},
+		{
+			name:       "a next page with unread notifications",
+			nextCursor: "abc=",
+			unread:     2,
+			want: list + ` <div class="box"> <p> <a href="?cursor=abc="> ` +
+				`See more (2 unread left) </a> </p> </div>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			data := notificationsPage(t)
+			data.NextCursor, data.MoreUnreadCount = tt.nextCursor, tt.unread
+
+			got := executePage(t, "notifications.html", data)
+
+			checkFragments(t, `Templates.Execute("notifications.html")`, got, []string{
+				`<title>Alice - Notifications</title> </head>`,
+				`<div id="admin">`,
+			}, nil)
+			const heading = `<div class="box"> <h2>Notifications</h2> </div>`
+			content := between(t, got, heading, "</main>")
+			if diff := cmp.Diff(tt.want, content); diff != "" {
+				t.Errorf("Templates.Execute(\"notifications.html\") content returned diff "+
+					"(-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNotificationsPageEntries(t *testing.T) {
+	const (
+		oldActorID = "https://old.example/users/alice"
+		source     = "https://blog.example/post"
+
+		profile = `<a href="https://me.example/admin/profile?actor_id=` +
+			`https://remote.example/users/alice"> `
+		icon = `<img class="tiny-actor-icon" src="https://me.example/static/nopic.png" alt=""> `
+		when = ` <span title="1980-01-02T03:04:05">a long while ago</span>`
+		end  = ` </div>`
+
+		actorWrapper = `<div class="ap-object">`
+		actorBox     = `<div class="actor-box h-card p-author">`
+		handle       = `<div class="actor-handle p-name">@alice@remote.example</div>`
+		localHandle  = `<div class="actor-handle p-name">@alice@me.example</div>`
+		ownObject    = `<div class="ap-object h-entry" id="` + outboxPermalinkID + `">`
+		inboxObject  = `<div class="ap-object h-entry" id="` + questionPermalinkID + `">`
+
+		link = `<a class="bold" href="` + source + `">` + source + `</a>`
+	)
+	// line gives the line of a notification with no icon.
+	line := func(text string) string {
+		return `<div class="actor-action"> ` + profile + `Alice R.</a> ` + text + when + end
+	}
+	iconLine := func(text string) string {
+		return `<div class="actor-action"> ` + profile + icon + `Alice R.</a> ` + text + when +
+			end
+	}
+	mention := func(verb, author string) string {
+		return `<div class="actor-action" title="1980-01-02T03:04:05"> ` + verb +
+			` webmention from ` + author + link + end
+	}
+	// withActor gives the parts of an entry with the line first and the box of the actor.
+	withActor := func(first string) []string {
+		return []string{first, actorWrapper, actorBox, handle}
+	}
+	// withPost gives the parts of an entry with the line first and a post of this server.
+	// The box of a post has the box of its author.
+	withPost := func(first string) []string {
+		return []string{first, ownObject, actorBox, localHandle}
+	}
+	// ownPost adds a post of this server to a notification.
+	ownPost := func(_ testing.TB, n *app.Notification) {
+		n.OutboxObject = outboxObject("Note", nil)
+	}
+	webmentionOf := func(microformats map[string]any) func(testing.TB, *app.Notification) {
+		return func(t testing.TB, n *app.Notification) {
+			ownPost(t, n)
+			n.Webmention = &app.Webmention{
+				ID: 1, Source: source, SourceMicroformats: microformats,
+			}
+		}
+	}
+	withAuthor := webmentionOf(map[string]any{"items": []any{map[string]any{
+		"type": []any{"h-entry"},
+		"properties": map[string]any{"author": []any{map[string]any{
+			"type": []any{"h-card"},
+			"properties": map[string]any{
+				"name": []any{"Ann"}, "photo": []any{source + "/me.png"},
+			},
+		}}},
+	}}})
+	const annLink = `<a href="">Ann</a> `
+
+	tests := []struct {
+		name             string
+		notificationType app.NotificationType
+		// change adds to the notification, or is nil.
+		change func(testing.TB, *app.Notification)
+		// want has the lines of the entry and the first tags of its boxes.
+		want []string
+	}{
+		{
+			name:             "a new follower",
+			notificationType: app.NotificationTypeNewFollower,
+			want:             withActor(line("followed you")),
+		},
+		{
+			name:             "a notification that is new",
+			notificationType: app.NotificationTypeNewFollower,
+			change:           func(_ testing.TB, n *app.Notification) { n.IsNew = true },
+			want: withActor(`<div class="actor-action"> ` + profile +
+				`Alice R.</a> followed you` + when + ` <span class="new">new</span>` + end),
+		},
+		{
+			name:             "a follow request",
+			notificationType: app.NotificationTypePendingIncomingFollower,
+			want:             withActor(line("sent a follow request")),
+		},
+		{name: "a rejected follower", notificationType: app.NotificationTypeRejectedFollower},
+		{
+			name:             "an unfollow",
+			notificationType: app.NotificationTypeUnfollow,
+			want:             withActor(line("unfollowed you")),
+		},
+		{
+			name:             "an accepted follow request",
+			notificationType: app.NotificationTypeFollowRequestAccepted,
+			want:             withActor(line("accepted your follow request")),
+		},
+		{
+			name:             "a rejected follow request",
+			notificationType: app.NotificationTypeFollowRequestRejected,
+			want:             withActor(line("rejected your follow request")),
+		},
+		{
+			name:             "blocked",
+			notificationType: app.NotificationTypeBlocked,
+			want:             withActor(line("blocked you")),
+		},
+		{
+			name:             "unblocked",
+			notificationType: app.NotificationTypeUnblocked,
+			want:             withActor(line("unblocked you")),
+		},
+		{
+			name:             "a block",
+			notificationType: app.NotificationTypeBlock,
+			want:             withActor(line("was blocked")),
+		},
+		{
+			name:             "an unblock",
+			notificationType: app.NotificationTypeUnblock,
+			want:             withActor(line("was unblocked")),
+		},
+		{
+			name:             "a like",
+			notificationType: app.NotificationTypeLike,
+			change:           ownPost,
+			want:             withPost(iconLine("liked a post")),
+		},
+		{
+			name:             "a like of a post that is gone",
+			notificationType: app.NotificationTypeLike,
+			want:             []string{iconLine("liked a post")},
+		},
+		{
+			name:             "an undone like",
+			notificationType: app.NotificationTypeUndoLike,
+			change:           ownPost,
+			want:             withPost(iconLine("unliked a post")),
+		},
+		{
+			name:             "a share",
+			notificationType: app.NotificationTypeAnnounce,
+			change:           ownPost,
+			want:             withPost(iconLine("shared a post")),
+		},
+		{
+			name:             "an undone share",
+			notificationType: app.NotificationTypeUndoAnnounce,
+			change:           ownPost,
+			want:             withPost(iconLine("unshared a post")),
+		},
+		{
+			name:             "a mention",
+			notificationType: app.NotificationTypeMention,
+			change: func(t testing.TB, n *app.Notification) {
+				n.InboxObject = inboxQuestion(t, endedPollEnd)
+			},
+			want: []string{line("mentioned you"), inboxObject, actorBox, handle},
+		},
+		{
+			name:             "a mention in a post that is gone",
+			notificationType: app.NotificationTypeMention,
+			want:             []string{line("mentioned you")},
+		},
+		{
+			name:             "a new webmention",
+			notificationType: app.NotificationTypeNewWebmention,
+			change:           withAuthor,
+			want:             withPost(mention("new", annLink)),
+		},
+		{
+			name:             "a new webmention without an author",
+			notificationType: app.NotificationTypeNewWebmention,
+			change:           webmentionOf(nil),
+			want:             withPost(mention("new", "")),
+		},
+		{
+			name:             "an updated webmention",
+			notificationType: app.NotificationTypeUpdatedWebmention,
+			change:           withAuthor,
+			want:             withPost(mention("updated", annLink)),
+		},
+		{
+			name:             "a deleted webmention",
+			notificationType: app.NotificationTypeDeletedWebmention,
+			change:           withAuthor,
+			want:             withPost(mention("deleted", annLink)),
+		},
+		{
+			// The line is of the old actor, and the box is of the new actor.
+			name:             "a move",
+			notificationType: app.NotificationTypeMove,
+			change: func(t testing.TB, n *app.Notification) {
+				old := savedBoxActor(t, app.RawObject{"id": oldActorID, "name": "Old Alice"})
+				old.HandleColumn = new("@old@old.example")
+				n.InboxObject = &app.InboxObject{APIDColumn: remoteObjectID, ActorRelation: old}
+			},
+			// The port has a space before </a>, and the original has none.
+			want: withActor(`<div class="actor-action"> ` +
+				`<a href="https://me.example/admin/profile?actor_id=` + oldActorID + `"> ` +
+				icon + `Old Alice </a> has moved to` + when + end),
+		},
+		{
+			name:             "a move without the activity",
+			notificationType: app.NotificationTypeMove,
+			want: []string{
+				`<div class="actor-action"> Implement NotificationType.MOVE </div>`,
+			},
+		},
+		{
+			name: "a notification without a type",
+			change: func(_ testing.TB, n *app.Notification) {
+				n.NotificationType = nil
+			},
+			want: []string{`<div class="actor-action"> Implement None </div>`},
+		},
+	}
+	// parts matches a line, the first tag of a box and the handle in a box of an actor.
+	parts := regexp.MustCompile(`<div class="actor-action"[^>]*>.*?</div>|` +
+		`<div class="(?:ap-object|actor-box)[^>]*>|` +
+		`<div class="actor-handle p-name">[^<]*</div>`)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			setLocalActor(t)
+			entry := notification(t, tt.notificationType)
+			if tt.change != nil {
+				tt.change(t, entry)
+			}
+
+			got := executePage(t, "notifications.html", notificationsPage(t, entry))
+
+			content := between(t, got, `<div id="notifications">`, "</main>")
+			if diff := cmp.Diff(tt.want, parts.FindAllString(content, -1)); diff != "" {
+				t.Errorf("Templates.Execute(\"notifications.html\") entry returned diff "+
+					"(-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNotificationsPageActorBox(t *testing.T) {
+	const (
+		accept = `action="https://me.example/admin/actions/accept_incoming_follow"`
+		id     = `name="notification_id" value="7"`
+		follow = `action="https://me.example/admin/actions/follow"`
+	)
+	tests := []struct {
+		name             string
+		notificationType app.NotificationType
+		want             []string
+		notWant          []string
+	}{
+		{
+			name:             "a follow request has the answer buttons",
+			notificationType: app.NotificationTypePendingIncomingFollower,
+			want:             []string{accept, id, follow},
+		},
+		{
+			name:             "another type has the actions of the actor only",
+			notificationType: app.NotificationTypeNewFollower,
+			want:             []string{follow},
+			notWant:          []string{accept},
+		},
+		{
+			// The original passes no actors_metadata for a move.
+			name:             "a move has no actions",
+			notificationType: app.NotificationTypeMove,
+			notWant:          []string{accept, follow, "actor-metadata"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			entry := notification(t, tt.notificationType)
+			entry.InboxObject = &app.InboxObject{
+				APIDColumn: remoteObjectID, ActorRelation: savedBoxActor(t, nil),
+			}
+			data := notificationsPage(t, entry)
+			data.ActorsMetadata = app.ActorsMetadata{remoteActorID: {}}
+
+			got := executePage(t, "notifications.html", data)
+
+			content := between(t, got, `<div id="notifications">`, "</main>")
+			want := append([]string{`<div class="actor-box h-card p-author">`}, tt.want...)
+			checkFragments(t, `Templates.Execute("notifications.html")`, content, want, tt.notWant)
+		})
+	}
+}
+
+func TestNotificationsPageWithoutAnActor(t *testing.T) {
+	tests := []struct {
+		name             string
+		notificationType app.NotificationType
+		// change removes an actor from the notification.
+		change func(*app.Notification)
+		// wantError is the part of the error that names the failed operation.
+		wantError string
+	}{
+		{
+			name:             "the actor of a line",
+			notificationType: app.NotificationTypeLike,
+			change:           func(n *app.Notification) { n.Actor = nil },
+			wantError:        "show the line of the notification 7",
+		},
+		{
+			name:             "the old actor of a move",
+			notificationType: app.NotificationTypeMove,
+			change:           func(n *app.Notification) { n.InboxObject.ActorRelation = nil },
+			wantError:        "show the move of the notification 7",
+		},
+		{
+			name:             "the new actor of a move",
+			notificationType: app.NotificationTypeMove,
+			change:           func(n *app.Notification) { n.Actor = nil },
+			wantError:        "show the actor of the notification 7",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			entry := notification(t, tt.notificationType)
+			entry.InboxObject = &app.InboxObject{
+				APIDColumn: remoteObjectID, ActorRelation: savedBoxActor(t, nil),
+			}
+			tt.change(entry)
+			tmpl, err := templates.Load(templates.Embedded(), templates.Funcs())
+			if err != nil {
+				t.Fatalf("want: templates.Load() loads the embedded templates; got: %v", err)
+			}
+
+			err = tmpl.Execute(io.Discard, "notifications.html", notificationsPage(t, entry))
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Errorf("want: Templates.Execute(\"notifications.html\") returns an error "+
+					"with %q; got: %v", tt.wantError, err)
 			}
 		})
 	}
