@@ -1,6 +1,7 @@
 package templates_test
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -376,5 +377,241 @@ func TestAdminOutboxPageFollowedActorBoxWithoutTheActor(t *testing.T) {
 	if err == nil {
 		t.Errorf("want: AdminOutboxPage.FollowedActorBox() without the actor returns an "+
 			"error; got: %+v", got)
+	}
+}
+
+// The output of the Python of outboxPermalinkID for remoteObjectID.
+const notePermalinkID = "permalink-e2fa2245aa24dcf3d6233321a46074b5"
+
+// inboxNote gives a note of the inbox from the actor of savedBoxActor.
+func inboxNote(t testing.TB) *app.InboxObject {
+	t.Helper()
+	return &app.InboxObject{
+		APTypeColumn: "Note",
+		APIDColumn:   remoteObjectID,
+		ObjectData: app.ObjectData{
+			"id": remoteObjectID, "type": "Note", "content": "<p>Hello</p>",
+		},
+		APPublishedAtColumn: time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
+		VisibilityColumn:    app.VisibilityPublic,
+		ActorRelation:       savedBoxActor(t, nil),
+	}
+}
+
+// inboxShare gives a share of the inbox from the actor of savedBoxActor, without the
+// shared object.
+func inboxShare(t testing.TB) *app.InboxObject {
+	t.Helper()
+	return &app.InboxObject{
+		APTypeColumn:        "Announce",
+		APIDColumn:          remoteActorID + "/share",
+		APPublishedAtColumn: time.Date(2024, time.January, 2, 3, 4, 5, 0, time.UTC),
+		ActorRelation:       savedBoxActor(t, nil),
+	}
+}
+
+// The expected title and "See more" link are the output of Jinja for the template of the
+// original. The original writes the title also before the doctype. The port does not.
+func TestAdminProfilePageTitleAndSeeMoreLink(t *testing.T) {
+	const title = `<title>Alice - Alice &lt;A&gt;</title>`
+	// parts matches the start of the page, each title with the name of the local actor,
+	// and the box of the "See more" link.
+	parts := regexp.MustCompile(
+		`^<!DOCTYPE HTML>|<title>Alice - [^/]*</title>|<div class="box"> <p>.*?</div>`)
+	tests := []struct {
+		name       string
+		nextCursor string
+		want       []string
+	}{
+		{name: "the last page", want: []string{`<!DOCTYPE HTML>`, title}},
+		{
+			name:       "with a next page",
+			nextCursor: "nextCursor",
+			want: []string{
+				`<!DOCTYPE HTML>`,
+				title,
+				`<div class="box"> <p> <a href="?actor_id=` + remoteActorID +
+					`&amp;cursor=nextCursor"> See more </a> </p> </div>`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			const target = localURL + "/admin/profile?actor_id=" + remoteActorID
+			layout := requestLayout(localURL, target)
+			layout.LocalActor = localActor(t, nil)
+			layout.IsAdmin = true
+			data := templates.AdminProfilePage{
+				Layout:     layout,
+				Actor:      savedBoxActor(t, app.RawObject{"name": "Alice <A>"}),
+				NextCursor: tt.nextCursor,
+			}
+
+			got := executePage(t, "admin_profile.html", data)
+
+			if diff := cmp.Diff(tt.want, parts.FindAllString(got, -1)); diff != "" {
+				t.Errorf("Templates.Execute(\"admin_profile.html\") parts returned diff "+
+					"(-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestAdminProfilePageObjects(t *testing.T) {
+	// parts matches the link to the remote profile, which only a detailed actor box has,
+	// the line of a share, and the first tag of an object box.
+	parts := regexp.MustCompile(`class="label-btn">remote profile</a>` +
+		`|<div class="actor-action"> <a href="[^"]*"> <img [^>]*> [^<]*</a> shared ` +
+		`|<div class="ap-object [^>]*>`)
+	const (
+		details = `class="label-btn">remote profile</a>`
+		shared  = `<div class="actor-action"> <a href="https://me.example/admin/profile` +
+			`?actor_id=` + remoteActorID + `"> <img class="tiny-actor-icon" ` +
+			`src="https://me.example/static/nopic.png" alt=""> alice </a> shared `
+	)
+	tests := []struct {
+		name    string
+		objects func(t testing.TB) []*app.InboxObject
+		want    []string
+	}{
+		{
+			name:    "no objects",
+			objects: func(testing.TB) []*app.InboxObject { return nil },
+			want:    []string{details},
+		},
+		{
+			name: "a note",
+			objects: func(t testing.TB) []*app.InboxObject {
+				return []*app.InboxObject{inboxNote(t)}
+			},
+			want: []string{
+				details, `<div class="ap-object h-entry" id="` + notePermalinkID + `">`,
+			},
+		},
+		{
+			name: "a share of an object of the inbox",
+			objects: func(t testing.TB) []*app.InboxObject {
+				share := inboxShare(t)
+				share.RelatesToInboxObjectID = new(int64(1))
+				share.RelatesToInboxObject = inboxQuestion(t, endedPollEnd)
+				return []*app.InboxObject{share}
+			},
+			want: []string{
+				details, shared,
+				`<div class="ap-object h-entry" id="` + questionPermalinkID + `">`,
+			},
+		},
+		{
+			name: "a share of an object of the outbox",
+			objects: func(testing.TB) []*app.InboxObject {
+				share := inboxShare(t)
+				share.RelatesToOutboxObjectID = new(int64(1))
+				share.RelatesToOutboxObject = outboxObject("Note", nil)
+				return []*app.InboxObject{share}
+			},
+			want: []string{
+				details, shared,
+				`<div class="ap-object h-entry" id="` + outboxPermalinkID + `">`,
+			},
+		},
+		{
+			name: "a share without the object",
+			objects: func(t testing.TB) []*app.InboxObject {
+				share := inboxShare(t)
+				share.RelatesToInboxObjectID = new(int64(1))
+				return []*app.InboxObject{share}
+			},
+			want: []string{details, shared},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			setLocalActor(t)
+			const target = localURL + "/admin/profile?actor_id=" + remoteActorID
+			layout := requestLayout(localURL, target)
+			layout.LocalActor = localActor(t, nil)
+			layout.IsAdmin = true
+			data := templates.AdminProfilePage{
+				Layout:         layout,
+				Actor:          savedBoxActor(t, nil),
+				ActorsMetadata: app.ActorsMetadata{remoteActorID: {}},
+				InboxObjects:   tt.objects(t),
+			}
+
+			got := executePage(t, "admin_profile.html", data)
+
+			if diff := cmp.Diff(tt.want, parts.FindAllString(got, -1)); diff != "" {
+				t.Errorf("Templates.Execute(\"admin_profile.html\") parts returned diff "+
+					"(-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The expected title and lines of the threads are the output of Jinja for the template of
+// the original.
+func TestAdminDirectMessagesPage(t *testing.T) {
+	// parts matches the title of the page, the line with the actors of a thread, and the
+	// first tag of an object box.
+	parts := regexp.MustCompile(`<title>Alice - [^<]*</title>` +
+		`|<div class="actor-action">.*?</div>|<div class="ap-object [^>]*>`)
+	const (
+		title = `<title>Alice - Direct messages</title>`
+		bobID = "https://other.example/users/bob"
+		alice = ` <a href="https://me.example/admin/profile?actor_id=` + remoteActorID +
+			`"> @alice@remote.example </a>`
+		bob = ` <a href="https://me.example/admin/profile?actor_id=` + bobID +
+			`"> @bob@other.example </a>`
+	)
+	tests := []struct {
+		name    string
+		threads func(t testing.TB) []templates.DirectMessageThread
+		want    []string
+	}{
+		{
+			name:    "no threads",
+			threads: func(testing.TB) []templates.DirectMessageThread { return nil },
+			want:    []string{title},
+		},
+		{
+			name: "two threads",
+			threads: func(t testing.TB) []templates.DirectMessageThread {
+				second := savedBoxActor(t, nil)
+				second.APIDColumn = bobID
+				second.HandleColumn = new("@bob@other.example")
+				return []templates.DirectMessageThread{
+					{
+						Object: inboxNote(t),
+						Actors: []*app.Actor{savedBoxActor(t, nil), second},
+					},
+					{Object: outboxObject("Note", nil)},
+				}
+			},
+			want: []string{
+				title,
+				`<div class="actor-action"> With` + alice + bob + ` </div>`,
+				`<div class="ap-object h-entry" id="` + notePermalinkID + `">`,
+				`<div class="actor-action"> With </div>`,
+				`<div class="ap-object h-entry" id="` + outboxPermalinkID + `">`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setConfig(t)
+			setLocalActor(t)
+			layout := pageLayout(t)
+			layout.IsAdmin = true
+			data := templates.AdminDirectMessagesPage{Layout: layout, Threads: tt.threads(t)}
+
+			got := executePage(t, "admin_direct_messages.html", data)
+
+			if diff := cmp.Diff(tt.want, parts.FindAllString(got, -1)); diff != "" {
+				t.Errorf("Templates.Execute(\"admin_direct_messages.html\") parts returned "+
+					"diff (-want,+got):\n%s", diff)
+			}
+		})
 	}
 }
