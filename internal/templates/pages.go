@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"html/template"
 	"strings"
-	"unicode"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
-	"github.com/nevkontakte/microblog.go/internal/html2text"
 )
 
 // ErrorPage is the data of "error.html", the page of an HTTP error.
@@ -91,8 +89,9 @@ type IndexPage struct {
 	// When Objects is empty, the page says that there is nothing to see.
 	Objects []*app.OutboxObject
 	// CurrentPage is the number of the page of the homepage, from the "page" query
-	// parameter. The first page is 1. It can be any other number that the client sends.
-	// It is 0 on the page of a tag, which has no pages.
+	// parameter. The first page is 1. The route gives 1 when the request has no "page" or
+	// has page=0. Any other number of the client stays, also a negative one. It is 0 only
+	// on the page of a tag, which has no pages.
 	CurrentPage int
 	// HasNextPage reports whether the homepage has posts after this page. It is false on
 	// the page of a tag.
@@ -110,15 +109,6 @@ func (p IndexPage) PreviousPage() int {
 // NextPage returns the number of the page after CurrentPage.
 func (p IndexPage) NextPage() int {
 	return p.CurrentPage + 1
-}
-
-// Description returns the summary of the local actor as plain text, for the
-// "og:description" of the page. It has no white space at its ends.
-func (p IndexPage) Description() string {
-	// str.strip of Python also removes the four separators U+001C to U+001F.
-	return strings.TrimFunc(html2text.Convert(p.LocalActor.Summary()), func(r rune) bool {
-		return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
-	})
 }
 
 // SharedBox returns the box of the object that the activity announce shares, without the

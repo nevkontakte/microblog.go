@@ -10,7 +10,7 @@
 <meta content="{{.LocalActor.URL}}" property="og:url" />
 <meta content="{{.LocalActor.DisplayName}}'s microblog" property="og:site_name" />
 <meta content="Homepage" property="og:title" />
-<meta content="{{.Description}}" property="og:description" />
+<meta content="{{.LocalActor.Summary | html2text | trim}}" property="og:description" />
 {{/* The original writes content="None" without an icon. The port writes no og:image then,
 as the owner decided in the review of #153. */ -}}
 {{with .IconURL}}<meta content="{{.}}" property="og:image" />{{end}}
