@@ -1,0 +1,55 @@
+{{/* Translated from app/templates/indieauth_flow.html. The data is an IndieAuthFlowPage. */ -}}
+{{template "layout_head" .}}
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+<div class="box">
+    {{/* The original has the typo <div class"indieauth-box">, with no "=". So a browser
+    does not apply the class there. The port fixes the typo, as the owner asked in the
+    review of #166. */ -}}
+    <div class="indieauth-box">
+        {{if .ClientLogo}}
+        <div class="indieauth-logo">
+            <img src="{{media_proxy_url .ClientLogo}}" alt="{{.OrNone .ClientName}} logo">
+        </div>
+        {{end}}
+        <div class="indieauth-details">
+            <div>
+                {{if .ClientURL}}
+                    {{/* html/template writes #ZgotmplZ for a URL with a scheme other than
+                    http, https or mailto. The original writes the URL. */ -}}
+                    <a class="scolor" href="{{.ClientURL}}">{{.OrNone .ClientName}}</a>
+                {{else}}
+                    <span class="scolor">{{.OrNone .ClientName}}</span>
+                {{end}}
+                <p>wants you to login{{if .HasMe}} as <strong class="lcolor">{{.Me}}</strong>{{end}} with the following redirect URI: <code>{{.OrNone .RedirectURI}}</code>.</p>
+
+
+                <form method="POST" action="{{.URLFor "indieauth_flow"}}" class="form">
+                    {{template "csrf_token" .CSRFToken}}
+                    {{if .Scopes}}
+                    <h3>Scopes</h3>
+                    <ul>
+                    {{range .Scopes}}
+                    <li><input type="checkbox" name="scopes" value="{{.}}" id="scope-{{.}}"><label for="scope-{{.}}">{{.}}</label>
+                    </li>
+                    {{end}}
+                    </ul>
+                    {{end}}
+                    <input type="hidden" name="redirect_uri" value="{{.OrNone .RedirectURI}}">
+                    <input type="hidden" name="state" value="{{.State}}">
+                    <input type="hidden" name="client_id" value="{{.ClientID}}">
+                    <input type="hidden" name="me" value="{{.OrNone .Me}}">
+                    <input type="hidden" name="response_type" value="{{.ResponseType}}">
+                    <input type="hidden" name="code_challenge" value="{{.CodeChallenge}}">
+                    <input type="hidden" name="code_challenge_method" value="{{.CodeChallengeMethod}}">
+                    <input type="submit" value="login">
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}

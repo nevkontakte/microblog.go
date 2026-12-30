@@ -306,4 +306,97 @@ type RemoteInteractPage struct {
 	OutboxObject *app.OutboxObject
 }
 
+// LookupPage is the data of "lookup.html", the admin page that looks up an actor or an
+// object. The route redirects instead for a saved actor or a saved object.
+type LookupPage struct {
+	Layout
+
+	// Query is the "query" query parameter of the request: a URL or the handle of an
+	// account. It is "" when the request has none.
+	Query string
+	// Actor is the actor that lookup.Lookup found, or nil. At most one of Actor and
+	// Object is set.
+	Actor app.BaseActor
+	// Object is the object that lookup.Lookup found, or nil.
+	Object *app.RemoteObject
+	// ActorsMetadata holds the relations of Actor, or of the actor of Object. It is nil
+	// when the lookup found nothing.
+	ActorsMetadata app.ActorsMetadata
+	// Error is the kind of the failure of the lookup, or "" when there was none.
+	Error app.FetchErrorTypeEnum
+}
+
+// FoundActor is display_actor(ap_object, actors_metadata, with_details=True). Actor must
+// not be nil.
+func (p LookupPage) FoundActor() ActorBox {
+	box := p.ActorBox(p.Actor, p.ActorsMetadata)
+	box.WithDetails = true
+	return box
+}
+
+// FoundObject is display_object(ap_object, actors_metadata=actors_metadata). Object must
+// not be nil.
+func (p LookupPage) FoundObject() ObjectBox {
+	box := p.ObjectBox(p.Object)
+	box.ActorsMetadata = p.ActorsMetadata
+	return box
+}
+
+// IndieAuthFlowPage is the data of "indieauth_flow.html", the page where the admin lets
+// an IndieAuth client log in. The route is GET /auth (app/indieauth.py).
+//
+// The three Client fields are the client of the original: a saved OAuth client, or an
+// IndieAuthClient of app/utils/indieauth.py. The route copies them.
+//
+// A nil pointer is a value that is None in the original. The page writes "None" for it.
+type IndieAuthFlowPage struct {
+	Layout
+
+	// ClientLogo is the URL of the logo of the client, or "" when it has none.
+	ClientLogo string
+	// ClientName is the name of the client. It is nil when the h-app of the client page
+	// has no name.
+	ClientName *string
+	// ClientURL is the URL of the home page of the client, or "" when it has none.
+	ClientURL string
+
+	// Scopes are the words of the "scope" query parameter. It can be empty.
+	Scopes []string
+	// RedirectURI is the "redirect_uri" query parameter, or nil when the request has
+	// none.
+	RedirectURI *string
+	// State is the "state" query parameter, or "" when the request has none.
+	State string
+	// ClientID is the "client_id" query parameter. The original cannot read the data of
+	// a client without it, so the route does not render the page then.
+	ClientID string
+	// Me is the "me" query parameter, a URL, or nil when the request has none.
+	Me *string
+	// ResponseType is the "response_type" query parameter. The route gives "id" when the
+	// request has none.
+	ResponseType string
+	// CodeChallenge is the "code_challenge" query parameter of PKCE, or "" for none.
+	CodeChallenge string
+	// CodeChallengeMethod is the "code_challenge_method" query parameter, as "S256", or
+	// "" for none.
+	CodeChallengeMethod string
+}
+
+// OrNone returns the string that value points to, or "None" when value is nil.
+func (p IndieAuthFlowPage) OrNone(value *string) string {
+	// BUG(port): as in the original, the page writes None for a missing value. The hidden
+	// fields send "None" back, and the POST handler takes it as the value. So a request
+	// without redirect_uri redirects to "None?code=…".
+	if value == nil {
+		return "None"
+	}
+	return *value
+}
+
+// HasMe reports whether Me is set and is not "". A template takes a pointer to "" as
+// true, where the original takes "" as false.
+func (p IndieAuthFlowPage) HasMe() bool {
+	return p.Me != nil && *p.Me != ""
+}
+
 // PORT STATUS: confidence=high todos=0

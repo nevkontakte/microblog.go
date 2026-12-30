@@ -1,0 +1,39 @@
+{{/* Translated from app/templates/lookup.html. The data is a LookupPage. */ -}}
+{{template "layout_head" .}}
+<title>{{.LocalActor.DisplayName}} - Lookup</title>
+</head>
+<body>
+<div id="main">
+<main>
+{{template "admin_menu" .}}
+
+    <div class="box">
+    <p>Interact with an ActivityPub object via its URL or look for a user using <i>@user@domain.tld</i></p>
+
+    <form class="form" action="{{.URLFor "get_lookup"}}" method="GET">
+        <input type="text" name="query" value="{{.Query}}" autofocus>
+        <input type="submit" value="Lookup">
+    </form>
+    </div>
+
+    {{if .Error}}
+    <div class="box error-box">
+        {{if eq .Error "NOT_FOUND"}}
+        <p>The remote object is unavailable.</p>
+        {{else if eq .Error "UNAUTHORIZED"}}
+        <p>Missing permissions to fetch the remote object.</p>
+        {{else if eq .Error "TIMEOUT"}}
+        <p>Lookup timed out, please try refreshing the page.</p>
+        {{else}}
+        <p>Unexpected error, please check the logs and report an issue if needed.</p>
+        {{end}}
+    </div>
+    {{end}}
+
+    {{if .Actor}}
+    {{template "actor" .FoundActor}}
+    {{else if .Object}}
+    {{template "object" .FoundObject}}
+    {{end}}
+{{template "footer" .}}
+{{/* PORT STATUS: confidence=high todos=0 */}}
