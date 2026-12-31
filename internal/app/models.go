@@ -134,6 +134,12 @@ func OneActorOrNil(rows *sql.Rows, err error) (*Actor, error) {
 	return actor, nil
 }
 
+// ActorByID returns the actor whose ID is id, or nil when there is none. It returns the
+// errors of the query.
+func ActorByID(ctx context.Context, dbSession *database.Session, id int64) (*Actor, error) {
+	return OneActorOrNil(dbSession.Query(ctx, SelectActor+"WHERE actor.id = ?", id))
+}
+
 // SelectInboxObject reads all the columns of an inbox object. A query adds its WHERE
 // clause, and gives its rows to ScanInboxObjects.
 const SelectInboxObject = `SELECT inbox.id, inbox.created_at, inbox.updated_at,

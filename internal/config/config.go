@@ -500,38 +500,22 @@ func VerifyCSRFToken(csrfToken string, redirectURL string) error {
 // CSRFMiddleware returns the middleware of VerifyCSRFToken. It parses the form of the
 // request, and passes a request with a valid form field "csrf_token" to the next
 // handler. The optional field "redirect_url" is the target of the link on the error page.
+// The middleware parses the form, so form.RemoveFiles must wrap it.
 //
-// writeError writes the response for an error. A body that does not parse gives an
-// *httperror.ServerError with the status 400. A missing or empty token gives a
+// writeError writes the response for an error. A body that does not parse gives the
+// *httperror.ServerError of form.Parse, wrapped. A missing or empty token gives a
 // *form.ValidationError. An invalid token gives the error of VerifyCSRFToken, wrapped.
 func CSRFMiddleware(
 	writeError func(w http.ResponseWriter, r *http.Request, err error),
 ) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			err := r.ParseMultipartForm(form.MaxMemory)
-			if err != nil && !errors.Is(err, http.ErrNotMultipart) {
-				writeError(w, r, &httperror.ServerError{
-					Status: http.StatusBadRequest,
-					Detail: "There was an error parsing the body",
-				})
+			fields := form.ParseFields(r)
+			csrfToken := fields.Required("csrf_token")
+			redirectURL := fields.Optional("redirect_url")
+			if err := fields.Err(); err != nil {
+				writeError(w, r, fmt.Errorf("read the CSRF token of the request: %w", err))
 				return
-			}
-			// The last value of a field wins, as in Starlette.
-			var csrfToken, redirectURL string
-			if values := r.PostForm["csrf_token"]; len(values) > 0 {
-				csrfToken = values[len(values)-1]
-			}
-			if csrfToken == "" {
-				writeError(w, r, &form.ValidationError{Errors: []form.FieldError{{
-					Loc:  []any{"body", "csrf_token"},
-					Msg:  "field required",
-					Type: "value_error.missing",
-				}}})
-				return
-			}
-			if values := r.PostForm["redirect_url"]; len(values) > 0 {
-				redirectURL = values[len(values)-1]
 			}
 			if err := VerifyCSRFToken(csrfToken, redirectURL); err != nil {
 				writeError(w, r, fmt.Errorf("verify the CSRF token of the request: %w", err))

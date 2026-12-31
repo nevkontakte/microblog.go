@@ -238,6 +238,25 @@ func (l Layout) isCurrentURL(fullURL string) bool {
 	return l.BaseURL+l.Request.URL.Path == fullURL
 }
 
+// Page is the data of a page: a pointer to a type that embeds Layout.
+type Page interface{ layout() *Layout }
+
+func (l *Layout) layout() *Layout { return l }
+
+// RenderPage sets the Layout of page to the layout of r, made by NewLayout, and writes the
+// page name, as "login.html", with RenderTemplate and statusCode. It returns the errors of
+// NewLayout and of RenderTemplate.
+func (t *Templates) RenderPage(
+	w http.ResponseWriter, r *http.Request, name string, page Page, statusCode int,
+) error {
+	layout, err := NewLayout(r.Context(), r)
+	if err != nil {
+		return fmt.Errorf("make the layout of the page %s: %w", name, err)
+	}
+	*page.layout() = layout
+	return t.RenderTemplate(w, name, page, statusCode, nil)
+}
+
 // RenderTemplate writes the page name, as "login.html", as the response: statusCode, the
 // Content-Type of HTML and headers. data is a value of the data type of the page. That
 // type embeds Layout, and its own fields hide the fields of Layout, so there is no merge
