@@ -318,8 +318,8 @@ func TestLookupNotAnObject(t *testing.T) {
 
 			_, _, err := lookup.Lookup(context.Background(), nil, tt.query)
 
-			var notAnObject *app.NotAnObjectError
-			if !errors.As(err, &notAnObject) {
+			notAnObject, ok := errors.AsType[*app.NotAnObjectError](err)
+			if !ok {
 				t.Fatalf("want: Lookup(%q) returns an *app.NotAnObjectError; got: %v", tt.query, err)
 			}
 			if notAnObject.URL != tt.wantURL {

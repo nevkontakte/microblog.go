@@ -172,8 +172,8 @@ func checkAccepted(t testing.TB, w *httptest.ResponseRecorder, err error) {
 // checkServerError checks that err is an *httperror.ServerError with status and detail.
 func checkServerError(t testing.TB, err error, status int, detail string) {
 	t.Helper()
-	var serverErr *httperror.ServerError
-	if !errors.As(err, &serverErr) {
+	serverErr, ok := errors.AsType[*httperror.ServerError](err)
+	if !ok {
 		t.Fatalf("want: WebmentionEndpoint() returns a *httperror.ServerError; got: %v", err)
 	}
 	want := &httperror.ServerError{Status: status, Detail: detail}
@@ -438,13 +438,11 @@ func TestWebmentionEndpointSourceFetchFails(t *testing.T) {
 
 		_, err := postMention(source, noteURL)
 
-		var notFoundOrGone *microformats.URLNotFoundOrGoneError
-		if !errors.As(err, &notFoundOrGone) {
+		if !errors.As(err, new(*microformats.URLNotFoundOrGoneError)) {
 			t.Fatalf("want: WebmentionEndpoint() returns a *microformats.URLNotFoundOrGoneError; "+
 				"got: %v", err)
 		}
-		var serverErr *httperror.ServerError
-		if errors.As(err, &serverErr) {
+		if serverErr, ok := errors.AsType[*httperror.ServerError](err); ok {
 			t.Errorf("want: WebmentionEndpoint() returns no *httperror.ServerError; got: %v",
 				serverErr)
 		}

@@ -146,9 +146,8 @@ func scrapOGMeta(ctx context.Context, rawURL, htmlText string) (*OpenGraphMeta, 
 			raw[maybeRel] = absURL
 
 			err = urlcheck.CheckURL(ctx, raw[maybeRel])
-			var invalidURLErr *urlcheck.InvalidURLError
 			switch {
-			case errors.As(err, &invalidURLErr):
+			case errors.As(err, new(*urlcheck.InvalidURLError)):
 				slog.InfoContext(ctx, "Invalid url "+raw[maybeRel])
 				if maybeRel == "url" {
 					raw["url"] = rawURL
@@ -239,9 +238,7 @@ func ExternalURLs(ctx context.Context, dbSession *database.Session, ro BaseObjec
 				continue
 			}
 			mentionedActor, err := FetchActor(ctx, dbSession, href, true)
-			var fetchErr *FetchError
-			var notAnObjectErr *NotAnObjectError
-			if errors.As(err, &fetchErr) || errors.As(err, &notAnObjectErr) {
+			if errors.As(err, new(*FetchError)) || errors.As(err, new(*NotAnObjectError)) {
 				tagsHrefs[href] = struct{}{}
 				continue
 			}
@@ -292,8 +289,7 @@ func ExternalURLs(ctx context.Context, dbSession *database.Session, ro BaseObjec
 				continue
 			}
 			err = urlcheck.CheckURL(ctx, h)
-			var invalidURLErr *urlcheck.InvalidURLError
-			if errors.As(err, &invalidURLErr) {
+			if errors.As(err, new(*urlcheck.InvalidURLError)) {
 				continue
 			}
 			if err != nil {

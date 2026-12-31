@@ -485,8 +485,7 @@ func TestFetchActorWithoutRequest(t *testing.T) {
 				t.Fatalf("want: FetchActor(%q) returns an error: %v; got: %v",
 					tt.actorID, tt.wantErr, err)
 			}
-			var notFound *ObjectNotFoundError
-			if errors.As(err, &notFound) != tt.wantNotFound {
+			if errors.As(err, new(*ObjectNotFoundError)) != tt.wantNotFound {
 				t.Errorf("want: FetchActor(%q) returns *ObjectNotFoundError: %v; got: %v",
 					tt.actorID, tt.wantNotFound, err)
 			}

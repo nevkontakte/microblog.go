@@ -222,8 +222,7 @@ func getPublicKey(
 	// The key ID usually names a fragment of the actor document, so the document holds
 	// the key in publicKey. Some servers serve the key as a separate Key document.
 	document, err := Fetch(ctx, keyID, nil, true)
-	var unavailable *ObjectUnavailableError
-	if errors.As(err, &unavailable) {
+	if errors.As(err, new(*ObjectUnavailableError)) {
 		document, err = Fetch(ctx, keyID, nil, false)
 	}
 	if err != nil {
@@ -502,9 +501,7 @@ func HTTPSigChecker(
 
 	k, err := getPublicKey(ctx, dbSession, keyID, false)
 	if err != nil {
-		var gone *ObjectIsGoneError
-		var notFound *ObjectNotFoundError
-		if errors.As(err, &gone) || errors.As(err, &notFound) {
+		if errors.As(err, new(*ObjectIsGoneError)) || errors.As(err, new(*ObjectNotFoundError)) {
 			slog.InfoContext(ctx, "Actor is gone or not found")
 			return HTTPSigInfo{HasValidSignature: false, IsAPActorGone: true}, nil
 		}

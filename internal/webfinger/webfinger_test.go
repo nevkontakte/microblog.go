@@ -249,8 +249,7 @@ func TestWebfingerErrors(t *testing.T) {
 			if err == nil {
 				t.Fatalf("want: Webfinger(%q) returns an error; got: %+v", resource, doc)
 			}
-			var clientErr *httpclient.ClientError
-			if got := errors.As(err, &clientErr); got != tt.clientErr {
+			if got := errors.As(err, new(*httpclient.ClientError)); got != tt.clientErr {
 				t.Errorf("want: the error of Webfinger(%q) is a ClientError: %v; got: %v", resource, tt.clientErr, err)
 			}
 		})

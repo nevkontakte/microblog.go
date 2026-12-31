@@ -123,8 +123,7 @@ func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error)
 	// httpclient.Client by default. Or add an UntrustedURL type that wraps a URL, so that
 	// code that expects a trusted URL cannot take it by accident.
 	if err := urlcheck.CheckURL(ctx, wurl); err != nil {
-		var invalid *urlcheck.InvalidURLError
-		if errors.As(err, &invalid) {
+		if errors.As(err, new(*urlcheck.InvalidURLError)) {
 			return "", nil
 		}
 		return "", fmt.Errorf("check webmention endpoint of %s: %w", url, err)

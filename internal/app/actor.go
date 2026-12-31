@@ -865,9 +865,8 @@ func GetActorsMetadata(
 		var movedTo *Actor
 		if actor.MovedTo() != "" {
 			movedTo, err = FetchActor(ctx, dbSession, actor.MovedTo(), false)
-			var notFound *ObjectNotFoundError
 			switch {
-			case err == nil, errors.As(err, &notFound):
+			case err == nil, errors.As(err, new(*ObjectNotFoundError)):
 				// When the actor is deleted or not saved, movedTo stays nil and nothing
 				// is logged, as in the original.
 			case ctx.Err() != nil:

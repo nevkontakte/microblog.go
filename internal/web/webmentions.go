@@ -50,14 +50,12 @@ func IsSourceContainingTarget(ctx context.Context, sourceHTML, targetURL string)
 		}
 		h := link.Attr[i].Val
 		err := urlcheck.CheckURL(ctx, h)
-		var invalidURL *urlcheck.InvalidURLError
-		if errors.As(err, &invalidURL) {
+		if errors.As(err, new(*urlcheck.InvalidURLError)) {
 			continue
 		}
 		// The original raises here, so one dead link gave a 500 for the whole Webmention.
 		// The port skips the link (ADR 0075).
-		var dnsErr *net.DNSError
-		if errors.As(err, &dnsErr) && ctx.Err() == nil {
+		if errors.As(err, new(*net.DNSError)) && ctx.Err() == nil {
 			slog.WarnContext(ctx, "Skip the link "+h+" of the source page", "err", err)
 			continue
 		}
@@ -188,8 +186,7 @@ func (s *Server) WebmentionEndpoint(w http.ResponseWriter, r *http.Request) erro
 
 	data, sourceHTML, err := microformats.FetchAndParse(ctx, source)
 	if err != nil {
-		var notFoundOrGone *microformats.URLNotFoundOrGoneError
-		if errors.As(err, &notFoundOrGone) {
+		if errors.As(err, new(*microformats.URLNotFoundOrGoneError)) {
 			// BUG(port): a source that answers 404 or 410 gives a 500 (UnboundLocalError in
 			// the original), so its stored Webmention stays. The branch of the original that
 			// deletes it and answers 200 never runs, and the port does not have it.

@@ -439,9 +439,9 @@ func ProcessNextOutgoingActivity(
 		return resp, nil
 	}()
 
-	var httpError *httpclient.ClientError
+	httpError, isClientError := errors.AsType[*httpclient.ClientError](err)
 	switch {
-	case errors.As(err, &httpError):
+	case isClientError:
 		slog.ErrorContext(ctx, "Failed", "err", err)
 		statusCode := int64(httpError.Response.StatusCode)
 		nextActivity.LastStatusCode = &statusCode

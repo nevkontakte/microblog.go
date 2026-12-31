@@ -43,6 +43,14 @@ log line.
 as the status of a response, give it the value, and let it test the value. Make an error
 where the code returns or reports a failure.
 
+**1.6. Do not declare a variable only to test the type of an error.**
+
+- To test only the type, write `errors.As(err, new(*T))`. This is an expression, so it can
+  be a condition or a `case`.
+- When the code uses the value, write `v, ok := errors.AsType[*T](err)` in the narrowest
+  scope: `if v, ok := errors.AsType[*T](err); ok && v.Timeout() { … }`.
+- Write a condition inline where only one test uses it. Do not give it a name first.
+
 ## 2. Names and placement
 
 **2.1. Names are descriptive, unambiguous and short.** A reader understands what a

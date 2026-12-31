@@ -115,11 +115,11 @@ func TestOGMetaFromURL(t *testing.T) {
 
 			got, err := ogMetaFromURL(context.Background(), srv.URL("/page"))
 
-			var clientErr *httpclient.ClientError
+			clientErr, ok := errors.AsType[*httpclient.ClientError](err)
 			switch {
 			case tt.wantStatus == 0 && err != nil:
 				t.Fatalf("want: ogMetaFromURL() returns no error; got: %v", err)
-			case tt.wantStatus != 0 && (!errors.As(err, &clientErr) || clientErr.Response.StatusCode != tt.wantStatus):
+			case tt.wantStatus != 0 && (!ok || clientErr.Response.StatusCode != tt.wantStatus):
 				t.Fatalf("want: ogMetaFromURL() returns a ClientError of status %d; got: %v",
 					tt.wantStatus, err)
 			}

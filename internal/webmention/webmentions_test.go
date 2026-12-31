@@ -259,8 +259,7 @@ func TestDiscoverWebmentionEndpointRocks(t *testing.T) {
 func TestDiscoverWebmentionEndpointRefusedURL(t *testing.T) {
 	const pageURL = "ftp://example.com/page"
 	_, err := webmention.DiscoverWebmentionEndpoint(context.Background(), pageURL)
-	var invalid *urlcheck.InvalidURLError
-	if !errors.As(err, &invalid) {
+	if !errors.As(err, new(*urlcheck.InvalidURLError)) {
 		t.Errorf("want: DiscoverWebmentionEndpoint(%q) returns an InvalidURLError; got: %v", pageURL, err)
 	}
 }

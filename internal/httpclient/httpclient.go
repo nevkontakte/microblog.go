@@ -519,9 +519,7 @@ func (e *ClientError) Error() string {
 // transport error. It is also true when the context of the request is done, because
 // net/http wraps the context error in a *url.Error. Test ctx.Err() first to tell them apart.
 func IsHTTPError(err error) bool {
-	var clientErr *ClientError
-	var urlErr *url.Error
-	return errors.As(err, &clientErr) || errors.As(err, &urlErr)
+	return errors.As(err, new(*ClientError)) || errors.As(err, new(*url.Error))
 }
 
 // PORT STATUS: confidence=medium todos=3

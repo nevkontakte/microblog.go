@@ -84,11 +84,10 @@ const (
 )
 
 func resultOf(err error) result {
-	var invalidErr *urlcheck.InvalidURLError
 	switch {
 	case err == nil:
 		return valid
-	case errors.As(err, &invalidErr):
+	case errors.As(err, new(*urlcheck.InvalidURLError)):
 		return invalid
 	default:
 		return failed
