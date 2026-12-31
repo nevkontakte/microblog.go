@@ -3,6 +3,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -828,6 +829,410 @@ func (s *Server) AdminDirectMessages(w http.ResponseWriter, r *http.Request) err
 		&templates.AdminDirectMessagesPage{Threads: threads}, http.StatusOK)
 	if err != nil {
 		return fmt.Errorf("render the direct messages: %w", err)
+	}
+	return nil
+}
+
+// AdminOutbox serves GET /admin/outbox. It shows 20 activities and objects of the local
+// actor at most, the newest first. It does not show an "Accept", a "Delete", an "Update",
+// a deleted object or a transient object.
+//
+// The query parameter "filter_by" keeps one ap_type only. The query parameter "cursor"
+// keeps the rows that are older than the cursor. An empty value of these parameters is
+// the same as a missing value. It returns an error when "cursor" does not decode, when
+// the page does not render, and the errors of the database.
+func (s *Server) AdminOutbox(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	publishedBefore, err := cursorTime(r)
+	if err != nil {
+		return fmt.Errorf("read the cursor of the outbox page: %w", err)
+	}
+	// The filter is part of the constant query (ADR 0044), and "" selects all types.
+	const where = `WHERE outbox.ap_type NOT IN ('Accept', 'Delete', 'Update')
+			AND outbox.is_deleted IS 0 AND outbox.is_transient IS 0
+			AND (? = '' OR outbox.ap_type = ?)
+			AND outbox.ap_published_at < ?`
+	filterBy := form.Last(r.URL.Query(), "filter_by")
+	var remainingCount int64
+	err = dbSession.QueryRow(ctx, []any{&remainingCount},
+		"SELECT count(outbox.id) FROM outbox "+where, filterBy, filterBy, publishedBefore)
+	if err != nil {
+		return fmt.Errorf("count the rows of the outbox page: %w", err)
+	}
+	const pageSize = 20
+	outbox, err := app.ScanOutboxObjects(dbSession.Query(ctx,
+		app.SelectOutboxObject+where+" ORDER BY outbox.ap_published_at DESC LIMIT ?",
+		filterBy, filterBy, publishedBefore, pageSize))
+	if err != nil {
+		return fmt.Errorf("load the rows of the outbox page: %w", err)
+	}
+
+	// PERF(port): load the relations in the query of the rows, as the joinedload of the
+	// original does.
+	for _, outboxObject := range outbox {
+		if outboxObject.RelatesToInboxObjectID != nil {
+			related, err := app.ScanInboxObjects(dbSession.Query(ctx,
+				app.SelectInboxObject+"WHERE inbox.id = ?", outboxObject.RelatesToInboxObjectID))
+			if err != nil {
+				return fmt.Errorf("load the related inbox object of the outbox row %d: %w",
+					outboxObject.ID, err)
+			}
+			if len(related) > 0 {
+				outboxObject.RelatesToInboxObject = related[0]
+				related[0].ActorRelation, err = app.ActorByID(ctx, dbSession, related[0].ActorID)
+				if err != nil {
+					return fmt.Errorf("load the actor of the related object of the outbox row %d: %w",
+						outboxObject.ID, err)
+				}
+			}
+		}
+		if outboxObject.RelatesToOutboxObjectID != nil {
+			related, err := app.ScanOutboxObjects(dbSession.Query(ctx,
+				app.SelectOutboxObject+"WHERE outbox.id = ?", outboxObject.RelatesToOutboxObjectID))
+			if err != nil {
+				return fmt.Errorf("load the related outbox object of the outbox row %d: %w",
+					outboxObject.ID, err)
+			}
+			if len(related) > 0 {
+				outboxObject.RelatesToOutboxObject = related[0]
+				if err := app.LoadOutboxObjectAttachments(ctx, dbSession, related[0]); err != nil {
+					return fmt.Errorf("load the attachments of the related object of the outbox "+
+						"row %d: %w", outboxObject.ID, err)
+				}
+			}
+		}
+		if outboxObject.RelatesToActorID != nil {
+			outboxObject.RelatesToActor, err = app.ActorByID(ctx, dbSession,
+				*outboxObject.RelatesToActorID)
+			if err != nil {
+				return fmt.Errorf("load the related actor of the outbox row %d: %w",
+					outboxObject.ID, err)
+			}
+		}
+		if err := app.LoadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
+			return fmt.Errorf("load the attachments of the outbox row %d: %w",
+				outboxObject.ID, err)
+		}
+	}
+
+	page := &templates.AdminOutboxPage{Outbox: outbox}
+	if len(outbox) > 0 && remainingCount > pageSize {
+		page.NextCursor = pagination.EncodeCursor(outbox[len(outbox)-1].APPublishedAtColumn)
+	}
+	relatedActors := []app.BaseActor{}
+	for _, outboxObject := range outbox {
+		if outboxObject.RelatesToActor != nil {
+			relatedActors = append(relatedActors, outboxObject.RelatesToActor)
+		}
+	}
+	page.ActorsMetadata, err = app.GetActorsMetadata(ctx, dbSession, relatedActors)
+	if err != nil {
+		return fmt.Errorf("get the metadata of the actors of the outbox page: %w", err)
+	}
+	if err := s.Templates.RenderPage(w, r, "admin_outbox.html", page, http.StatusOK); err != nil {
+		return fmt.Errorf("render the outbox page: %w", err)
+	}
+	return nil
+}
+
+// GetNotifications serves GET /admin/notifications. It shows 20 notifications at most,
+// the newest first. After it renders the page, it marks the notifications of the page as
+// not new and commits. Then it writes the page.
+//
+// The query parameter "cursor" keeps the notifications that are older than the cursor. An
+// empty value is the same as a missing value. It returns an error when "cursor" does not
+// decode, when the page does not render, and the errors of the database.
+func (s *Server) GetNotifications(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	createdBefore, err := cursorTime(r)
+	if err != nil {
+		return fmt.Errorf("read the cursor of the notifications page: %w", err)
+	}
+	var remainingCount int64
+	err = dbSession.QueryRow(ctx, []any{&remainingCount},
+		`SELECT count(notifications.id) FROM notifications
+		WHERE notifications.created_at < ?`, createdBefore)
+	if err != nil {
+		return fmt.Errorf("count the notifications of the page: %w", err)
+	}
+	const pageSize = 20
+	rows, err := dbSession.Query(ctx,
+		`SELECT notifications.id, notifications.created_at,
+			notifications.notification_type, notifications.is_new, notifications.actor_id,
+			notifications.outbox_object_id, notifications.inbox_object_id,
+			notifications.webmention_id, notifications.is_accepted, notifications.is_rejected
+		FROM notifications
+		WHERE notifications.created_at < ?
+		ORDER BY notifications.created_at DESC LIMIT ?`, createdBefore, pageSize)
+	if err != nil {
+		return fmt.Errorf("query the notifications of the page: %w", err)
+	}
+	defer rows.Close()
+	notifications := []*app.Notification{}
+	for rows.Next() {
+		notif := &app.Notification{}
+		err := rows.Scan(
+			&notif.ID, database.Time(&notif.CreatedAt), &notif.NotificationType, &notif.IsNew,
+			&notif.ActorID, &notif.OutboxObjectID, &notif.InboxObjectID, &notif.WebmentionID,
+			&notif.IsAccepted, &notif.IsRejected,
+		)
+		if err != nil {
+			return fmt.Errorf("scan a notification of the page: %w", err)
+		}
+		notifications = append(notifications, notif)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the notifications of the page: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close the query of the notifications of the page: %w", err)
+	}
+
+	// PERF(port): load the relations in the query of the notifications, as the joinedload
+	// of the original does.
+	for _, notif := range notifications {
+		if notif.ActorID != nil {
+			notif.Actor, err = app.ActorByID(ctx, dbSession, *notif.ActorID)
+			if err != nil {
+				return fmt.Errorf("load the actor of the notification %d: %w", notif.ID, err)
+			}
+		}
+		if notif.InboxObjectID != nil {
+			inboxObjects, err := app.ScanInboxObjects(dbSession.Query(ctx,
+				app.SelectInboxObject+"WHERE inbox.id = ?", notif.InboxObjectID))
+			if err != nil {
+				return fmt.Errorf("load the inbox object of the notification %d: %w",
+					notif.ID, err)
+			}
+			if len(inboxObjects) > 0 {
+				notif.InboxObject = inboxObjects[0]
+				notif.InboxObject.ActorRelation, err = app.ActorByID(ctx, dbSession,
+					notif.InboxObject.ActorID)
+				if err != nil {
+					return fmt.Errorf("load the actor of the object of the notification %d: %w",
+						notif.ID, err)
+				}
+			}
+		}
+		if notif.OutboxObjectID != nil {
+			outboxObjects, err := app.ScanOutboxObjects(dbSession.Query(ctx,
+				app.SelectOutboxObject+"WHERE outbox.id = ?", notif.OutboxObjectID))
+			if err != nil {
+				return fmt.Errorf("load the outbox object of the notification %d: %w",
+					notif.ID, err)
+			}
+			if len(outboxObjects) > 0 {
+				notif.OutboxObject = outboxObjects[0]
+				err := app.LoadOutboxObjectAttachments(ctx, dbSession, notif.OutboxObject)
+				if err != nil {
+					return fmt.Errorf("load the attachments of the notification %d: %w",
+						notif.ID, err)
+				}
+			}
+		}
+		if notif.WebmentionID != nil {
+			notif.Webmention, err = app.GetWebmentionByID(ctx, dbSession, *notif.WebmentionID)
+			if err != nil {
+				return fmt.Errorf("load the Webmention of the notification %d: %w", notif.ID, err)
+			}
+		}
+	}
+
+	actors := []app.BaseActor{}
+	for _, notif := range notifications {
+		if notif.Actor != nil {
+			actors = append(actors, notif.Actor)
+		}
+	}
+	actorsMetadata, err := app.GetActorsMetadata(ctx, dbSession, actors)
+	if err != nil {
+		return fmt.Errorf("get the metadata of the actors of the notifications page: %w", err)
+	}
+	var moreUnreadCount int64
+	var nextCursor string
+
+	if len(notifications) > 0 && remainingCount > pageSize {
+		decodedNextCursor := notifications[len(notifications)-1].CreatedAt
+		nextCursor = pagination.EncodeCursor(decodedNextCursor)
+
+		// The page shows the number of unread notifications of the next pages next to
+		// the link to them.
+		err := dbSession.QueryRow(ctx, []any{&moreUnreadCount},
+			`SELECT count(notifications.id) FROM notifications
+				WHERE notifications.is_new IS 1 AND notifications.created_at < ?`,
+			decodedNextCursor)
+		if err != nil {
+			return fmt.Errorf("count the unread notifications of the next pages: %w", err)
+		}
+	}
+
+	// Render the template before we change the new flag on notifications. The original
+	// sends the page after the commit, so a failed commit gives a 500.
+	layout, err := templates.NewLayout(ctx, r)
+	if err != nil {
+		return fmt.Errorf("make the layout of the notifications page: %w", err)
+	}
+	var page bytes.Buffer
+	err = s.Templates.Execute(&page, "notifications.html", templates.NotificationsPage{
+		Layout:          layout,
+		Notifications:   notifications,
+		ActorsMetadata:  actorsMetadata,
+		NextCursor:      nextCursor,
+		MoreUnreadCount: moreUnreadCount,
+	})
+	if err != nil {
+		return fmt.Errorf("render the notifications page: %w", err)
+	}
+
+	if slices.ContainsFunc(notifications, func(n *app.Notification) bool { return n.IsNew }) {
+		for _, notif := range notifications {
+			// SQLAlchemy writes only the rows that change.
+			if !notif.IsNew {
+				continue
+			}
+			notif.IsNew = false
+			if err := dbSession.Update(ctx, notif, "is_new"); err != nil {
+				return fmt.Errorf("mark the notification %d as not new: %w", notif.ID, err)
+			}
+		}
+		if err := dbSession.Commit(ctx); err != nil {
+			return fmt.Errorf("commit the new flags of the notifications: %w", err)
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if _, err := page.WriteTo(w); err != nil {
+		return fmt.Errorf("write the notifications page: %w", err)
+	}
+	return nil
+}
+
+// AdminObject serves GET /admin/object. It shows the saved object whose ActivityPub ID is
+// the query parameter "ap_id", with the tree of its conversation.
+//
+// It returns a *form.ValidationError when the request has no "ap_id". It returns an
+// *httperror.ServerError with the status 404 when there is no such object or the object is
+// deleted. It also returns an error when the tree cannot be built or the page does not
+// render, and the errors of the database.
+func (s *Server) AdminObject(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	apIDs := r.URL.Query()["ap_id"]
+	if len(apIDs) == 0 {
+		return &form.ValidationError{Errors: []form.FieldError{{
+			Loc: []any{"query", "ap_id"}, Msg: "field required", Type: "value_error.missing",
+		}}}
+	}
+	apID := apIDs[len(apIDs)-1]
+
+	requestedObject, err := app.GetAnyboxObjectByAPID(ctx, dbSession, apID)
+	if err != nil {
+		return fmt.Errorf("get the object %s of the object page: %w", apID, err)
+	}
+	var isDeleted bool
+	switch o := requestedObject.(type) {
+	case *app.InboxObject:
+		isDeleted = o.IsDeleted
+	case *app.OutboxObject:
+		isDeleted = o.IsDeleted
+	}
+	if requestedObject == nil || isDeleted {
+		return &httperror.ServerError{
+			Status: http.StatusNotFound, Detail: http.StatusText(http.StatusNotFound),
+		}
+	}
+
+	repliesTree, err := app.GetRepliesTree(ctx, dbSession, requestedObject, true)
+	if err != nil {
+		return fmt.Errorf("get the replies tree of %s: %w", apID, err)
+	}
+
+	err = s.Templates.RenderPage(w, r, "object.html",
+		&templates.ObjectPage{RepliesTree: repliesTree}, http.StatusOK)
+	if err != nil {
+		return fmt.Errorf("render the object page of %s: %w", apID, err)
+	}
+	return nil
+}
+
+// AdminProfile serves GET /admin/profile. It shows the saved actor whose ActivityPub ID
+// is the query parameter "actor_id", with 20 of their posts and shares at most, the
+// newest first. It does not show a deleted post.
+//
+// The query parameter "cursor" keeps the posts that are older than the cursor. An empty
+// value is the same as a missing value. It returns a *form.ValidationError when the
+// request has no "actor_id", and an *httperror.ServerError with the status 404 when no
+// saved actor has this ID. It also returns an error when "cursor" does not decode or the
+// page does not render, and the errors of the database.
+func (s *Server) AdminProfile(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	actorIDs := r.URL.Query()["actor_id"]
+	if len(actorIDs) == 0 {
+		return &form.ValidationError{Errors: []form.FieldError{{
+			Loc: []any{"query", "actor_id"}, Msg: "field required", Type: "value_error.missing",
+		}}}
+	}
+	actorID := actorIDs[len(actorIDs)-1]
+	// TODO: show featured/pinned
+	actor, err := app.OneActorOrNil(dbSession.Query(ctx,
+		app.SelectActor+"WHERE actor.ap_id = ?", actorID))
+	if err != nil {
+		return fmt.Errorf("get the actor %s of the profile page: %w", actorID, err)
+	}
+	if actor == nil {
+		return &httperror.ServerError{
+			Status: http.StatusNotFound, Detail: http.StatusText(http.StatusNotFound),
+		}
+	}
+
+	actorsMetadata, err := app.GetActorsMetadata(ctx, dbSession, []app.BaseActor{actor})
+	if err != nil {
+		return fmt.Errorf("get the metadata of the profile of %s: %w", actorID, err)
+	}
+
+	publishedBefore, err := cursorTime(r)
+	if err != nil {
+		return fmt.Errorf("read the cursor of the profile page: %w", err)
+	}
+	const where = `WHERE inbox.is_deleted IS 0 AND inbox.actor_id = ?
+			AND inbox.ap_type IN ('Note', 'Article', 'Video', 'Page', 'Announce')
+			AND inbox.ap_published_at < ?`
+	var remainingCount int64
+	err = dbSession.QueryRow(ctx, []any{&remainingCount},
+		"SELECT count(inbox.id) FROM inbox "+where, actor.ID, publishedBefore)
+	if err != nil {
+		return fmt.Errorf("count the objects of the actor %s: %w", actorID, err)
+	}
+	const pageSize = 20
+	inboxObjects, err := app.ScanInboxObjects(dbSession.Query(ctx,
+		app.SelectInboxObject+where+" ORDER BY inbox.ap_published_at DESC LIMIT ?",
+		actor.ID, publishedBefore, pageSize))
+	if err != nil {
+		return fmt.Errorf("load the objects of the actor %s: %w", actorID, err)
+	}
+	if err := loadInboxObjectsForPage(ctx, dbSession, inboxObjects); err != nil {
+		return fmt.Errorf("load the relations of the objects of the actor %s: %w", actorID, err)
+	}
+
+	page := &templates.AdminProfilePage{
+		ActorsMetadata: actorsMetadata,
+		Actor:          actor,
+		InboxObjects:   inboxObjects,
+	}
+	if len(inboxObjects) > 0 && remainingCount > pageSize {
+		// BUG(port): the cursor holds created_at, but the query filters and sorts by
+		// ap_published_at. The next page can skip rows or show them again.
+		page.NextCursor = pagination.EncodeCursor(inboxObjects[len(inboxObjects)-1].CreatedAt)
+	}
+	if err := s.Templates.RenderPage(w, r, "admin_profile.html", page, http.StatusOK); err != nil {
+		return fmt.Errorf("render the profile page of %s: %w", actorID, err)
 	}
 	return nil
 }
