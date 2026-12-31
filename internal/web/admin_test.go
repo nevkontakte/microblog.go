@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1429,4 +1430,633 @@ func TestAdminDirectMessagesIgnoresTagsOfAnsweredThread(t *testing.T) {
 	insertAndCommit(t, s, directOutboxMessage("thread", "sent", 2, map[string]any{"type": "Mention"}))
 
 	checkThreads(t, "/admin/direct_messages", "sent: bob")
+}
+
+// Tests of AdminOutbox, GetNotifications, AdminObject and AdminProfile.
+
+const (
+	aliceID = "https://remote.example/users/alice"
+	bobID   = "https://remote.example/users/bob"
+	// The queries give one text for each row, so that a test compares whole rows.
+	newFlagsQuery = `SELECT id || ' new=' || is_new FROM notifications ORDER BY id`
+)
+
+// rowMarkerRegex matches the text that names a row in a page.
+var rowMarkerRegex = regexp.MustCompile(`mark-[a-z]+-[0-9]+`)
+
+// cursorLinkRegex matches the target of the "See more" link.
+var cursorLinkRegex = regexp.MustCompile(`href="([^"]*cursor=[^"]*)"`)
+
+// numberedRowTime returns the time of the row number n. A larger n is a newer row.
+func numberedRowTime(n int) time.Time {
+	return time.Date(1980, time.January, 2, 3, n, 5, 0, time.UTC)
+}
+
+// loggedInPage is adminGetLoggedIn for a request that must give a page.
+func loggedInPage(t testing.TB, handler routeFunc, target string) string {
+	t.Helper()
+	w, err := adminGetLoggedIn(t, handler, target)
+	if err != nil {
+		t.Fatalf("want: the handler of %s returns no error; got: %v", target, err)
+	}
+	if w.Code != http.StatusOK {
+		t.Errorf("want: the handler of %s answers the status 200; got: %d", target, w.Code)
+	}
+	return w.Body.String()
+}
+
+// checkMarkers compares the markers of the page of target, in their order, and the target
+// of its "See more" link. wantNext is "" for a page with no link.
+func checkMarkers(t testing.TB, target, page string, want []string, wantNext string) {
+	t.Helper()
+	if diff := cmp.Diff(want, rowMarkerRegex.FindAllString(page, -1)); diff != "" {
+		t.Errorf("markers of the page of %s returned diff (-want,+got):\n%s", target, diff)
+	}
+	var next string
+	if match := cursorLinkRegex.FindStringSubmatch(page); match != nil {
+		next = match[1]
+	}
+	if next != wantNext {
+		t.Errorf("want: the page of %s links to the next page %q; got: %q", target, wantNext, next)
+	}
+}
+
+// markerRange returns the markers of the rows from the number newest down to oldest.
+func markerRange(kind string, newest, oldest int) []string {
+	var markers []string
+	for n := newest; n >= oldest; n-- {
+		markers = append(markers, fmt.Sprintf("mark-%s-%d", kind, n))
+	}
+	return markers
+}
+
+// insertOutboxObject inserts an outbox row of the type apType, number n. Its content is marker.
+func insertOutboxObject(
+	t testing.TB, s *database.Session, n int, apType, marker string,
+	change func(*app.OutboxObject),
+) *app.OutboxObject {
+	t.Helper()
+	publicID := fmt.Sprintf("%032d", n)
+	apID := baseURL + "/o/" + publicID
+	row := &app.OutboxObject{
+		PublicID:     publicID,
+		APTypeColumn: apType,
+		APIDColumn:   apID,
+		ObjectData: app.ObjectData{
+			"id": apID, "type": apType, "content": "<p>" + marker + "</p>",
+		},
+		APPublishedAtColumn: numberedRowTime(n),
+		VisibilityColumn:    app.VisibilityPublic,
+	}
+	if change != nil {
+		change(row)
+	}
+	insertAndCommit(t, s, row)
+	return row
+}
+
+// insertActorWithID inserts the remote actor actorID with the handle "@name@remote.example".
+func insertActorWithID(t testing.TB, s *database.Session, actorID, name string) *app.Actor {
+	t.Helper()
+	handle := "@" + name + "@remote.example"
+	row := &app.Actor{
+		APIDColumn: actorID,
+		ActorObject: app.ActorObject{
+			"id": actorID, "type": "Person", "preferredUsername": name, "name": name,
+		},
+		APTypeColumn: "Person",
+		HandleColumn: &handle,
+	}
+	insertAndCommit(t, s, row)
+	return row
+}
+
+// insertInboxObject inserts an inbox row of actor of the type apType, number n. Its content is
+// marker. The row is n minutes newer in ap_published_at than the row number 0.
+func insertInboxObject(
+	t testing.TB, s *database.Session, actor *app.Actor, n int, apType, marker string,
+	change func(*app.InboxObject),
+) *app.InboxObject {
+	t.Helper()
+	apID := fmt.Sprintf("https://remote.example/o/%d", n)
+	row := &app.InboxObject{
+		ActorID:         actor.ID,
+		Server:          "remote.example",
+		APActorIDColumn: actor.APIDColumn,
+		APTypeColumn:    apType,
+		APIDColumn:      apID,
+		ObjectData: app.ObjectData{
+			"id": apID, "type": apType, "attributedTo": actor.APIDColumn,
+			"content": "<p>" + marker + "</p>",
+		},
+		APPublishedAtColumn: numberedRowTime(n),
+		VisibilityColumn:    app.VisibilityPublic,
+	}
+	if change != nil {
+		change(row)
+	}
+	insertAndCommit(t, s, row)
+	return row
+}
+
+// insertFollowing inserts the row that says that the local actor follows actor.
+func insertFollowing(t testing.TB, s *database.Session, actor *app.Actor, outboxObjectID int64) {
+	t.Helper()
+	insertAndCommit(t, s, &app.Following{
+		ActorID:        actor.ID,
+		OutboxObjectID: outboxObjectID,
+		APActorID:      actor.APIDColumn,
+	})
+}
+
+// insertNotification inserts a new notification of the type notificationType, number n.
+func insertNotification(
+	t testing.TB, s *database.Session, n int, notificationType app.NotificationType,
+	change func(*app.Notification),
+) {
+	t.Helper()
+	row := &app.Notification{
+		CreatedAt:        numberedRowTime(n),
+		NotificationType: &notificationType,
+		IsNew:            true,
+	}
+	if change != nil {
+		change(row)
+	}
+	isNew := row.IsNew
+	insertAndCommit(t, s, row)
+	if isNew {
+		return
+	}
+	// The default of the column is true, so an insert cannot write false.
+	ctx := context.Background()
+	row.IsNew = false
+	if err := s.Update(ctx, row, "is_new"); err != nil {
+		t.Fatalf("want: Session.Update() of the notification %d returns no error; got: %v", n, err)
+	}
+	if err := s.Commit(ctx); err != nil {
+		t.Fatalf("want: Session.Commit() of the notification %d returns no error; got: %v", n, err)
+	}
+}
+
+// insertMentions inserts the notifications 1 to count. Each one is a mention by an object
+// with the marker "mark-mention-n". change can be nil.
+func insertMentions(
+	t testing.TB, s *database.Session, count int, change func(int, *app.Notification),
+) {
+	t.Helper()
+	actor := insertActorWithID(t, s, aliceID, "alice")
+	for n := 1; n <= count; n++ {
+		object := insertInboxObject(t, s, actor, n, "Note", fmt.Sprintf("mark-mention-%d", n), nil)
+		insertNotification(t, s, n, app.NotificationTypeMention, func(row *app.Notification) {
+			row.ActorID, row.InboxObjectID = &actor.ID, &object.ID
+			if change != nil {
+				change(n, row)
+			}
+		})
+	}
+}
+
+// newFlagRows returns the rows of newFlagsQuery for the notifications 1 to count, where
+// isNew gives the flag of each one.
+func newFlagRows(count int, isNew func(int) bool) []string {
+	var rows []string
+	for n := 1; n <= count; n++ {
+		flag := 0
+		if isNew(n) {
+			flag = 1
+		}
+		rows = append(rows, fmt.Sprintf("%d new=%d", n, flag))
+	}
+	return rows
+}
+
+// checkNotFound checks that err is the 404 of the handler name.
+func checkNotFound(t testing.TB, name string, err error) {
+	t.Helper()
+	serverErr, ok := errors.AsType[*httperror.ServerError](err)
+	if !ok {
+		t.Fatalf("want: %s() returns a *httperror.ServerError; got: %v", name, err)
+	}
+	want := &httperror.ServerError{Status: http.StatusNotFound, Detail: "Not Found"}
+	if diff := cmp.Diff(want, serverErr); diff != "" {
+		t.Errorf("%s() error returned diff (-want,+got):\n%s", name, diff)
+	}
+}
+
+// checkMissingParam checks that err says that the request of the handler name has no query
+// parameter param.
+func checkMissingParam(t testing.TB, name, param string, err error) {
+	t.Helper()
+	validationErr, ok := errors.AsType[*form.ValidationError](err)
+	if !ok {
+		t.Fatalf("want: %s() returns a *form.ValidationError; got: %v", name, err)
+	}
+	want := &form.ValidationError{Errors: []form.FieldError{{
+		Loc: []any{"query", param}, Msg: "field required", Type: "value_error.missing",
+	}}}
+	if diff := cmp.Diff(want, validationErr); diff != "" {
+		t.Errorf("%s() error returned diff (-want,+got):\n%s", name, diff)
+	}
+}
+
+// checkInternalError checks that err is an error that gives a 500.
+func checkInternalError(t testing.TB, name string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("want: %s() returns an error; got: none", name)
+	}
+	if errors.As(err, new(*httperror.ServerError)) || errors.As(err, new(*form.ValidationError)) {
+		t.Errorf("want: %s() returns an error that gives a 500; got: %v", name, err)
+	}
+}
+
+func TestAdminOutboxLeavesOutRows(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	for n := 1; n <= 20; n++ {
+		insertOutboxObject(t, s, n, "Note", fmt.Sprintf("mark-note-%d", n), nil)
+	}
+	// The newer rows that the page leaves out. They take none of the 20 places.
+	insertOutboxObject(t, s, 21, "Accept", "mark-accept-21", nil)
+	insertOutboxObject(t, s, 22, "Delete", "mark-delete-22", nil)
+	insertOutboxObject(t, s, 23, "Update", "mark-update-23", nil)
+	insertOutboxObject(t, s, 24, "Note", "mark-deleted-24", func(o *app.OutboxObject) { o.IsDeleted = true })
+	insertOutboxObject(t, s, 25, "Note", "mark-transient-25",
+		func(o *app.OutboxObject) { o.IsTransient = true })
+
+	page := loggedInPage(t, (*web.Server).AdminOutbox, "/admin/outbox")
+
+	checkMarkers(t, "/admin/outbox", page, markerRange("note", 20, 1), "")
+}
+
+func TestAdminOutboxPages(t *testing.T) {
+	// The odd rows are notes and the even rows are articles: 21 of each.
+	const count = 42
+	everyOther := func(kind string, newest, oldest int) []string {
+		var markers []string
+		for n := newest; n >= oldest; n -= 2 {
+			markers = append(markers, fmt.Sprintf("mark-%s-%d", kind, n))
+		}
+		return markers
+	}
+	mixed := func(newest, oldest int) []string {
+		var markers []string
+		for n := newest; n >= oldest; n-- {
+			kind := "article"
+			if n%2 == 1 {
+				kind = "note"
+			}
+			markers = append(markers, fmt.Sprintf("mark-%s-%d", kind, n))
+		}
+		return markers
+	}
+	next := func(n int) string {
+		return baseURL + "/admin/outbox?cursor=" + pagination.EncodeCursor(numberedRowTime(n))
+	}
+
+	tests := []struct {
+		name     string
+		query    url.Values
+		want     []string
+		wantNext string
+	}{
+		{name: "first page", want: mixed(42, 23), wantNext: next(23)},
+		{
+			name:     "empty values are missing values",
+			query:    url.Values{"cursor": {""}, "filter_by": {""}},
+			want:     mixed(42, 23),
+			wantNext: next(23),
+		},
+		{
+			name:  "cursor with 20 older rows",
+			query: url.Values{"cursor": {pagination.EncodeCursor(numberedRowTime(21))}},
+			want:  mixed(20, 1),
+		},
+		{
+			name:     "filter",
+			query:    url.Values{"filter_by": {"Note"}},
+			want:     everyOther("note", 41, 3),
+			wantNext: next(3) + "&amp;filter_by=Note",
+		},
+		{
+			name: "filter and cursor",
+			query: url.Values{
+				"filter_by": {"Article"}, "cursor": {pagination.EncodeCursor(numberedRowTime(6))},
+			},
+			want: everyOther("article", 4, 2),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			for n := 1; n <= count; n++ {
+				apType, kind := "Article", "article"
+				if n%2 == 1 {
+					apType, kind = "Note", "note"
+				}
+				insertOutboxObject(t, s, n, apType, fmt.Sprintf("mark-%s-%d", kind, n), nil)
+			}
+			target := "/admin/outbox?" + tt.query.Encode()
+
+			page := loggedInPage(t, (*web.Server).AdminOutbox, target)
+
+			checkMarkers(t, target, page, tt.want, tt.wantNext)
+		})
+	}
+}
+
+func TestAdminOutboxLoadsRelations(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	alice := insertActorWithID(t, s, aliceID, "alice")
+	bob := insertActorWithID(t, s, bobID, "mark-followed-1")
+	shared := insertInboxObject(t, s, alice, 1, "Note", "mark-shared-1", nil)
+	// The liked note is deleted, so the page shows it only as the object of the Like.
+	liked := insertOutboxObject(t, s, 1, "Note", "mark-liked-1",
+		func(o *app.OutboxObject) { o.IsDeleted = true })
+	follow := insertOutboxObject(t, s, 2, "Follow", "mark-unused-2",
+		func(o *app.OutboxObject) { o.RelatesToActorID = &bob.ID })
+	insertOutboxObject(t, s, 3, "Like", "mark-unused-3",
+		func(o *app.OutboxObject) { o.RelatesToOutboxObjectID = &liked.ID })
+	insertOutboxObject(t, s, 4, "Announce", "mark-unused-4",
+		func(o *app.OutboxObject) { o.RelatesToInboxObjectID = &shared.ID })
+	insertFollowing(t, s, bob, follow.ID)
+
+	page := loggedInPage(t, (*web.Server).AdminOutbox, "/admin/outbox")
+
+	// The box of the followed actor writes its name more than one time.
+	want := []string{"mark-shared-1", "mark-liked-1", "mark-followed-1"}
+	got := slices.Compact(rowMarkerRegex.FindAllString(page, -1))
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("AdminOutbox() markers returned diff (-want,+got):\n%s", diff)
+	}
+	// The relations of the followed actor give this text.
+	if fragment := "already following"; !strings.Contains(page, fragment) {
+		t.Errorf("want: AdminOutbox() writes %q; got: %q", fragment, page)
+	}
+}
+
+func TestAdminOutboxBadCursor(t *testing.T) {
+	adminInstance(t, nil)
+
+	_, err := adminGetLoggedIn(t, (*web.Server).AdminOutbox, "/admin/outbox?cursor=bad")
+
+	checkInternalError(t, "AdminOutbox", err)
+}
+
+func TestGetNotificationsMarksThePageAsRead(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	// The page holds the notifications 23 to 4. The next pages hold 3, 2 and 1, and only 2
+	// of them are new. The notification 10 is not new.
+	insertMentions(t, s, 23, func(n int, row *app.Notification) {
+		row.IsNew = n != 10 && n != 2
+	})
+
+	page := loggedInPage(t, (*web.Server).GetNotifications, "/admin/notifications")
+
+	checkMarkers(t, "/admin/notifications", page, markerRange("mention", 23, 4),
+		"?cursor="+pagination.EncodeCursor(numberedRowTime(4)))
+	// The page shows the flags as they were before the request.
+	if got := strings.Count(page, `<span class="new">new</span>`); got != 19 {
+		t.Errorf("want: GetNotifications() marks 19 notifications as new; got: %d", got)
+	}
+	text := strings.Join(strings.Fields(page), " ")
+	// The admin menu counts all new notifications. The link counts those of the next pages.
+	for _, fragment := range []string{"Notifications</a> (21)", "See more (2 unread left)"} {
+		if !strings.Contains(text, fragment) {
+			t.Errorf("want: GetNotifications() writes %q; got: %q", fragment, text)
+		}
+	}
+	checkCommitted(t, newFlagsQuery,
+		newFlagRows(23, func(n int) bool { return n == 3 || n == 1 })...)
+}
+
+func TestGetNotificationsCursor(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	insertMentions(t, s, 4, nil)
+	target := "/admin/notifications?" +
+		url.Values{"cursor": {pagination.EncodeCursor(numberedRowTime(3))}}.Encode()
+
+	page := loggedInPage(t, (*web.Server).GetNotifications, target)
+
+	checkMarkers(t, target, page, markerRange("mention", 2, 1), "")
+	checkCommitted(t, newFlagsQuery, newFlagRows(4, func(n int) bool { return n >= 3 })...)
+}
+
+func TestGetNotificationsBadCursor(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	insertMentions(t, s, 1, nil)
+
+	_, err := adminGetLoggedIn(t, (*web.Server).GetNotifications, "/admin/notifications?cursor=bad")
+
+	checkInternalError(t, "GetNotifications", err)
+	checkCommitted(t, newFlagsQuery, "1 new=1")
+}
+
+func TestGetNotificationsKeepsNewFlagsWhenThePageFails(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	// The line of a mention needs an actor, so the page does not render.
+	insertNotification(t, s, 1, app.NotificationTypeMention, nil)
+
+	w, err := adminGetLoggedIn(t, (*web.Server).GetNotifications, "/admin/notifications")
+
+	checkInternalError(t, "GetNotifications", err)
+	if w.Body.Len() != 0 {
+		t.Errorf("want: GetNotifications() writes no body; got: %q", w.Body.String())
+	}
+	checkCommitted(t, newFlagsQuery, "1 new=1")
+}
+
+func TestGetNotificationsLoadsRelations(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	alice := insertActorWithID(t, s, aliceID, "alice")
+	liked := insertOutboxObject(t, s, 1, "Note", "mark-liked-1", nil)
+	mentioned := insertOutboxObject(t, s, 2, "Note", "mark-mentioned-2", nil)
+	webmention := storedMention("https://other.example/mark-source-1", noteURL, mentioned.ID)
+	insertAndCommit(t, s, webmention)
+	insertNotification(t, s, 1, app.NotificationTypeNewWebmention, func(row *app.Notification) {
+		row.OutboxObjectID, row.WebmentionID = &mentioned.ID, &webmention.ID
+	})
+	insertNotification(t, s, 2, app.NotificationTypeLike, func(row *app.Notification) {
+		row.ActorID, row.OutboxObjectID = &alice.ID, &liked.ID
+	})
+
+	page := loggedInPage(t, (*web.Server).GetNotifications, "/admin/notifications")
+
+	// The source of the Webmention is the target and the text of a link.
+	checkMarkers(t, "/admin/notifications", page,
+		[]string{"mark-liked-1", "mark-source-1", "mark-source-1", "mark-mentioned-2"}, "")
+}
+
+func TestAdminObjectNeedsAPID(t *testing.T) {
+	adminInstance(t, nil)
+
+	_, err := adminGetLoggedIn(t, (*web.Server).AdminObject, "/admin/object")
+
+	checkMissingParam(t, "AdminObject", "ap_id", err)
+}
+
+func TestAdminObjectNotFound(t *testing.T) {
+	tests := []struct {
+		name string
+		apID string
+	}{
+		{"unknown remote object", "https://remote.example/o/99"},
+		{"unknown local object", missingURL},
+		{"deleted remote object", "https://remote.example/o/1"},
+		{"deleted local object", baseURL + "/o/00000000000000000000000000000002"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			alice := insertActorWithID(t, s, aliceID, "alice")
+			insertInboxObject(t, s, alice, 1, "Note", "mark-note-1",
+				func(o *app.InboxObject) { o.IsDeleted = true })
+			insertOutboxObject(t, s, 2, "Note", "mark-note-2",
+				func(o *app.OutboxObject) { o.IsDeleted = true })
+
+			_, err := adminGetLoggedIn(t, (*web.Server).AdminObject,
+				"/admin/object?"+url.Values{"ap_id": {tt.apID}}.Encode())
+
+			checkNotFound(t, "AdminObject", err)
+		})
+	}
+}
+
+func TestAdminObjectShowsTheConversation(t *testing.T) {
+	const rootID = "https://remote.example/o/1"
+	const replyID = baseURL + "/o/00000000000000000000000000000002"
+	tests := []struct {
+		name string
+		apID string
+	}{
+		{"remote object", rootID},
+		{"local object", replyID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			alice := insertActorWithID(t, s, aliceID, "alice")
+			conversation := rootID
+			insertInboxObject(t, s, alice, 1, "Note", "mark-root-1", func(o *app.InboxObject) {
+				o.Conversation = &conversation
+			})
+			// The admin also sees a direct message of the conversation.
+			insertOutboxObject(t, s, 2, "Note", "mark-reply-2", func(o *app.OutboxObject) {
+				o.Conversation = &conversation
+				o.VisibilityColumn = app.VisibilityDirect
+				o.ObjectData["inReplyTo"] = rootID
+			})
+			target := "/admin/object?" + url.Values{"ap_id": {tt.apID}}.Encode()
+
+			page := loggedInPage(t, (*web.Server).AdminObject, target)
+
+			// The head of the page of a local object also holds its text.
+			_, body, found := strings.Cut(page, "<body>")
+			if !found {
+				t.Fatalf("want: AdminObject() writes a <body>; got: %q", page)
+			}
+			checkMarkers(t, target, body, []string{"mark-root-1", "mark-reply-2"}, "")
+		})
+	}
+}
+
+func TestAdminProfileNeedsActorID(t *testing.T) {
+	adminInstance(t, nil)
+
+	_, err := adminGetLoggedIn(t, (*web.Server).AdminProfile, "/admin/profile")
+
+	checkMissingParam(t, "AdminProfile", "actor_id", err)
+}
+
+func TestAdminProfileUnknownActor(t *testing.T) {
+	adminInstance(t, nil)
+
+	_, err := adminGetLoggedIn(t, (*web.Server).AdminProfile,
+		"/admin/profile?"+url.Values{"actor_id": {aliceID}}.Encode())
+
+	checkNotFound(t, "AdminProfile", err)
+}
+
+func TestAdminProfileListsPostsAndShares(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	alice := insertActorWithID(t, s, aliceID, "alice")
+	bob := insertActorWithID(t, s, bobID, "bob")
+	shared := insertInboxObject(t, s, bob, 1, "Note", "mark-shared-1", nil)
+	sharedLocal := insertOutboxObject(t, s, 2, "Note", "mark-local-2", nil)
+	insertInboxObject(t, s, alice, 3, "Note", "mark-note-3", nil)
+	insertInboxObject(t, s, alice, 4, "Article", "mark-article-4", nil)
+	insertInboxObject(t, s, alice, 5, "Video", "mark-video-5", nil)
+	insertInboxObject(t, s, alice, 6, "Page", "mark-page-6", nil)
+	insertInboxObject(t, s, alice, 7, "Announce", "mark-unused-7",
+		func(o *app.InboxObject) { o.RelatesToInboxObjectID = &shared.ID })
+	insertInboxObject(t, s, alice, 8, "Announce", "mark-unused-8",
+		func(o *app.InboxObject) { o.RelatesToOutboxObjectID = &sharedLocal.ID })
+	// The page leaves out these rows.
+	insertInboxObject(t, s, alice, 9, "Question", "mark-question-9", nil)
+	insertInboxObject(t, s, alice, 10, "Note", "mark-deleted-10",
+		func(o *app.InboxObject) { o.IsDeleted = true })
+	insertFollowing(t, s, alice, sharedLocal.ID)
+	target := "/admin/profile?" + url.Values{"actor_id": {aliceID}}.Encode()
+
+	page := loggedInPage(t, (*web.Server).AdminProfile, target)
+
+	checkMarkers(t, target, page, []string{
+		"mark-local-2", "mark-shared-1", "mark-page-6", "mark-video-5", "mark-article-4", "mark-note-3",
+	}, "")
+	// The relations of the actor give this text.
+	if fragment := "already following"; !strings.Contains(page, fragment) {
+		t.Errorf("want: AdminProfile() writes %q; got: %q", fragment, page)
+	}
+}
+
+func TestAdminProfilePages(t *testing.T) {
+	// The created_at of the row n is one day after its ap_published_at.
+	createdAt := func(n int) time.Time { return numberedRowTime(n).AddDate(0, 0, 1) }
+	// The original makes the cursor from created_at, although the list uses
+	// ap_published_at.
+	next := "?actor_id=" + aliceID + "&amp;cursor=" +
+		pagination.EncodeCursor(createdAt(2))
+	tests := []struct {
+		name     string
+		cursor   string
+		want     []string
+		wantNext string
+	}{
+		{name: "first page", want: markerRange("note", 21, 2), wantNext: next},
+		{name: "empty cursor", want: markerRange("note", 21, 2), wantNext: next},
+		{
+			name:   "cursor",
+			cursor: pagination.EncodeCursor(numberedRowTime(3)),
+			want:   markerRange("note", 2, 1),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			alice := insertActorWithID(t, s, aliceID, "alice")
+			for n := 1; n <= 21; n++ {
+				insertInboxObject(t, s, alice, n, "Note", fmt.Sprintf("mark-note-%d", n),
+					func(o *app.InboxObject) { o.CreatedAt = createdAt(n) })
+			}
+			query := url.Values{"actor_id": {aliceID}}
+			if tt.name != "first page" {
+				query.Set("cursor", tt.cursor)
+			}
+			target := "/admin/profile?" + query.Encode()
+
+			page := loggedInPage(t, (*web.Server).AdminProfile, target)
+
+			checkMarkers(t, target, page, tt.want, tt.wantNext)
+		})
+	}
+}
+
+func TestAdminProfileBadCursor(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	insertActorWithID(t, s, aliceID, "alice")
+	query := url.Values{"actor_id": {aliceID}, "cursor": {"bad"}}
+
+	_, err := adminGetLoggedIn(t, (*web.Server).AdminProfile, "/admin/profile?"+query.Encode())
+
+	checkInternalError(t, "AdminProfile", err)
 }
