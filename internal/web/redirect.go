@@ -17,15 +17,17 @@ import (
 // not allow a remote form submission.
 // https://github.com/w3c/webappsec-csp/issues/8#issuecomment-810108984
 //
-// It returns the errors of the layout of the page and of its rendering.
+// It returns the errors of the layout of the page and of its rendering. The error texts
+// do not contain url, because the IndieAuth flow puts its authorization code in it.
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request, url string) error {
 	layout, err := templates.NewLayout(r.Context(), r)
 	if err != nil {
 		return fmt.Errorf("make the layout of the redirect page: %w", err)
 	}
-	// TODO(port): Starlette encodes a header value as Latin-1, and gives a 500 for a url
-	// with a character that Latin-1 does not have. Go sends the UTF-8 bytes. Must the port
-	// do as Starlette does?
+	// Starlette encodes the header as Latin-1, and gives a 500 for a character that
+	// Latin-1 does not have. uvicorn refuses a control character. The port sends the
+	// UTF-8 bytes, as the owner decided in the review of #186. net/http changes CR and
+	// LF to a space.
 	err = s.Templates.RenderTemplate(w, "redirect.html", templates.RedirectPage{
 		Layout: layout,
 		URL:    url,
@@ -36,4 +38,4 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request, url string) er
 	return nil
 }
 
-// PORT STATUS: confidence=high todos=1
+// PORT STATUS: confidence=high todos=0
