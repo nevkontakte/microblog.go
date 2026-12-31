@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/config"
@@ -20,6 +21,7 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/form"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
 	"github.com/nevkontakte/microblog.go/internal/lookup"
+	"github.com/nevkontakte/microblog.go/internal/pagination"
 	"github.com/nevkontakte/microblog.go/internal/response"
 	"github.com/nevkontakte/microblog.go/internal/route"
 	"github.com/nevkontakte/microblog.go/internal/templates"
@@ -445,6 +447,387 @@ func loadInboxObjectsForPage(
 					inboxObject.APIDColumn, err)
 			}
 		}
+	}
+	return nil
+}
+
+// AdminStream serves GET /admin/stream. It shows the newest 20 objects of the inbox that
+// are not deleted and not hidden from the stream. The "cursor" query parameter selects
+// the objects that are older than its time. An empty or missing cursor selects the newest
+// objects.
+//
+// It returns an error when the cursor does not decode. It also returns the errors of the
+// database and of the template. It panics when an actor of a "Follow" has no ID.
+func (s *Server) AdminStream(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	publishedBefore, err := cursorTime(r)
+	if err != nil {
+		return fmt.Errorf("read the cursor of the stream: %w", err)
+	}
+	const where = `WHERE inbox.is_hidden_from_stream IS 0 AND inbox.is_deleted IS 0
+		AND inbox.ap_published_at < ?`
+	var remainingCount int64
+	err = dbSession.QueryRow(ctx, []any{&remainingCount},
+		"SELECT count(inbox.id) FROM inbox "+where, publishedBefore)
+	if err != nil {
+		return fmt.Errorf("count the objects of the stream: %w", err)
+	}
+	inbox, err := app.ScanInboxObjects(dbSession.Query(ctx,
+		app.SelectInboxObject+where+" ORDER BY inbox.ap_published_at DESC LIMIT ?",
+		publishedBefore, inboxPageSize))
+	if err != nil {
+		return fmt.Errorf("select the objects of the stream: %w", err)
+	}
+	if err := s.renderInboxPage(w, r, inbox, remainingCount, false); err != nil {
+		return fmt.Errorf("render the stream: %w", err)
+	}
+	return nil
+}
+
+// AdminInbox serves GET /admin/inbox. It shows the newest 20 activities and objects of
+// the inbox that are not deleted and not transient. It leaves out the types of activity
+// that only change another object, such as "Accept" and "Delete".
+//
+// The "filter_by" query parameter selects one type, and it can be any string. The
+// "cursor" query parameter selects the rows that are older than its time. An empty value
+// of these parameters is the same as a missing one.
+//
+// It returns an error when the cursor does not decode. It also returns the errors of the
+// database and of the template. It panics when an actor of a "Follow" has no ID.
+func (s *Server) AdminInbox(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	publishedBefore, err := cursorTime(r)
+	if err != nil {
+		return fmt.Errorf("read the cursor of the inbox: %w", err)
+	}
+	// The filter is part of the constant query (ADR 0044), and "" selects all types.
+	const where = `WHERE inbox.ap_type NOT IN (SELECT value FROM json_each(?))
+			AND inbox.is_deleted IS 0 AND inbox.is_transient IS 0
+			AND (? = '' OR inbox.ap_type = ?)
+			AND inbox.ap_published_at < ?`
+	filterBy := form.Last(r.URL.Query(), "filter_by")
+	args := []any{
+		[]string{
+			"Accept",
+			"Delete",
+			"Create",
+			"Update",
+			"Undo",
+			"Read",
+			"Reject",
+			"Add",
+			"Remove",
+			"EmojiReact",
+		},
+		filterBy, filterBy,
+		publishedBefore,
+	}
+	var remainingCount int64
+	err = dbSession.QueryRow(ctx, []any{&remainingCount},
+		"SELECT count(inbox.id) FROM inbox "+where, args...)
+	if err != nil {
+		return fmt.Errorf("count the rows of the inbox: %w", err)
+	}
+	inbox, err := app.ScanInboxObjects(dbSession.Query(ctx,
+		app.SelectInboxObject+where+" ORDER BY inbox.ap_published_at DESC LIMIT ?",
+		append(args, inboxPageSize)...))
+	if err != nil {
+		return fmt.Errorf("select the rows of the inbox: %w", err)
+	}
+	if err := s.renderInboxPage(w, r, inbox, remainingCount, true); err != nil {
+		return fmt.Errorf("render the inbox: %w", err)
+	}
+	return nil
+}
+
+// inboxPageSize is the count of rows on a page of AdminStream and AdminInbox.
+const inboxPageSize = 20
+
+// renderInboxPage writes the page admin_inbox.html for AdminStream and AdminInbox. inbox
+// are the rows of the page, the newest first. remainingCount is the count of the rows
+// from the first row of the page to the end. showFilters shows the links that filter the
+// rows by type. renderInboxPage loads the relations of the rows that the page shows.
+//
+// It returns the errors of the database and of the template. It panics when an actor of
+// a "Follow" has no ID.
+func (s *Server) renderInboxPage(
+	w http.ResponseWriter, r *http.Request, inbox []*app.InboxObject, remainingCount int64,
+	showFilters bool,
+) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	if err := loadInboxObjectsForPage(ctx, dbSession, inbox); err != nil {
+		return fmt.Errorf("load the relations of the rows: %w", err)
+	}
+	page := &templates.AdminInboxPage{Inbox: inbox, ShowFilters: showFilters}
+	if len(inbox) > 0 && remainingCount > inboxPageSize {
+		page.NextCursor = pagination.EncodeCursor(inbox[len(inbox)-1].APPublishedAtColumn)
+	}
+	followActors := []app.BaseActor{}
+	for _, inboxObject := range inbox {
+		if inboxObject.APTypeColumn == "Follow" {
+			followActors = append(followActors, inboxObject.Actor())
+		}
+	}
+	var err error
+	page.ActorsMetadata, err = app.GetActorsMetadata(ctx, dbSession, followActors)
+	if err != nil {
+		return fmt.Errorf("get the metadata of the actors of the rows: %w", err)
+	}
+	if err := s.Templates.RenderPage(w, r, "admin_inbox.html", page, http.StatusOK); err != nil {
+		return fmt.Errorf("write the page of the rows: %w", err)
+	}
+	return nil
+}
+
+// cursorTime returns the time of the "cursor" query parameter of r. A page shows the rows
+// that are older than this time. Without a cursor, it returns the last time that a
+// datetime of Python can hold, which is after the time of each row. So the query of the
+// first page is the same as the query of the next pages.
+//
+// It returns an error when the cursor does not decode.
+//
+// BUG(port): as in the original, a bad cursor gives a 500.
+func cursorTime(r *http.Request) (time.Time, error) {
+	cursor := form.Last(r.URL.Query(), "cursor")
+	if cursor == "" {
+		return time.Date(9999, time.December, 31, 23, 59, 59, 999999000, time.UTC), nil
+	}
+	t, err := pagination.DecodeCursor(cursor)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("decode the cursor %q: %w", cursor, err)
+	}
+	return t, nil
+}
+
+// AdminDirectMessages serves GET /admin/direct_messages. It shows each thread of direct
+// messages with its last message and its actors, the newest thread first. A thread holds
+// the direct messages of the inbox and of the outbox that have the same context. The route
+// shows all threads on one page, and ignores the "cursor" query parameter.
+//
+// It returns the errors of the database and of the template. When it reads the mentions of
+// a message, a tag without "type" is also an error. A mention without "href" is an error
+// too.
+func (s *Server) AdminDirectMessages(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	// The process to build the threads of direct messages is complex in terms of queries.
+	// But it does not need more tables to index and manage the threads.
+
+	// A conversation is the data of one thread. The dates are the text of the database,
+	// which has one fixed width. So the order of the text is the order of the time, and
+	// "" is before each date (datetime.min in the original).
+	type conversation struct {
+		actorIDs             []int64
+		count                int64
+		mostRecentFromInbox  string
+		mostRecentFromOutbox string
+	}
+	// Build a "threads index" by combining objects from the inbox and outbox.
+	convos := map[string]*conversation{}
+	convoOf := func(apContext string) *conversation {
+		if convos[apContext] == nil {
+			convos[apContext] = &conversation{}
+		}
+		return convos[apContext]
+	}
+
+	inboxConvos, err := dbSession.Query(ctx,
+		`SELECT inbox.ap_context, inbox.actor_id, count(1), max(inbox.ap_published_at)
+		FROM inbox
+		WHERE inbox.visibility = ? AND inbox.ap_context IS NOT NULL
+			-- Skip transient objects, such as replies to a poll.
+			AND inbox.is_transient IS 0
+			AND inbox.is_deleted IS 0
+		GROUP BY inbox.ap_context, inbox.actor_id`, app.VisibilityDirect)
+	if err != nil {
+		return fmt.Errorf("query the threads of the inbox: %w", err)
+	}
+	defer inboxConvos.Close()
+	for inboxConvos.Next() {
+		var apContext, mostRecentDate string
+		var actorID, count int64
+		if err := inboxConvos.Scan(&apContext, &actorID, &count, &mostRecentDate); err != nil {
+			return fmt.Errorf("scan a thread of the inbox: %w", err)
+		}
+		convo := convoOf(apContext)
+		// The GROUP BY gives each actor one time, so the slice is a set.
+		convo.actorIDs = append(convo.actorIDs, actorID)
+		convo.count += count
+		convo.mostRecentFromInbox = max(mostRecentDate, convo.mostRecentFromInbox)
+	}
+	if err := inboxConvos.Err(); err != nil {
+		return fmt.Errorf("read the threads of the inbox: %w", err)
+	}
+	if err := inboxConvos.Close(); err != nil {
+		return fmt.Errorf("close the query of the threads of the inbox: %w", err)
+	}
+
+	outboxConvos, err := dbSession.Query(ctx,
+		`SELECT outbox.ap_context, count(1), max(outbox.ap_published_at) FROM outbox
+		WHERE outbox.visibility = ? AND outbox.ap_context IS NOT NULL
+			-- Skip transient objects, such as replies to a poll.
+			AND outbox.is_transient IS 0
+			AND outbox.is_deleted IS 0
+		GROUP BY outbox.ap_context`, app.VisibilityDirect)
+	if err != nil {
+		return fmt.Errorf("query the threads of the outbox: %w", err)
+	}
+	defer outboxConvos.Close()
+	for outboxConvos.Next() {
+		var apContext, mostRecentDate string
+		var count int64
+		if err := outboxConvos.Scan(&apContext, &count, &mostRecentDate); err != nil {
+			return fmt.Errorf("scan a thread of the outbox: %w", err)
+		}
+		convo := convoOf(apContext)
+		convo.count += count
+		convo.mostRecentFromOutbox = max(mostRecentDate, convo.mostRecentFromOutbox)
+	}
+	if err := outboxConvos.Err(); err != nil {
+		return fmt.Errorf("read the threads of the outbox: %w", err)
+	}
+	if err := outboxConvos.Close(); err != nil {
+		return fmt.Errorf("close the query of the threads of the outbox: %w", err)
+	}
+
+	// Fetch the latest object of each thread. Each condition is a pair of a context and a
+	// date.
+	convosWithLastFromInbox := [][]string{}
+	convosWithLastFromOutbox := [][]string{}
+	for apContext, convo := range convos {
+		if convo.mostRecentFromInbox > convo.mostRecentFromOutbox {
+			convosWithLastFromInbox = append(convosWithLastFromInbox,
+				[]string{apContext, convo.mostRecentFromInbox})
+		} else {
+			convosWithLastFromOutbox = append(convosWithLastFromOutbox,
+				[]string{apContext, convo.mostRecentFromOutbox})
+		}
+	}
+	lastFromInbox := []*app.InboxObject{}
+	if len(convosWithLastFromInbox) > 0 {
+		lastFromInbox, err = app.ScanInboxObjects(dbSession.Query(ctx,
+			app.SelectInboxObject+`WHERE (inbox.ap_context, inbox.ap_published_at) IN
+				(SELECT value ->> 0, value ->> 1 FROM json_each(?))`,
+			convosWithLastFromInbox))
+		if err != nil {
+			return fmt.Errorf("select the last messages of the inbox: %w", err)
+		}
+		for _, inboxObject := range lastFromInbox {
+			// PERF(port): join the actor in the query of the messages, as the joinedload does.
+			inboxObject.ActorRelation, err = app.ActorByID(ctx, dbSession, inboxObject.ActorID)
+			if err != nil {
+				return fmt.Errorf("load the actor of the message %s: %w",
+					inboxObject.APIDColumn, err)
+			}
+		}
+	}
+	lastFromOutbox := []*app.OutboxObject{}
+	if len(convosWithLastFromOutbox) > 0 {
+		lastFromOutbox, err = app.ScanOutboxObjects(dbSession.Query(ctx,
+			app.SelectOutboxObject+`WHERE (outbox.ap_context, outbox.ap_published_at) IN
+				(SELECT value ->> 0, value ->> 1 FROM json_each(?))`,
+			convosWithLastFromOutbox))
+		if err != nil {
+			return fmt.Errorf("select the last messages of the outbox: %w", err)
+		}
+		for _, outboxObject := range lastFromOutbox {
+			if err := app.LoadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
+				return fmt.Errorf("load the attachments of the message %s: %w",
+					outboxObject.APIDColumn, err)
+			}
+		}
+	}
+
+	// Build the template response.
+	anyboxObjects := []app.AnyboxObject{}
+	for _, inboxObject := range lastFromInbox {
+		anyboxObjects = append(anyboxObjects, inboxObject)
+	}
+	for _, outboxObject := range lastFromOutbox {
+		anyboxObjects = append(anyboxObjects, outboxObject)
+	}
+	slices.SortStableFunc(anyboxObjects, func(a, b app.AnyboxObject) int {
+		// A saved object reads the time from its column, so there is no error.
+		aPublishedAt, _, _ := a.APPublishedAt()
+		bPublishedAt, _, _ := b.APPublishedAt()
+		return bPublishedAt.Compare(aPublishedAt)
+	})
+	threads := []templates.DirectMessageThread{}
+	for _, anyboxObject := range anyboxObjects {
+		// A saved object reads the context from its column, so there is no error. The
+		// queries select no object without a context.
+		apContext, _ := anyboxObject.APContext()
+		convo := convos[*apContext]
+
+		// The order of the IDs is the order of the rows of the query of the original.
+		slices.Sort(convo.actorIDs)
+		actors := []*app.Actor{}
+		for _, actorID := range convo.actorIDs {
+			// PERF(port): select all the actors of the thread in one query.
+			actor, err := app.ActorByID(ctx, dbSession, actorID)
+			if err != nil {
+				return fmt.Errorf("select the actor %d of the thread %s: %w",
+					actorID, *apContext, err)
+			}
+			if actor != nil {
+				actors = append(actors, actor)
+			}
+		}
+		// If this message from the outbox starts a thread with no replies, look at the
+		// mentions.
+		if len(actors) == 0 && anyboxObject.IsFromOutbox() {
+			mentionIDs := []string{}
+			for _, mention := range anyboxObject.Tags() {
+				// BUG(port): as in the original, a tag without "type" gives a 500.
+				tagType, ok := mention["type"]
+				if !ok {
+					return fmt.Errorf("read a tag of the thread %s: no type", *apContext)
+				}
+				if tagType != "Mention" {
+					continue
+				}
+				// BUG(port): as in the original, a mention without "href" gives a 500.
+				rawHref, ok := mention["href"]
+				if !ok {
+					return fmt.Errorf("read a mention of the thread %s: no href", *apContext)
+				}
+				// An href that is not a string matches no actor in the original.
+				if href, ok := rawHref.(string); ok {
+					mentionIDs = append(mentionIDs, href)
+				}
+			}
+			// The query of the original gives each actor one time, in the order of its
+			// ap_id.
+			slices.Sort(mentionIDs)
+			for _, mentionID := range slices.Compact(mentionIDs) {
+				// PERF(port): select all the mentioned actors in one query.
+				actor, err := app.OneActorOrNil(dbSession.Query(ctx,
+					app.SelectActor+"WHERE actor.ap_id = ?", mentionID))
+				if err != nil {
+					return fmt.Errorf("select the mentioned actor %s: %w", mentionID, err)
+				}
+				if actor != nil {
+					actors = append(actors, actor)
+				}
+			}
+		}
+		threads = append(threads, templates.DirectMessageThread{
+			Object: anyboxObject,
+			Actors: actors,
+		})
+	}
+
+	err = s.Templates.RenderPage(w, r, "admin_direct_messages.html",
+		&templates.AdminDirectMessagesPage{Threads: threads}, http.StatusOK)
+	if err != nil {
+		return fmt.Errorf("render the direct messages: %w", err)
 	}
 	return nil
 }

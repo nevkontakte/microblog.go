@@ -71,6 +71,17 @@ function. When a query takes more than one line, write it as one raw string (`` 
 not as a sum of strings. Give a value to a query as a parameter, also in a test (rule
 5.2).
 
+**2.6. Keep a part of a query and its arguments together.** When a branch adds a part to a
+query, the same branch adds the arguments of that part. Do not choose the parts in one
+place and the arguments in another place, because the two choices can drift apart.
+
+- Make the control flow the same for all requests where you can. Example: without a
+  cursor, a page uses a time after the time of each row (an "infinite future"). Then the
+  query is the same with a cursor and without one.
+- The `database` package accepts only constant query text (ADR 0044). So an optional
+  filter is a condition on its argument in the constant text, as
+  `(? = '' OR inbox.ap_type = ?)`.
+
 ## 3. Documentation and comments
 
 **3.1. Each exported name has a godoc.** It says what the function is for, what it does,

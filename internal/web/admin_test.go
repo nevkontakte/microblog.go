@@ -4,9 +4,11 @@ package web_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/nevkontakte/microblog.go/internal/app"
 	"github.com/nevkontakte/microblog.go/internal/config"
@@ -23,6 +26,8 @@ import (
 	"github.com/nevkontakte/microblog.go/internal/emoji"
 	"github.com/nevkontakte/microblog.go/internal/form"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
+	"github.com/nevkontakte/microblog.go/internal/pagination"
+	"github.com/nevkontakte/microblog.go/internal/templates"
 	"github.com/nevkontakte/microblog.go/internal/testserver"
 	"github.com/nevkontakte/microblog.go/internal/web"
 )
@@ -855,4 +860,573 @@ func TestAdminBookmarksShares(t *testing.T) {
 	}
 	checkFragments(t, "/admin/bookmarks", page,
 		[]string{"@dave@remote.example", "/attachments/abc/file.txt"}, nil)
+}
+
+// Tests of AdminStream, AdminInbox and AdminDirectMessages.
+
+// routeFunc is a method expression of one of the handlers, as (*web.Server).AdminInbox.
+type routeFunc func(*web.Server, http.ResponseWriter, *http.Request) error
+
+// adminGetLoggedIn is adminGet with the session cookie of a logged-in admin.
+func adminGetLoggedIn(
+	t testing.TB, handler routeFunc, target string,
+) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	tmpl, err := templates.Load(templates.Embedded(), templates.Funcs())
+	if err != nil {
+		t.Fatalf("want: templates.Load() loads the embedded templates; got: %v", err)
+	}
+	server := &web.Server{Templates: tmpl}
+	var handlerErr error
+	wrapped := database.SessionMiddleware(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			handlerErr = handler(server, w, r)
+		}))
+	r := httptest.NewRequest(http.MethodGet, baseURL+target, nil)
+	r.AddCookie(sessionCookie(t, map[string]any{"is_logged_in": true}))
+	w := httptest.NewRecorder()
+	wrapped.ServeHTTP(w, r)
+	return w, handlerErr
+}
+
+// minuteTime returns the time of a row. A row with a greater minute is newer.
+func minuteTime(minute int) time.Time {
+	return time.Date(1980, time.January, 2, 3, minute, 0, 0, time.UTC)
+}
+
+// exampleActorID returns the ID of the remote actor name.
+func exampleActorID(name string) string {
+	return "https://remote.example/users/" + name
+}
+
+// insertNamedActor saves the remote actor name, with the handle "@name@remote.example".
+func insertNamedActor(t testing.TB, s *database.Session, name string) *app.Actor {
+	t.Helper()
+	handle := "@" + name + "@remote.example"
+	actor := &app.Actor{
+		APIDColumn: exampleActorID(name),
+		ActorObject: app.ActorObject{
+			"id": exampleActorID(name), "type": "Person", "preferredUsername": name,
+		},
+		APTypeColumn: "Person",
+		HandleColumn: &handle,
+	}
+	insertAndCommit(t, s, actor)
+	return actor
+}
+
+// markedInboxObject returns a new public row of the inbox from actor. Its content has the marker
+// "mark-name", so that a test finds the row on a page.
+func markedInboxObject(actor *app.Actor, apType, name string, minute int) *app.InboxObject {
+	id := actor.APIDColumn + "/" + name
+	return &app.InboxObject{
+		ActorID:         actor.ID,
+		Server:          "remote.example",
+		APActorIDColumn: actor.APIDColumn,
+		APTypeColumn:    apType,
+		APIDColumn:      id,
+		ObjectData: app.ObjectData{
+			"id": id, "type": apType, "content": "<p>mark-" + name + "</p>",
+		},
+		APPublishedAtColumn: minuteTime(minute),
+		VisibilityColumn:    app.VisibilityPublic,
+	}
+}
+
+// markedOutboxObject returns a new public Note of the outbox, with the marker "mark-name".
+func markedOutboxObject(name string, minute int) *app.OutboxObject {
+	id := baseURL + "/o/" + name
+	return &app.OutboxObject{
+		PublicID:     name,
+		APTypeColumn: "Note",
+		APIDColumn:   id,
+		ObjectData: app.ObjectData{
+			"id": id, "type": "Note", "content": "<p>mark-" + name + "</p>",
+		},
+		APPublishedAtColumn: minuteTime(minute),
+		VisibilityColumn:    app.VisibilityPublic,
+	}
+}
+
+// insertMarkedNotes saves count Notes of actor. Their names are prefix and a number from 1,
+// and the number is also the minute.
+func insertMarkedNotes(
+	t testing.TB, s *database.Session, actor *app.Actor, prefix string, count int,
+) {
+	t.Helper()
+	for i := 1; i <= count; i++ {
+		insertAndCommit(t, s, markedInboxObject(actor, "Note", fmt.Sprintf("%s%d", prefix, i), i))
+	}
+}
+
+// numberedNames returns the names prefix+from down to prefix+to, the newest first.
+func numberedNames(prefix string, from, to int) []string {
+	var names []string
+	for i := from; i >= to; i-- {
+		names = append(names, fmt.Sprintf("%s%d", prefix, i))
+	}
+	return names
+}
+
+var listedRowRegex = regexp.MustCompile(`mark-([a-z0-9]+)|Implement ([A-Za-z]+)`)
+
+// listedRows returns the rows of a page in their order: the name of each marker, and the
+// type of each row for which the page has no layout.
+func listedRows(body string) []string {
+	var names []string
+	for _, match := range listedRowRegex.FindAllStringSubmatch(body, -1) {
+		names = append(names, match[1]+match[2])
+	}
+	return names
+}
+
+var seeMoreRegex = regexp.MustCompile(`<a href="([^"]*)">See more</a>`)
+
+// seeMoreURL returns the URL of the next page link, or "" when the page has none.
+func seeMoreURL(body string) string {
+	match := seeMoreRegex.FindStringSubmatch(body)
+	if match == nil {
+		return ""
+	}
+	return html.UnescapeString(match[1])
+}
+
+// checkListedRows compares the rows and the next page link of the page of target.
+func checkListedRows(
+	t testing.TB, handler routeFunc, target string, want []string, wantSeeMore string,
+) {
+	t.Helper()
+	body := adminPage(t, handler, target)
+	if diff := cmp.Diff(want, listedRows(body), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("the rows of %q returned diff (-want,+got):\n%s", target, diff)
+	}
+	if got := seeMoreURL(body); got != wantSeeMore {
+		t.Errorf("want: the next page link of %q is %q; got: %q", target, wantSeeMore, got)
+	}
+}
+
+func TestAdminStreamLeavesOutHiddenAndDeleted(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	bob := insertNamedActor(t, s, "bob")
+	// The rows are not in the order of their time.
+	insertAndCommit(t, s, markedInboxObject(bob, "Note", "old", 1))
+	insertAndCommit(t, s, markedInboxObject(bob, "Note", "new", 6))
+	hidden := markedInboxObject(bob, "Note", "hidden", 2)
+	hidden.IsHiddenFromStream = true
+	insertAndCommit(t, s, hidden)
+	deleted := markedInboxObject(bob, "Note", "deleted", 3)
+	deleted.IsDeleted = true
+	insertAndCommit(t, s, deleted)
+	// The stream keeps transient rows and all types, unlike the inbox.
+	transient := markedInboxObject(bob, "Note", "transient", 4)
+	transient.IsTransient = true
+	insertAndCommit(t, s, transient)
+	insertAndCommit(t, s, markedInboxObject(bob, "Delete", "activity", 5))
+
+	checkListedRows(t, (*web.Server).AdminStream, "/admin/stream",
+		[]string{"new", "Delete", "transient", "old"}, "")
+}
+
+func TestAdminInboxLeavesOutRows(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	bob := insertNamedActor(t, s, "bob")
+	excluded := []string{
+		"Accept", "Delete", "Create", "Update", "Undo", "Read", "Reject", "Add", "Remove",
+		"EmojiReact",
+	}
+	for i, apType := range excluded {
+		insertAndCommit(t, s, markedInboxObject(bob, apType, fmt.Sprintf("excluded%d", i), i))
+	}
+	deleted := markedInboxObject(bob, "Note", "deleted", 20)
+	deleted.IsDeleted = true
+	insertAndCommit(t, s, deleted)
+	transient := markedInboxObject(bob, "Note", "transient", 21)
+	transient.IsTransient = true
+	insertAndCommit(t, s, transient)
+	// The inbox keeps rows that the stream hides, and types that it does not know.
+	hidden := markedInboxObject(bob, "Note", "hidden", 22)
+	hidden.IsHiddenFromStream = true
+	insertAndCommit(t, s, hidden)
+	insertAndCommit(t, s, markedInboxObject(bob, "Block", "block", 23))
+
+	checkListedRows(t, (*web.Server).AdminInbox, "/admin/inbox", []string{"Block", "hidden"}, "")
+}
+
+func TestAdminInboxFilterBy(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"one type", "?filter_by=Article", []string{"article"}},
+		{"unknown type", "?filter_by=Nothing", nil},
+		{"excluded type", "?filter_by=Delete", nil},
+		{"last value wins", "?filter_by=Article&filter_by=Note", []string{"note"}},
+		{"last value is empty", "?filter_by=Article&filter_by=", []string{"article", "note"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			bob := insertNamedActor(t, s, "bob")
+			insertAndCommit(t, s, markedInboxObject(bob, "Note", "note", 1))
+			insertAndCommit(t, s, markedInboxObject(bob, "Article", "article", 2))
+			insertAndCommit(t, s, markedInboxObject(bob, "Delete", "activity", 3))
+
+			checkListedRows(t, (*web.Server).AdminInbox, "/admin/inbox"+tt.query, tt.want, "")
+		})
+	}
+}
+
+func TestAdminStreamAndInboxPagination(t *testing.T) {
+	handlers := []struct {
+		name    string
+		handler routeFunc
+		path    string
+	}{
+		{"stream", (*web.Server).AdminStream, "/admin/stream"},
+		{"inbox", (*web.Server).AdminInbox, "/admin/inbox"},
+	}
+	cursor := func(minute int) string { return pagination.EncodeCursor(minuteTime(minute)) }
+	tests := []struct {
+		name        string
+		rows        int
+		query       string
+		want        []string
+		wantSeeMore string
+	}{
+		{"20 rows fit on one page", 20, "", numberedNames("n", 20, 1), ""},
+		{"21 rows", 21, "", numberedNames("n", 21, 2), "?cursor=" + cursor(2)},
+		{"page after the cursor", 21, "?cursor=" + cursor(2), []string{"n1"}, ""},
+		// The count of the remaining rows also uses the cursor.
+		{"21 rows after the cursor", 22, "?cursor=" + cursor(22), numberedNames("n", 21, 2),
+			"?cursor=" + cursor(2)},
+		{"20 rows after the cursor", 22, "?cursor=" + cursor(21), numberedNames("n", 20, 1), ""},
+		{"last cursor wins", 3, "?cursor=" + cursor(2) + "&cursor=" + cursor(3),
+			[]string{"n2", "n1"}, ""},
+		{"last cursor is empty", 3, "?cursor=" + cursor(2) + "&cursor=",
+			[]string{"n3", "n2", "n1"}, ""},
+	}
+	for _, h := range handlers {
+		for _, tt := range tests {
+			t.Run(h.name+"/"+tt.name, func(t *testing.T) {
+				_, s := adminInstance(t, nil)
+				insertMarkedNotes(t, s, insertNamedActor(t, s, "bob"), "n", tt.rows)
+
+				checkListedRows(t, h.handler, h.path+tt.query, tt.want, tt.wantSeeMore)
+			})
+		}
+	}
+}
+
+func TestAdminInboxPaginationWithFilter(t *testing.T) {
+	cursor := func(minute int) string { return pagination.EncodeCursor(minuteTime(minute)) }
+	tests := []struct {
+		name        string
+		notes       int
+		query       string
+		want        []string
+		wantSeeMore string
+	}{
+		// The count of the remaining rows uses the filter, so the Articles do not count.
+		{"20 rows of the type", 20, "?filter_by=Note", numberedNames("n", 20, 1), ""},
+		{"21 rows of the type", 21, "?filter_by=Note", numberedNames("n", 21, 2),
+			"?cursor=" + cursor(2) + "&filter_by=Note"},
+		{"filter and cursor", 3, "?filter_by=Note&cursor=" + cursor(3), []string{"n2", "n1"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			bob := insertNamedActor(t, s, "bob")
+			insertMarkedNotes(t, s, bob, "n", tt.notes)
+			insertAndCommit(t, s, markedInboxObject(bob, "Article", "older", 0))
+			insertAndCommit(t, s, markedInboxObject(bob, "Article", "newer", 50))
+
+			checkListedRows(t, (*web.Server).AdminInbox, "/admin/inbox"+tt.query,
+				tt.want, tt.wantSeeMore)
+		})
+	}
+}
+
+func TestAdminStreamAndInboxBadCursor(t *testing.T) {
+	tests := []struct {
+		name    string
+		handler routeFunc
+		target  string
+	}{
+		{"stream", (*web.Server).AdminStream, "/admin/stream?cursor=bad"},
+		{"inbox", (*web.Server).AdminInbox, "/admin/inbox?cursor=bad"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			adminInstance(t, nil)
+
+			w, err := adminGet(t, tt.handler, tt.target)
+
+			if !errors.As(err, new(base64.CorruptInputError)) {
+				t.Fatalf("want: the handler of %q returns a base64.CorruptInputError; got: %v",
+					tt.target, err)
+			}
+			// The client gets a 500, as in the original, so there is no other status.
+			if serverErr, ok := errors.AsType[*httperror.ServerError](err); ok {
+				t.Errorf("want: the handler of %q returns no *httperror.ServerError; got: %v",
+					tt.target, serverErr)
+			}
+			if w.Body.Len() != 0 {
+				t.Errorf("want: the handler of %q writes no body; got: %q", tt.target, w.Body)
+			}
+		})
+	}
+}
+
+func TestAdminStreamAndInboxShowRelatedObjects(t *testing.T) {
+	handlers := []struct {
+		name    string
+		handler routeFunc
+		target  string
+	}{
+		{"stream", (*web.Server).AdminStream, "/admin/stream"},
+		{"inbox", (*web.Server).AdminInbox, "/admin/inbox"},
+	}
+	for _, h := range handlers {
+		t.Run(h.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			bob := insertNamedActor(t, s, "bob")
+			carol := insertNamedActor(t, s, "carol")
+			// The related rows are deleted, so that only their activities list them.
+			shared := markedInboxObject(carol, "Note", "shared", 1)
+			shared.IsDeleted = true
+			insertAndCommit(t, s, shared)
+			liked := markedOutboxObject("liked", 2)
+			insertAndCommit(t, s, liked)
+			upload := &app.Upload{ContentType: "image/png", ContentHash: "likedhash"}
+			insertAndCommit(t, s, upload)
+			insertAndCommit(t, s, &app.OutboxObjectAttachment{
+				Filename: "liked.png", OutboxObjectID: liked.ID, UploadID: upload.ID,
+			})
+			announce := markedInboxObject(bob, "Announce", "announce", 3)
+			announce.RelatesToInboxObjectID = &shared.ID
+			insertAndCommit(t, s, announce)
+			like := markedInboxObject(bob, "Like", "like", 4)
+			like.RelatesToOutboxObjectID = &liked.ID
+			insertAndCommit(t, s, like)
+
+			body := adminPage(t, h.handler, h.target)
+
+			if diff := cmp.Diff([]string{"liked", "shared"}, listedRows(body)); diff != "" {
+				t.Errorf("the rows of %q returned diff (-want,+got):\n%s", h.target, diff)
+			}
+			// The attachment of the liked object, and the actor of the shared object.
+			for _, want := range []string{"liked.png", "@carol@remote.example"} {
+				if !strings.Contains(body, want) {
+					t.Errorf("want: the page of %q contains %q; got: %q", h.target, want, body)
+				}
+			}
+		})
+	}
+}
+
+func TestAdminStreamAndInboxFollowerMetadata(t *testing.T) {
+	handlers := []struct {
+		name    string
+		handler routeFunc
+		target  string
+	}{
+		{"stream", (*web.Server).AdminStream, "/admin/stream"},
+		{"inbox", (*web.Server).AdminInbox, "/admin/inbox"},
+	}
+	for _, h := range handlers {
+		t.Run(h.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			bob := insertNamedActor(t, s, "bob")
+			insertAndCommit(t, s, markedInboxObject(bob, "Follow", "follow", 1))
+			request := markedOutboxObject("request", 2)
+			insertAndCommit(t, s, request)
+			insertAndCommit(t, s, &app.Following{
+				ActorID: bob.ID, OutboxObjectID: request.ID, APActorID: bob.APIDColumn,
+			})
+			// Only the page of an admin shows the relations of an actor.
+
+			w, err := adminGetLoggedIn(t, h.handler, h.target)
+			if err != nil {
+				t.Fatalf("want: the handler of %q returns no error; got: %v", h.target, err)
+			}
+
+			const want = "<li>already following</li>"
+			if !strings.Contains(w.Body.String(), want) {
+				t.Errorf("want: the page of %q contains %q; got: %q", h.target, want, w.Body)
+			}
+		})
+	}
+}
+
+var (
+	threadRegex = regexp.MustCompile(
+		`(?s)<div class="actor-action">\s*With(.*?)</div>|mark-([a-z0-9]+)`)
+	remoteHandleRegex = regexp.MustCompile(`@([a-z0-9]+)@remote\.example`)
+)
+
+// listedThreads returns one text for each thread of the page, in their order: the name of the
+// marker of its message, then the names of its actors.
+func listedThreads(body string) []string {
+	var threads []string
+	var actors string
+	var inThread bool
+	for _, match := range threadRegex.FindAllStringSubmatch(body, -1) {
+		switch {
+		case match[2] == "":
+			actors, inThread = "", true
+			for _, handle := range remoteHandleRegex.FindAllStringSubmatch(match[1], -1) {
+				actors += " " + handle[1]
+			}
+		case inThread:
+			threads, inThread = append(threads, match[2]+":"+actors), false
+		}
+	}
+	return threads
+}
+
+// directInboxMessage returns a new direct message of the inbox in the thread apContext.
+func directInboxMessage(actor *app.Actor, apContext, name string, minute int) *app.InboxObject {
+	row := markedInboxObject(actor, "Note", name, minute)
+	row.APContextColumn = &apContext
+	row.VisibilityColumn = app.VisibilityDirect
+	return row
+}
+
+// directOutboxMessage returns a new direct message of the outbox in the thread apContext, with
+// the tags.
+func directOutboxMessage(apContext, name string, minute int, tags ...any) *app.OutboxObject {
+	row := markedOutboxObject(name, minute)
+	row.APContextColumn = &apContext
+	row.VisibilityColumn = app.VisibilityDirect
+	row.ObjectData["tag"] = tags
+	return row
+}
+
+// mentionOfActor returns the tag that mentions the remote actor name.
+func mentionOfActor(name string) map[string]any {
+	return map[string]any{"type": "Mention", "href": exampleActorID(name)}
+}
+
+// checkThreads compares the threads of the page of target.
+func checkThreads(t testing.TB, target string, want ...string) {
+	t.Helper()
+	body := adminPage(t, (*web.Server).AdminDirectMessages, target)
+	if diff := cmp.Diff(want, listedThreads(body), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("the threads of %q returned diff (-want,+got):\n%s", target, diff)
+	}
+}
+
+func TestAdminDirectMessagesGroupsByContext(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	// The page lists the actors of a thread in the order of their IDs, not of their names.
+	carol := insertNamedActor(t, s, "carol")
+	bob := insertNamedActor(t, s, "bob")
+	insertNamedActor(t, s, "dan")
+
+	// The last message of "sent" is ours. Its mention does not add an actor.
+	insertAndCommit(t, s, directInboxMessage(bob, "sent", "sentfirst", 1))
+	insertAndCommit(t, s, directInboxMessage(carol, "sent", "sentsecond", 2))
+	insertAndCommit(t, s, directOutboxMessage("sent", "sentlast", 10, mentionOfActor("dan")))
+	// The last message of "received" is from the inbox, and bob sent two.
+	insertAndCommit(t, s, directOutboxMessage("received", "receivedfirst", 3))
+	insertAndCommit(t, s, directInboxMessage(bob, "received", "receivedsecond", 4))
+	insertAndCommit(t, s, directInboxMessage(bob, "received", "receivedlast", 20))
+	// At the same time, the message of the outbox is the last one.
+	insertAndCommit(t, s, directInboxMessage(bob, "tie", "tieinbox", 15))
+	insertAndCommit(t, s, directOutboxMessage("tie", "tieoutbox", 15))
+
+	checkThreads(t, "/admin/direct_messages",
+		"receivedlast: bob", "tieoutbox: bob", "sentlast: carol bob")
+}
+
+func TestAdminDirectMessagesLeavesOutRows(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	bob := insertNamedActor(t, s, "bob")
+	insertAndCommit(t, s, directInboxMessage(bob, "thread", "kept", 1))
+
+	public := directInboxMessage(bob, "thread", "public", 2)
+	public.VisibilityColumn = app.VisibilityPublic
+	insertAndCommit(t, s, public)
+	deleted := directInboxMessage(bob, "thread", "deleted", 3)
+	deleted.IsDeleted = true
+	insertAndCommit(t, s, deleted)
+	transient := directInboxMessage(bob, "thread", "transient", 4)
+	transient.IsTransient = true
+	insertAndCommit(t, s, transient)
+	noContext := directInboxMessage(bob, "", "nocontext", 5)
+	noContext.APContextColumn = nil
+	insertAndCommit(t, s, noContext)
+
+	sentPublic := directOutboxMessage("thread", "sentpublic", 6)
+	sentPublic.VisibilityColumn = app.VisibilityPublic
+	insertAndCommit(t, s, sentPublic)
+	sentDeleted := directOutboxMessage("thread", "sentdeleted", 7)
+	sentDeleted.IsDeleted = true
+	insertAndCommit(t, s, sentDeleted)
+	sentTransient := directOutboxMessage("thread", "senttransient", 8)
+	sentTransient.IsTransient = true
+	insertAndCommit(t, s, sentTransient)
+	sentNoContext := directOutboxMessage("", "sentnocontext", 9)
+	sentNoContext.APContextColumn = nil
+	insertAndCommit(t, s, sentNoContext)
+
+	// The route ignores the cursor, which is older than the row here.
+	checkThreads(t, "/admin/direct_messages?cursor="+pagination.EncodeCursor(minuteTime(0)),
+		"kept: bob")
+}
+
+func TestAdminDirectMessagesMentionedActors(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	insertNamedActor(t, s, "carol")
+	insertNamedActor(t, s, "bob")
+	insertNamedActor(t, s, "dan")
+	// The actors are in the order of their IDs in ActivityPub, each one time.
+	insertAndCommit(t, s, directOutboxMessage("thread", "sent", 1,
+		mentionOfActor("carol"),
+		mentionOfActor("bob"),
+		mentionOfActor("carol"),
+		mentionOfActor("unknown"),
+		map[string]any{"type": "Hashtag", "href": exampleActorID("dan")},
+		map[string]any{"type": "Mention", "href": 1},
+	))
+
+	checkThreads(t, "/admin/direct_messages", "sent: bob carol")
+}
+
+func TestAdminDirectMessagesBadTags(t *testing.T) {
+	tests := []struct {
+		name    string
+		tag     map[string]any
+		wantErr string
+	}{
+		{"tag without type", map[string]any{"href": exampleActorID("bob")}, "no type"},
+		{"mention without href", map[string]any{"type": "Mention"}, "no href"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := adminInstance(t, nil)
+			insertAndCommit(t, s, directOutboxMessage("thread", "sent", 1, tt.tag))
+
+			w, err := adminGet(t, (*web.Server).AdminDirectMessages, "/admin/direct_messages")
+
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("want: AdminDirectMessages() returns an error with %q; got: %v",
+					tt.wantErr, err)
+			}
+			if w.Body.Len() != 0 {
+				t.Errorf("want: AdminDirectMessages() writes no body; got: %q", w.Body)
+			}
+		})
+	}
+}
+
+// The route reads the mentions only for a thread that has no actor.
+func TestAdminDirectMessagesIgnoresTagsOfAnsweredThread(t *testing.T) {
+	_, s := adminInstance(t, nil)
+	bob := insertNamedActor(t, s, "bob")
+	insertAndCommit(t, s, directInboxMessage(bob, "thread", "received", 1))
+	insertAndCommit(t, s, directOutboxMessage("thread", "sent", 2, map[string]any{"type": "Mention"}))
+
+	checkThreads(t, "/admin/direct_messages", "sent: bob")
 }
