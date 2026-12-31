@@ -29,7 +29,7 @@ import (
 // RawObject is an ActivityPub object as JSON decodes it: a JSON object whose values are
 // string, float64, bool, nil, []any or map[string]any.
 //
-// TODO(port): after parity, replace the dynamic access to RawObject with types: a type for
+// TODO(post-parity): replace the dynamic access to RawObject with types: a type for
 // each kind of object (an actor, an activity and so on, as BaseActor does for the actors),
 // a type for a collection, and a type that holds an object or a reference to a remote
 // object. ParseCollection, GetID and GetObject then need no type assertions. See
@@ -194,7 +194,7 @@ func (v VisibilityEnum) GetDisplayName() string {
 
 // Me is the ActivityPub object of the local actor. InitActivityPub sets it.
 //
-// TODO(port): global state from the original (ME), for a change after parity.
+// TODO(post-parity): global state from the original (ME).
 var Me RawObject
 
 // InitActivityPub sets Me from the configuration and the key file. Call it after
@@ -284,7 +284,7 @@ func InitActivityPub() error {
 // of the path of rawURL gives. It returns nil, the JSON null of the original, when rawURL
 // does not parse or the extension is unknown.
 //
-// TODO(port): after parity, move this to a helper package, for example internal/media.
+// TODO(post-parity): move this to a helper package, for example internal/media.
 func guessMediaType(rawURL string) any {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -396,7 +396,7 @@ func Fetch(ctx context.Context, rawURL string, params map[string]any, disableHTT
 //
 // An item is an ID (a string) or an object, so the result is []any.
 //
-// TODO(port): after parity, return a collection type whose items hold an object or a
+// TODO(post-parity): return a collection type whose items hold an object or a
 // reference to a remote object (see RawObject). The control flow then gets simpler.
 func ParseCollection(ctx context.Context, rawURL string, payload RawObject, level, limit int) ([]any, error) {
 	if level > 3 {
@@ -851,4 +851,4 @@ func Post(ctx context.Context, rawURL string, payload RawObject) (*httpclient.Re
 	return resp, nil
 }
 
-// PORT STATUS: confidence=medium todos=4
+// PORT STATUS: confidence=medium todos=0

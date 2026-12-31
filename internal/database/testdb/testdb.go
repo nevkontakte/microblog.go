@@ -24,8 +24,8 @@ var schema string
 // the test, and sets database.DB to it. t.Cleanup closes the database and sets
 // config.DBPath and database.DB back. Tests that use Open must not run in parallel.
 //
-// TODO(port): config.DBPath and database.DB are global state (STYLE.md 2.4). After
-// parity, give the database to the code as an argument, so that the tests can run in
+// TODO(post-parity): config.DBPath and database.DB are global state (STYLE.md 2.4).
+// Give the database to the code as an argument, so that the tests can run in
 // parallel.
 func Open(t testing.TB) {
 	t.Helper()

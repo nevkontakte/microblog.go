@@ -409,8 +409,8 @@ func renderChildren(node *html.Node) (string, error) {
 
 // inlineImgsCache keeps the results of updateInlineImgs, as @lru_cache(maxsize=256) does.
 //
-// TODO(port): global state from the original (the cache of _update_inline_imgs), for a
-// change after parity.
+// TODO(post-parity): global state from the original (the cache of
+// _update_inline_imgs).
 var inlineImgsCache = lru.New[string, string](256)
 
 // updateInlineImgs sends each image of the HTML content through the media proxy, 740
@@ -534,7 +534,7 @@ func cleanHTML(content any, note tagged) (string, error) {
 	}
 	policy := remoteNotePolicy
 	if strings.HasPrefix(apID, config.ID) {
-		// TODO(port): after parity, use the policy of remote content also for local content.
+		// TODO(post-parity): use the policy of remote content also for local content.
 		// The attributes that only a local note keeps give no real benefit, because remote
 		// servers do not show them correctly (review of #139).
 		//
@@ -813,4 +813,4 @@ func Funcs() template.FuncMap {
 	}
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0

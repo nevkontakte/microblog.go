@@ -91,7 +91,7 @@ func StartMastodon(ctx context.Context, s Spec, users ...string) (_ *Mastodon, e
 	if err := os.WriteFile(setupFile, mastodonSetup, 0o644); err != nil {
 		return nil, err
 	}
-	// TODO(port): since v4.4.27, Mastodon can't resolve a microblog.pub
+	// TODO(post-parity): since v4.4.27, Mastodon can't resolve a microblog.pub
 	// account that it didn't meet before, because the account's id is a bare
 	// origin. This patch lets the recording run. The investigation and the
 	// options are in migration/post-parity/mastodon-bare-origin.md.

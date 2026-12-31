@@ -1,6 +1,6 @@
 // Translated from app/httpsig.py.
 //
-// TODO(port): after parity, move the code that signs and verifies (buildSignedString,
+// TODO(post-parity): move the code that signs and verifies (buildSignedString,
 // parseSigHeader, verifyH, bodyDigest and the signing in AuthFlow) to a package of its
 // own, and fix its differences from draft-cavage-http-signatures-12 there.
 
@@ -41,7 +41,7 @@ import (
 
 // keyCache holds the public keys of remote actors, by key ID.
 //
-// TODO(port): global state from the original (_KEY_CACHE), for a change after parity.
+// TODO(post-parity): global state from the original (_KEY_CACHE).
 var keyCache = lfu.New[string, *key.Key](256)
 
 // buildSignedString returns the text that an HTTP signature signs, and the date of the
@@ -277,7 +277,7 @@ func getPublicKey(
 		return nil, fmt.Errorf("failed to fetch requested key %s: got %v",
 			keyID, document["publicKey"])
 	}
-	// TODO(port): after parity, port the upstream fix 2cfc2d6: the key must be on the host
+	// TODO(post-parity): port the upstream fix 2cfc2d6: the key must be on the host
 	// of its owner, and the signature must cover the request target and the digest.
 
 	if shouldSkipCache && !isKey && existingActor != nil {
@@ -739,7 +739,7 @@ func (a *HTTPXSigAuth) AuthFlow(r *http.Request, body []byte) error {
 
 // Auth signs the requests of the server. InitHTTPSig sets it.
 //
-// TODO(port): global state from the original (auth), for a change after parity.
+// TODO(post-parity): global state from the original (auth).
 var Auth *HTTPXSigAuth
 
 // InitHTTPSig loads the key of the local actor from config.KeyPath, and sets Auth. It
@@ -757,4 +757,4 @@ func InitHTTPSig() error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=4
+// PORT STATUS: confidence=medium todos=0

@@ -62,7 +62,7 @@ func handleOf(ctx context.Context, rawActor RawObject) (string, error) {
 	// next. The port always tries HTTPS first.
 	// BUG(port): the URLs come from the ID of a remote actor, and nothing checks them as
 	// urlcheck.CheckURL does, so the server can be made to send requests to private hosts.
-	// TODO(port): after parity, look up the handle with webfinger.Webfinger, which checks
+	// TODO(post-parity): look up the handle with webfinger.Webfinger, which checks
 	// each URL and ignores a response with an error status.
 	for _, webfingerURL := range []string{
 		"https://" + host + "/.well-known/webfinger",
@@ -109,7 +109,7 @@ func handleOf(ctx context.Context, rawActor RawObject) (string, error) {
 // document has none. It returns an error when the body is not a JSON object, or when the
 // subject is not a string.
 //
-// TODO(port): after parity, move the lookup of the handle into the package webfinger.
+// TODO(post-parity): move the lookup of the handle into the package webfinger.
 func webfingerSubject(resp *httpclient.Response) (string, error) {
 	var document any
 	if err := resp.JSON(&document); err != nil {
@@ -134,7 +134,7 @@ func webfingerSubject(resp *httpclient.Response) (string, error) {
 // (the model Actor). It is the base class Actor of the original. A nil BaseActor is the
 // None of an `Actor | None`.
 //
-// TODO(port): after parity, revisit the split between the model Actor and the logic of
+// TODO(post-parity): revisit the split between the model Actor and the logic of
 // an actor. The original puts both in one class, so three fields of the model need the
 // suffix Column (ADR 0057).
 type BaseActor interface {
@@ -234,7 +234,7 @@ func (o ActorObject) Summary() string {
 func (o ActorObject) URL() (string, error) {
 	// The spec also allows a list or an object as "url". The original returns it, its
 	// templates write it into a link, and ActorHash fails on it. The port gives the ID.
-	// TODO(port): after parity, read a "url" that is a Link object or a list, as the spec
+	// TODO(post-parity): read a "url" that is a Link object or a list, as the spec
 	// allows.
 	if u, ok := o["url"].(string); ok && u != "" {
 		return u, nil
@@ -512,7 +512,7 @@ func (a *RemoteActor) Server() string {
 
 // LocalActor is the actor of this server. InitLocalActor sets it.
 //
-// TODO(port): global state from the original (LOCAL_ACTOR), for a change after parity.
+// TODO(post-parity): global state from the original (LOCAL_ACTOR).
 var LocalActor *RemoteActor
 
 // InitLocalActor sets LocalActor from the ActivityPub object of the local actor and the
@@ -629,7 +629,7 @@ func FetchActor(
 	if err != nil {
 		return nil, fmt.Errorf("get the ID of the fetched actor %s: %w", actorID, err)
 	}
-	// TODO(port): after parity, refuse an ID on another host than actorID. Now a server
+	// TODO(post-parity): refuse an ID on another host than actorID. Now a server
 	// can send the document of an actor of another server, and replace its saved key and
 	// inbox (as Mastodon's CVE-2024-23832).
 	existingActorByURL, err := oneActorOrNil(dbSession.Query(ctx,
@@ -1023,4 +1023,4 @@ func ActorHash(actor BaseActor) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// PORT STATUS: confidence=medium todos=6
+// PORT STATUS: confidence=medium todos=0
