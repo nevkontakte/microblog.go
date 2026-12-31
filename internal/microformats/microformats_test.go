@@ -184,13 +184,12 @@ func TestFetchAndParseError(t *testing.T) {
 			if err == nil {
 				t.Fatalf("want: FetchAndParse(%q) returns an error; got: nil", url)
 			}
-			var notFound *microformats.URLNotFoundOrGoneError
-			if got := errors.As(err, &notFound); got != tt.wantNotFound {
+			got := errors.As(err, new(*microformats.URLNotFoundOrGoneError))
+			if got != tt.wantNotFound {
 				t.Errorf("want: FetchAndParse(%q) returns a URLNotFoundOrGoneError: %t; got: %v", url, tt.wantNotFound, err)
 			}
 			status := 0
-			var clientErr *httpclient.ClientError
-			if errors.As(err, &clientErr) {
+			if clientErr, ok := errors.AsType[*httpclient.ClientError](err); ok {
 				status = clientErr.Response.StatusCode
 			}
 			if status != tt.wantStatus {

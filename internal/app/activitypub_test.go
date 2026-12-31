@@ -435,23 +435,18 @@ func TestUnwrapActivity(t *testing.T) {
 // fetchErrorKind names the most specific fetch error type that err matches, in the order of
 // the subtypes before FetchError.
 func fetchErrorKind(err error) string {
-	var gone *ObjectIsGoneError
-	var notFound *ObjectNotFoundError
-	var unavailable *ObjectUnavailableError
-	var notObject *NotAnObjectError
-	var fetchErr *FetchError
 	switch {
 	case err == nil:
 		return "none"
-	case errors.As(err, &gone):
+	case errors.As(err, new(*ObjectIsGoneError)):
 		return "ObjectIsGoneError"
-	case errors.As(err, &notFound):
+	case errors.As(err, new(*ObjectNotFoundError)):
 		return "ObjectNotFoundError"
-	case errors.As(err, &unavailable):
+	case errors.As(err, new(*ObjectUnavailableError)):
 		return "ObjectUnavailableError"
-	case errors.As(err, &notObject):
+	case errors.As(err, new(*NotAnObjectError)):
 		return "NotAnObjectError"
-	case errors.As(err, &fetchErr):
+	case errors.As(err, new(*FetchError)):
 		return "FetchError"
 	default:
 		return "other"
@@ -508,8 +503,8 @@ func TestFetchErrorsMatchFetchError(t *testing.T) {
 			srv := testserver.New(t, map[string]testserver.Response{tt.path: tt.resp})
 			rawURL := srv.URL(tt.path)
 			_, err := Fetch(context.Background(), rawURL, nil, true)
-			var fetchErr *FetchError
-			if !errors.As(err, &fetchErr) {
+			fetchErr, ok := errors.AsType[*FetchError](err)
+			if !ok {
 				t.Fatalf("want: Fetch(%q) returns an error that matches *FetchError; got: %v", tt.path, err)
 			}
 			if fetchErr.URL != rawURL {

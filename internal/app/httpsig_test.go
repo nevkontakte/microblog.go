@@ -108,8 +108,8 @@ func writeSigResult(w http.ResponseWriter, info HTTPSigInfo) {
 }
 
 func writeTestError(w http.ResponseWriter, _ *http.Request, err error) {
-	var serverError *httperror.ServerError
-	if !errors.As(err, &serverError) {
+	serverError, ok := errors.AsType[*httperror.ServerError](err)
+	if !ok {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -505,8 +505,8 @@ func TestHTTPSigCheckerDropsDeleteOfUnknownActor(t *testing.T) {
 
 	_, err := HTTPSigChecker(context.Background(), r, newTestSession(t))
 
-	var got *httperror.ServerError
-	if !errors.As(err, &got) {
+	got, ok := errors.AsType[*httperror.ServerError](err)
+	if !ok {
 		t.Fatalf("want: HTTPSigChecker() returns *httperror.ServerError; got: %v", err)
 	}
 	want := &httperror.ServerError{Status: http.StatusAccepted, Detail: "Accepted"}
@@ -778,8 +778,8 @@ func TestEnforceHTTPSig(t *testing.T) {
 
 			_, err := EnforceHTTPSig(context.Background(), r, tt.info)
 
-			var serverError *httperror.ServerError
-			if !errors.As(err, &serverError) {
+			serverError, ok := errors.AsType[*httperror.ServerError](err)
+			if !ok {
 				t.Fatalf("want: EnforceHTTPSig() returns *httperror.ServerError; got: %v", err)
 			}
 			if diff := cmp.Diff(tt.want, serverError); diff != "" {

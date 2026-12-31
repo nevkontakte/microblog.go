@@ -895,10 +895,8 @@ func FetchConversationRoot(
 			return "", fmt.Errorf("get the ID of the replied object: %w", err)
 		}
 		// httpx.HTTPStatusError can not reach here: Fetch makes it a FetchError.
-		var fetchErr *FetchError
-		var notAnObjectErr *NotAnObjectError
 		rawReply, err := Fetch(ctx, replyID, nil, false)
-		if errors.As(err, &fetchErr) || errors.As(err, &notAnObjectErr) {
+		if errors.As(err, new(*FetchError)) || errors.As(err, new(*NotAnObjectError)) {
 			return FetchConversationRoot(ctx, dbSession, obj, true, depth+1)
 		}
 		if err != nil {
@@ -909,7 +907,7 @@ func FetchConversationRoot(
 			return "", fmt.Errorf("get the actor ID of the replied object %s: %w", replyID, err)
 		}
 		rawReplyActor, err := FetchActor(ctx, dbSession, actorID, true)
-		if errors.As(err, &fetchErr) || errors.As(err, &notAnObjectErr) {
+		if errors.As(err, new(*FetchError)) || errors.As(err, new(*NotAnObjectError)) {
 			return FetchConversationRoot(ctx, dbSession, obj, true, depth+1)
 		}
 		if err != nil {
@@ -2100,9 +2098,8 @@ func handleDeleteActivity(
 		// If it's not a Delete for an inbox object, it may be related to
 		// an actor
 		actor, err := FetchActor(ctx, dbSession, *id, false)
-		var notFound *ObjectNotFoundError
 		switch {
-		case errors.As(err, &notFound):
+		case errors.As(err, new(*ObjectNotFoundError)):
 		case err != nil:
 			return fmt.Errorf("fetch the deleted actor %s: %w", *id, err)
 		default:
@@ -2615,8 +2612,8 @@ func sendAccept(
 	// BUG(port): ignoring the error does not recover. The session stays in its failed
 	// state, so a second Follow from a follower fails.
 	if err := dbSession.Insert(ctx, follower); err != nil {
-		var sqliteErr *sqlite.Error
-		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_CONSTRAINT {
+		if sqliteErr, ok := errors.AsType[*sqlite.Error](err); !ok ||
+			sqliteErr.Code()&0xff != sqlite3.SQLITE_CONSTRAINT {
 			return fmt.Errorf("add the follower %s: %w", fromActor.APID(), err)
 		}
 	}
@@ -3908,8 +3905,7 @@ func SaveToInbox(
 		}
 
 		actor, err := FetchActor(ctx, dbSession, sentByAPActorID, true)
-		var notFound *ObjectNotFoundError
-		if errors.As(err, &notFound) {
+		if errors.As(err, new(*ObjectNotFoundError)) {
 			slog.WarnContext(ctx, "Actor not found")
 			return ctx.Err()
 		}
@@ -3940,13 +3936,11 @@ func SaveToInbox(
 		return fmt.Errorf("get the actor ID of the incoming activity: %w", err)
 	}
 	actor, err := FetchActor(ctx, dbSession, actorID, true)
-	var notFound *ObjectNotFoundError
-	if errors.As(err, &notFound) {
+	if errors.As(err, new(*ObjectNotFoundError)) {
 		slog.WarnContext(ctx, "Actor not found")
 		return ctx.Err()
 	}
-	var fetchError *FetchError
-	if errors.As(err, &fetchError) {
+	if errors.As(err, new(*FetchError)) {
 		slog.ErrorContext(ctx, "Failed to fetch actor", "error", err)
 		return ctx.Err()
 	}

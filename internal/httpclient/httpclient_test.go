@@ -244,8 +244,7 @@ func TestClientError(t *testing.T) {
 				t.Fatalf("want: Client.Do(GET %s) returns no error; got: %v", target, err)
 			}
 			err = resp.RaiseForStatus()
-			var clientErr *httpclient.ClientError
-			if !errors.As(err, &clientErr) {
+			if !errors.As(err, new(*httpclient.ClientError)) {
 				t.Fatalf("want: Response.RaiseForStatus() returns a ClientError; got: %v", err)
 			}
 			if want := fmt.Sprintf(tt.want, target); err.Error() != want {
@@ -389,8 +388,7 @@ func TestBodyReadTimeout(t *testing.T) {
 
 	_, err := httpclient.NewClient(200*time.Millisecond, 0, false, false).Do(newGet(t, srv.URL))
 
-	var netErr net.Error
-	if !errors.As(err, &netErr) || !netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); !ok || !netErr.Timeout() {
 		t.Fatalf("want: Client.Do() returns an error with Timeout() true; got: %v", err)
 	}
 	if !httpclient.IsHTTPError(err) {
@@ -434,8 +432,7 @@ func TestWriteTimeout(t *testing.T) {
 	}
 	_, err = httpclient.NewClient(200*time.Millisecond, 0, false, false).Do(req)
 
-	var netErr net.Error
-	if !errors.As(err, &netErr) || !netErr.Timeout() {
+	if netErr, ok := errors.AsType[net.Error](err); !ok || !netErr.Timeout() {
 		t.Fatalf("want: Client.Do(POST) returns an error with Timeout() true; got: %v", err)
 	}
 }

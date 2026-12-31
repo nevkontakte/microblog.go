@@ -82,8 +82,7 @@ func TestVerifyProxiedMediaSig(t *testing.T) {
 				}
 				return
 			}
-			var invalid *InvalidProxySignatureError
-			if !errors.As(err, &invalid) {
+			if !errors.As(err, new(*InvalidProxySignatureError)) {
 				t.Fatalf("want: VerifyProxiedMediaSig() returns an *InvalidProxySignatureError; got: %v", err)
 			}
 			if want := "invalid or expired media"; err.Error() != want {

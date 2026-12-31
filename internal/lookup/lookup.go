@@ -53,8 +53,8 @@ func Lookup(
 
 	apObj, err := app.Fetch(ctx, query, nil, false)
 	if err != nil {
-		var notAnObjectError *app.NotAnObjectError
-		if !errors.As(err, &notAnObjectError) {
+		notAnObjectError, ok := errors.AsType[*app.NotAnObjectError](err)
+		if !ok {
 			return nil, nil, fmt.Errorf("fetch the looked up URL %s: %w", query, err)
 		}
 		resp := notAnObjectError.Resp
