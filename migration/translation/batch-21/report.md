@@ -90,6 +90,7 @@ The plan of batch 20 stays:
 - **Done:** 9,361 of 16,471 lines of the original (57%). This batch adds 756 lines: the
   stylesheet (571) and six templates (185).
 - **Next (batch 22):** `utils.html`, after your review of this stack.
-- **Cost:** about $31 in 25 active minutes, with 11 subagents: $19.78 on Opus and $11.22
-  on Sonnet (line `3-batch21` of `migration/cost-log.tsv`). I calculated it from the token
-  counts of the transcripts, with the list prices and the price of a one-hour cache write.
+- **Cost:** about $80 in 249 active minutes, with 11 subagents: $76.35 on Opus and $3.97
+  on Sonnet (line `3-batch21` of `migration/cost-log.tsv`). I calculated it with
+  `migration/scripts/session_cost.py`. The window starts at the gate of batch 20
+  (2026-12-28 16:38 UTC), so it also includes the work between the two batches.

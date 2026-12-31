@@ -1100,3 +1100,11 @@ it at a gate, or approves it there.
   review judge on Opus. The first judge of `templates.go` ran on Sonnet. A second judge on
   Opus then ruled on the same findings in a separate context, and gave the same verdicts.
   The code needed no change (`migration/translation/batch-20/report.md`).
+- **D6, 2026-12-31.** Translation batches 21 to 25. The agent calculated the cost of each
+  batch with a script of its own, not with `migration/scripts/session_cost.py`. That
+  script started each window at a time that the agent chose. It priced each cache write at
+  the one-hour rate, and counted fewer pauses as active time. The owner found the
+  difference in the review of #181. The lines of batches 21 to 25 now come from
+  `session_cost.py`. The cause: a compaction of the context lost the command. Project rule
+  8 in `CLAUDE.md` now names the script, and each session loads that file again after a
+  compaction.

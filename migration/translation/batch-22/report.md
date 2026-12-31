@@ -94,6 +94,6 @@ after batch 21.
 
 - **Done:** 10,214 of 16,471 lines of the original (62%). This batch adds 853 lines.
 - **Next (batch 23):** the public pages, after your review of this stack.
-- **Cost:** about $24 in 27 active minutes, with 16 subagents: $10.90 on Opus and $12.74
-  on Sonnet (line `3-batch22` of `migration/cost-log.tsv`). I calculated it from the token
-  counts of the transcripts, with the list prices and the price of a one-hour cache write.
+- **Cost:** about $26 in 61 active minutes, with 16 subagents: $16.61 on Opus and $9.68 on
+  Sonnet (line `3-batch22` of `migration/cost-log.tsv`). I calculated it with
+  `migration/scripts/session_cost.py`.

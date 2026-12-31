@@ -80,6 +80,6 @@ points:
 - **Done:** 10,943 of 16,471 lines of the original (66%). This batch adds 368 lines.
 - **Next (batch 25):** the routes of `app/admin.py` (1,282 lines), in parts, after your
   review of this stack.
-- **Cost:** about $19 in 12 active minutes, with 16 subagents: $6.96 on Opus and $11.67 on
-  Sonnet (line `3-batch24` of `migration/cost-log.tsv`). I calculated it from the token
-  counts of the transcripts, with the list prices and the price of a one-hour cache write.
+- **Cost:** about $22 in 40 active minutes, with 16 subagents: $12.75 on Opus and $9.06 on
+  Sonnet (line `3-batch24` of `migration/cost-log.tsv`). I calculated it with
+  `migration/scripts/session_cost.py`.
