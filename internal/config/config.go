@@ -34,6 +34,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/nevkontakte/microblog.go/internal/emoji"
+	"github.com/nevkontakte/microblog.go/internal/form"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
 	"github.com/nevkontakte/microblog.go/internal/markdown"
 	"github.com/nevkontakte/microblog.go/internal/static"
@@ -494,6 +495,35 @@ func VerifyCSRFToken(csrfToken string, redirectURL string) error {
 		}
 	}
 	return nil
+}
+
+// CSRFMiddleware returns the middleware of VerifyCSRFToken. It parses the form of the
+// request, and passes a request with a valid form field "csrf_token" to the next
+// handler. The optional field "redirect_url" is the target of the link on the error page.
+// The middleware parses the form, so form.RemoveFiles must wrap it.
+//
+// writeError writes the response for an error. A body that does not parse gives the
+// *httperror.ServerError of form.Parse, wrapped. A missing or empty token gives a
+// *form.ValidationError. An invalid token gives the error of VerifyCSRFToken, wrapped.
+func CSRFMiddleware(
+	writeError func(w http.ResponseWriter, r *http.Request, err error),
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fields := form.ParseFields(r)
+			csrfToken := fields.Required("csrf_token")
+			redirectURL := fields.Optional("redirect_url")
+			if err := fields.Err(); err != nil {
+				writeError(w, r, fmt.Errorf("read the CSRF token of the request: %w", err))
+				return
+			}
+			if err := VerifyCSRFToken(csrfToken, redirectURL); err != nil {
+				writeError(w, r, fmt.Errorf("verify the CSRF token of the request: %w", err))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // HMACSHA256 gives a new HMAC with SHA-256 and the secret of the instance.

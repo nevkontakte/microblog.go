@@ -2,11 +2,17 @@ package config
 
 import (
 	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"github.com/nevkontakte/microblog.go/internal/form"
+	"github.com/nevkontakte/microblog.go/internal/httperror"
 )
 
 // The probes use the environment of the original, with itsdangerous 2.1.2:
@@ -427,6 +433,129 @@ hostname = "worse.example"
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
 				t.Errorf("config.decodeConfig() returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// setCSRF sets the configuration that the CSRF tokens need.
+func setCSRF(t testing.TB) {
+	t.Helper()
+	oldCfg, oldSerializer := Cfg, CSRFSerializer
+	t.Cleanup(func() { Cfg, CSRFSerializer = oldCfg, oldSerializer })
+	Cfg = &Config{Secret: secret, CSRFTokenExp: Duration[Seconds]{time.Hour}}
+	CSRFSerializer = NewURLSafeTimedSerializer(secret, csrfSalt)
+}
+
+// urlEncodedCT is the content type of a URL-encoded form.
+const urlEncodedCT = "application/x-www-form-urlencoded"
+
+// callCSRFMiddleware sends a POST of body, of the type contentType, to target through
+// CSRFMiddleware. It reports whether the next handler got the request, and the error that
+// the middleware gave to writeError.
+func callCSRFMiddleware(target, contentType, body string) (passed bool, err error) {
+	writeError := func(_ http.ResponseWriter, _ *http.Request, e error) { err = e }
+	handler := CSRFMiddleware(writeError)(http.HandlerFunc(
+		func(http.ResponseWriter, *http.Request) { passed = true }))
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	r.Header.Set("Content-Type", contentType)
+	handler.ServeHTTP(httptest.NewRecorder(), r)
+	return passed, err
+}
+
+func TestCSRFMiddlewarePassesAValidToken(t *testing.T) {
+	setCSRF(t)
+	token, err := GenerateCSRFToken()
+	if err != nil {
+		t.Fatalf("want: GenerateCSRFToken() returns no error; got: %v", err)
+	}
+
+	passed, err := callCSRFMiddleware("/", urlEncodedCT, "csrf_token="+token)
+
+	if err != nil {
+		t.Errorf("want: CSRFMiddleware() writes no error; got: %v", err)
+	}
+	if !passed {
+		t.Errorf("want: CSRFMiddleware() calls the next handler; got: no call")
+	}
+}
+
+func TestCSRFMiddlewareRefuses(t *testing.T) {
+	const expired = "The security token has expired, "
+	missing := &form.ValidationError{Errors: []form.FieldError{{
+		Loc:  []any{"body", "csrf_token"},
+		Msg:  "field required",
+		Type: "value_error.missing",
+	}}}
+	tests := []struct {
+		name   string
+		target string
+		// contentType is urlEncodedCT when it is "".
+		contentType string
+		body        string
+		// Exactly one of wantValidation and wantServer is set.
+		wantValidation *form.ValidationError
+		wantServer     *httperror.ServerError
+	}{
+		{
+			name: "body that does not parse", target: "/",
+			// A multipart body without a part.
+			contentType: "multipart/form-data; boundary=x", body: "not a part",
+			wantServer: &httperror.ServerError{
+				Status: http.StatusBadRequest,
+				Detail: "There was an error parsing the body",
+			},
+		},
+		{name: "no token", target: "/", body: "a=1", wantValidation: missing},
+		{
+			name: "token in the query", target: "/?csrf_token=x", body: "a=1",
+			wantValidation: missing,
+		},
+		{
+			name: "invalid token", target: "/", body: "csrf_token=bad",
+			wantServer: &httperror.ServerError{
+				Status: http.StatusForbidden,
+				Detail: expired + "please try again",
+			},
+		},
+		{
+			name: "invalid token with a redirect URL", target: "/",
+			body: "csrf_token=bad&redirect_url=%2Fadmin%2Fnew",
+			wantServer: &httperror.ServerError{
+				Status: http.StatusForbidden,
+				Detail: expired + `<a href="/admin/new">please try again</a>`,
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setCSRF(t)
+
+			contentType := tt.contentType
+			if contentType == "" {
+				contentType = urlEncodedCT
+			}
+			passed, err := callCSRFMiddleware(tt.target, contentType, tt.body)
+
+			if passed {
+				t.Errorf("want: CSRFMiddleware() does not call the next handler; got: a call")
+			}
+			if tt.wantValidation != nil {
+				validationErr, ok := errors.AsType[*form.ValidationError](err)
+				if !ok {
+					t.Fatalf("want: CSRFMiddleware() writes a *form.ValidationError; got: %v", err)
+				}
+				if diff := cmp.Diff(tt.wantValidation, validationErr); diff != "" {
+					t.Errorf("CSRFMiddleware() error returned diff (-want,+got):\n%s", diff)
+				}
+				return
+			}
+			serverErr, ok := errors.AsType[*httperror.ServerError](err)
+			if !ok {
+				t.Fatalf("want: CSRFMiddleware() writes a *httperror.ServerError; got: %v", err)
+			}
+			if diff := cmp.Diff(tt.wantServer, serverErr); diff != "" {
+				t.Errorf("CSRFMiddleware() error returned diff (-want,+got):\n%s", diff)
 			}
 		})
 	}
