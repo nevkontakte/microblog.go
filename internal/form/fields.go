@@ -5,6 +5,7 @@ package form
 
 import (
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -134,6 +135,31 @@ func (f *Fields) Bool(name string, def bool) bool {
 	}
 	f.add(name, "value could not be parsed to a boolean", "type_error.bool")
 	return def
+}
+
+// Uploads is a parameter `list[UploadFile] = []`. It returns the files of name in mf, the
+// parsed multipart form of the request. mf is nil for a body that is not multipart.
+//
+// A text value of name adds the error "Expected UploadFile, received: <class 'str'>". Go
+// gives a part with an empty file name as the text value "". Such a part is an empty
+// upload in a multipart form, and not an error.
+//
+// TODO(port): the index in the location of the error counts only the text values. FastAPI
+// counts all the parts of name.
+func (f *Fields) Uploads(mf *multipart.Form, name string) []*multipart.FileHeader {
+	for i, value := range f.values[name] {
+		if value != "" || mf == nil {
+			f.errors = append(f.errors, FieldError{
+				Loc:  []any{"body", name, i},
+				Msg:  "Expected UploadFile, received: <class 'str'>",
+				Type: "value_error",
+			})
+		}
+	}
+	if mf == nil {
+		return nil
+	}
+	return mf.File[name]
 }
 
 // Err returns the *httperror.ServerError of Parse when the body of ParseFields did not

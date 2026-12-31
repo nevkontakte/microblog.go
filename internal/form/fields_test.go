@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/nevkontakte/microblog.go/internal/form"
 	"github.com/nevkontakte/microblog.go/internal/httperror"
@@ -257,4 +258,90 @@ func TestFieldsStrings(t *testing.T) {
 	checkFieldErrors(t, fields.Err(),
 		bodyError("empty", "field required", "value_error.missing"),
 		bodyError("missing", "field required", "value_error.missing"))
+}
+
+func TestFieldsUploads(t *testing.T) {
+	textError := form.FieldError{
+		Loc:  []any{"body", "files", 0},
+		Msg:  "Expected UploadFile, received: <class 'str'>",
+		Type: "value_error",
+	}
+	// A part is a part of the field "files" of a multipart body. A part with a nil filename
+	// is a text value.
+	type part struct {
+		filename *string
+		value    string
+	}
+	tests := []struct {
+		name       string
+		urlEncoded string
+		parts      []part
+		wantFiles  []string
+		wantErrors []form.FieldError
+	}{
+		{name: "files", parts: []part{{new("a.txt"), "a"}, {new("b.txt"), "b"}},
+			wantFiles: []string{"a.txt", "b.txt"}},
+		{name: "text value", parts: []part{{nil, "abc"}}, wantErrors: []form.FieldError{textError}},
+		// Go gives this part as the text value "".
+		{name: "empty upload", parts: []part{{new(""), ""}}},
+		{name: "empty value of a URL-encoded body", urlEncoded: "files=",
+			wantErrors: []form.FieldError{textError}},
+		{name: "no field in a URL-encoded body", urlEncoded: "other=1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var body bytes.Buffer
+			contentType := "application/x-www-form-urlencoded"
+			if tt.urlEncoded != "" {
+				body.WriteString(tt.urlEncoded)
+			} else {
+				writer := multipart.NewWriter(&body)
+				for _, p := range tt.parts {
+					if p.filename == nil {
+						if err := writer.WriteField("files", p.value); err != nil {
+							t.Fatalf("want: Writer.WriteField() returns no error; got: %v", err)
+						}
+						continue
+					}
+					file, err := writer.CreateFormFile("files", *p.filename)
+					if err != nil {
+						t.Fatalf("want: Writer.CreateFormFile() returns no error; got: %v", err)
+					}
+					if _, err := file.Write([]byte(p.value)); err != nil {
+						t.Fatalf("want: Write() of the file part returns no error; got: %v", err)
+					}
+				}
+				if err := writer.Close(); err != nil {
+					t.Fatalf("want: Writer.Close() returns no error; got: %v", err)
+				}
+				contentType = writer.FormDataContentType()
+			}
+			r := httptest.NewRequest(http.MethodPost, "/", &body)
+			r.Header.Set("Content-Type", contentType)
+			if err := form.Parse(r); err != nil {
+				t.Fatalf("want: form.Parse() returns no error; got: %v", err)
+			}
+			fields := form.NewFields(r.PostForm)
+
+			var files []string
+			for _, f := range fields.Uploads(r.MultipartForm, "files") {
+				files = append(files, f.Filename)
+			}
+			var gotErrors []form.FieldError
+			if err := fields.Err(); err != nil {
+				validationErr, ok := err.(*form.ValidationError)
+				if !ok {
+					t.Fatalf("want: Fields.Err() returns a *form.ValidationError; got: %v", err)
+				}
+				gotErrors = validationErr.Errors
+			}
+
+			if diff := cmp.Diff(tt.wantFiles, files, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("Fields.Uploads() returned diff (-want,+got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tt.wantErrors, gotErrors); diff != "" {
+				t.Errorf("Fields.Err() after Fields.Uploads() returned diff (-want,+got):\n%s", diff)
+			}
+		})
+	}
 }

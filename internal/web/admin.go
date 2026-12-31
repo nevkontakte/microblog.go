@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1706,4 +1708,279 @@ func (s *Server) AdminActionsUnpin(w http.ResponseWriter, r *http.Request) error
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=0
+// AdminActionsNew serves POST /admin/actions/new. It saves the uploads, publishes a new
+// Note, Article or Question, and redirects to the page of the new object.
+//
+// It reads these form fields:
+//   - "redirect_url" (required). The route does not use its value.
+//   - "visibility" (required), the name of an app.VisibilityEnum.
+//   - "content", "content_warning" and "in_reply_to" (optional text).
+//   - "name" (optional text), which makes an Article when there is no "poll_type".
+//   - "is_sensitive" (optional boolean).
+//   - "files" (optional uploads).
+//   - "alt_<file name>", the alternative text of a file.
+//   - "poll_type" (optional), which makes a Question.
+//   - "poll_answer_1" to "poll_answer_4" and "poll_duration" (minutes), for a Question.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse,
+// and with the status 422 for an object without content. It returns a
+// *form.ValidationError for a missing or invalid field. A field of the poll is not a
+// parameter of the route, so it gives another error.
+//
+// It returns another error for an unknown visibility. It also does so for a Question with
+// fewer than 2 answers or without a valid duration. The failures of the uploads and of
+// app.SendCreate give an error too.
+func (s *Server) AdminActionsNew(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	files := fields.Uploads(r.MultipartForm, "files")
+	content := fields.Optional("content")
+	fields.Required("redirect_url")
+	inReplyTo := fields.Optional("in_reply_to")
+	contentWarning := fields.Optional("content_warning")
+	isSensitive := fields.Bool("is_sensitive", false)
+	visibility := fields.Required("visibility")
+	pollType := fields.Optional("poll_type")
+	name := fields.Optional("name")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/new: %w", err)
+	}
+
+	if content == "" && contentWarning == "" {
+		return &httperror.ServerError{
+			Status: http.StatusUnprocessableEntity,
+			Detail: "Error: object must have a content",
+		}
+	}
+
+	// Do like Mastodon, if there's only a CW with no content and some attachments,
+	// swap the CW and the content
+	if content == "" && contentWarning != "" && len(files)+len(r.PostForm["files"]) >= 1 {
+		content = contentWarning
+		isSensitive = true
+		contentWarning = ""
+	}
+
+	if content == "" {
+		return &httperror.ServerError{
+			Status: http.StatusUnprocessableEntity,
+			Detail: "Error: objec must have a content",
+		}
+	}
+
+	// XXX: for some reason, no files restuls in an empty single file
+	//
+	// The original tests the name of the first part, and the port tests each part. Go
+	// gives the parts with an empty name apart from the files, so their order is lost. The
+	// result differs only when a part with an empty name comes before a file, which a
+	// browser does not send.
+	var uploads []app.UploadWithName
+	if len(files) >= 1 {
+		for _, f := range files {
+			upload, err := app.SaveUpload(ctx, dbSession, f)
+			if err != nil {
+				return fmt.Errorf("save the upload %q of the new object: %w", f.Filename, err)
+			}
+			// TODO(port): Go keeps only the base of the name of an uploaded file, and
+			// Starlette keeps all of it. A browser sends only the base.
+			var alt *string
+			if values := r.PostForm["alt_"+f.Filename]; len(values) > 0 {
+				alt = &values[len(values)-1]
+			}
+			uploads = append(uploads, app.UploadWithName{
+				Upload: upload, Filename: f.Filename, Alt: alt,
+			})
+		}
+	}
+
+	apType := "Note"
+
+	var pollDuration time.Duration
+	var pollAnswers []string
+	if pollType != "" {
+		apType = "Question"
+		pollAnswers = []string{}
+		for _, i := range []string{"1", "2", "3", "4"} {
+			if answer := form.Last(r.PostForm, "poll_answer_"+i); answer != "" {
+				pollAnswers = append(pollAnswers, answer)
+			}
+		}
+
+		if len(pollAnswers) < 2 {
+			// BUG(port): bad form input gives a 500, and the saved uploads stay.
+			return errors.New("Question must have at least 2 answers")
+		}
+
+		// BUG(port): a missing or invalid poll_duration gives a 500.
+		rawMinutes := form.Last(r.PostForm, "poll_duration")
+		// The original parses with int() of Python. The form sends the value of a select,
+		// so the port uses strconv.ParseInt (see form.Fields.RequiredInt).
+		minutes, err := strconv.ParseInt(rawMinutes, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse the poll_duration of the new Question: %w", err)
+		}
+		// TODO(port): a time.Duration holds 292 years at most. The original accepts a
+		// duration up to the year 9999.
+		if minutes > int64(math.MaxInt64/time.Minute) || minutes < int64(math.MinInt64/time.Minute) {
+			return fmt.Errorf("convert the poll_duration %d of the new Question: too large",
+				minutes)
+		}
+		pollDuration = time.Duration(minutes) * time.Minute
+	} else if name != "" {
+		apType = "Article"
+	}
+
+	switch app.VisibilityEnum(visibility) {
+	case app.VisibilityPublic, app.VisibilityUnlisted, app.VisibilityFollowersOnly,
+		app.VisibilityDirect:
+	default:
+		// BUG(port): an unknown visibility gives a 500 (KeyError in the original).
+		return fmt.Errorf("read the visibility of the new %s: unknown name %q", apType, visibility)
+	}
+	opts := app.SendCreateOptions{
+		IsSensitive:  contentWarning != "" || isSensitive,
+		PollAnswers:  pollAnswers,
+		PollDuration: pollDuration,
+	}
+	if contentWarning != "" {
+		opts.ContentWarning = &contentWarning
+	}
+	if pollType != "" {
+		opts.PollType = &pollType
+	}
+	if name != "" {
+		opts.Name = &name
+	}
+	var inReplyToID *string
+	if inReplyTo != "" {
+		inReplyToID = &inReplyTo
+	}
+	publicID, _, err := app.SendCreate(
+		ctx, dbSession, apType, content, uploads, inReplyToID, app.VisibilityEnum(visibility), opts)
+	if err != nil {
+		return fmt.Errorf("send the new %s: %w", apType, err)
+	}
+	response.Redirect(w, route.URL(r, route.OutboxByPublicID, "public_id", publicID),
+		http.StatusFound)
+	return nil
+}
+
+// AdminActionsVote serves POST /admin/actions/vote. It votes on a poll, then redirects.
+// It reads these form fields:
+//   - "redirect_url" (required), the target of the redirect.
+//   - "in_reply_to" (required), the ID of the poll.
+//   - "name", the chosen answers. It takes each value.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It returns a *form.ValidationError for a missing field, and the errors of app.SendVote.
+func (s *Server) AdminActionsVote(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	redirectURL := fields.Required("redirect_url")
+	inReplyTo := fields.Required("in_reply_to")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/vote: %w", err)
+	}
+
+	// SendVote stores the names as a JSON list, so the slice must not be nil.
+	names := append([]string{}, r.PostForm["name"]...)
+	slog.InfoContext(ctx, fmt.Sprintf("names=%q", names))
+	if _, err := app.SendVote(ctx, dbSession, inReplyTo, names); err != nil {
+		return fmt.Errorf("vote in the poll %s: %w", inReplyTo, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// Login serves GET /admin/login. It shows the password form, or redirects a logged-in
+// user to the admin stream. It reads the session cookie and the query parameter
+// "redirect", the target after the login. It returns the errors of the database, of the
+// CSRF token and of the page.
+func (s *Server) Login(w http.ResponseWriter, r *http.Request) error {
+	if templates.IsCurrentUserAdmin(r) {
+		response.Redirect(w, route.URL(r, route.AdminStream), http.StatusFound)
+		return nil
+	}
+
+	redirect := form.Last(r.URL.Query(), "redirect")
+	err := s.Templates.RenderPage(w, r, "login.html",
+		&templates.LoginPage{Redirect: redirect}, http.StatusOK)
+	if err != nil {
+		return fmt.Errorf("show the login page: %w", err)
+	}
+	return nil
+}
+
+// LoginValidation serves POST /admin/login. It checks the password, sets the session
+// cookie and redirects. It reads the form fields "password" (required) and "redirect",
+// the target of the redirect. The default target is the admin stream. A wrong password
+// gives the login page with the status 403. That page takes its "redirect" from the query
+// parameter "redirect", not from the form.
+//
+// It returns an *httperror.ServerError with the status 400 for a body that does not parse,
+// and a *form.ValidationError for a missing password. It returns other errors for an
+// invalid password hash in the configuration. The failures of the database, of the tokens
+// and of the page give an error too.
+func (s *Server) LoginValidation(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+
+	fields := form.ParseFields(r)
+	password := fields.Required("password")
+	redirectURL := fields.Optional("redirect")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of the login: %w", err)
+	}
+
+	ok, err := config.VerifyPassword(password)
+	if err != nil {
+		return fmt.Errorf("verify the password of the login: %w", err)
+	}
+	if !ok {
+		slog.WarnContext(ctx, "Invalid password")
+		// BUG(port): the redirect comes from the query and not from the form, so a wrong
+		// password can lose the target.
+		redirect := form.Last(r.URL.Query(), "redirect")
+		err := s.Templates.RenderPage(w, r, "login.html",
+			&templates.LoginPage{Error: "Invalid password", Redirect: redirect},
+			http.StatusForbidden)
+		if err != nil {
+			return fmt.Errorf("show the refused login page: %w", err)
+		}
+		return nil
+	}
+
+	session, err := config.SessionSerializer.Dumps(map[string]any{"is_logged_in": true})
+	if err != nil {
+		return fmt.Errorf("sign the session of the login: %w", err)
+	}
+	if err := response.SetCookie(w, "session", session); err != nil {
+		return fmt.Errorf("set the session of the login: %w", err)
+	}
+	// BUG(port): the redirect target is not checked, so it can be another site.
+	if redirectURL == "" {
+		redirectURL = route.URL(r, route.AdminStream)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+
+	return nil
+}
+
+// Logout serves GET /admin/logout. It sets the session cookie to a logged-out session and
+// redirects to the homepage. It returns the errors of the token and of the cookie.
+func (s *Server) Logout(w http.ResponseWriter, r *http.Request) error {
+	session, err := config.SessionSerializer.Dumps(map[string]any{"is_logged_in": false})
+	if err != nil {
+		return fmt.Errorf("sign the session of the logout: %w", err)
+	}
+	if err := response.SetCookie(w, "session", session); err != nil {
+		return fmt.Errorf("set the session of the logout: %w", err)
+	}
+	response.Redirect(w, route.URL(r, route.Index), http.StatusFound)
+	return nil
+}
+
+// PORT STATUS: confidence=medium todos=2

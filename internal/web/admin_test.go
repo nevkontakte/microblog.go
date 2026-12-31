@@ -3,12 +3,15 @@
 package web_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -2594,4 +2597,604 @@ func TestAdminActionsPinAndUnpin(t *testing.T) {
 			checkCommitted(t, `SELECT is_pinned FROM outbox`, tt.want)
 		})
 	}
+}
+
+// Tests of admin_actions_new, admin_actions_vote, login, login_validation and logout.
+
+const (
+	testPassword = "correct horse"
+	// testPasswordHash is bcrypt.hashpw(b"correct horse", bcrypt.gensalt(4)) of Python.
+	testPasswordHash = "$2b$04$yxL13zc9FkHddNdxD/Wpiemps29tlm/mBdti1V2A0X6atmo9eJldq"
+	pollID           = "https://remote.example/polls/1"
+
+	newObjectPath = "/admin/actions/new"
+	votePath      = "/admin/actions/vote"
+	loginPath     = "/admin/login"
+
+	newObjectsQuery = `SELECT ap_type || ' visibility=' || visibility || ' source=' || source ||
+		' summary=' || ifnull(json_extract(ap_object, '$.summary'), 'NULL') ||
+		' sensitive=' || json_extract(ap_object, '$.sensitive') ||
+		' name=' || ifnull(json_extract(ap_object, '$.name'), 'NULL') ||
+		' inReplyTo=' || ifnull(json_extract(ap_object, '$.inReplyTo'), 'NULL')
+		FROM outbox ORDER BY id`
+	attachmentsQuery = `SELECT filename || ' alt=' || ifnull(alt, 'NULL')
+		FROM outbox_object_attachment ORDER BY id`
+)
+
+// openWithPassword sets up an instance as adminInstance does, with the password testPassword and an
+// empty directory of uploads.
+func openWithPassword(t testing.TB) *database.Session {
+	t.Helper()
+	_, s := adminInstance(t, nil)
+	oldUploadDir := app.UploadDir
+	t.Cleanup(func() { app.UploadDir = oldUploadDir })
+	config.Cfg.AdminPassword = testPasswordHash
+	app.UploadDir = t.TempDir()
+	return s
+}
+
+// serveRoute calls the route with r as adminGet does: with the embedded templates and inside
+// the session middleware.
+func serveRoute(
+	t testing.TB, route func(*web.Server, http.ResponseWriter, *http.Request) error,
+	r *http.Request,
+) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	tmpl, err := templates.Load(templates.Embedded(), templates.Funcs())
+	if err != nil {
+		t.Fatalf("want: templates.Load() loads the embedded templates; got: %v", err)
+	}
+	s := &web.Server{Templates: tmpl}
+	var routeErr error
+	handler := database.SessionMiddleware(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			routeErr = route(s, w, r)
+		}))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w, routeErr
+}
+
+// postRequest returns a POST of body to path.
+func postRequest(path, contentType string, body io.Reader) *http.Request {
+	r := httptest.NewRequest(http.MethodPost, baseURL+path, body)
+	r.Header.Set("Content-Type", contentType)
+	return r
+}
+
+// formPost returns a POST of the URL-encoded fields to path.
+func formPost(path string, fields url.Values) *http.Request {
+	return postRequest(path, urlEncodedCT, strings.NewReader(fields.Encode()))
+}
+
+// uploadPost returns a multipart POST of the fields to /admin/actions/new, with one part of
+// "files" for each file name. The name "" gives an empty upload.
+func uploadPost(t testing.TB, fields url.Values, filenames ...string) *http.Request {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	for name, values := range fields {
+		for _, value := range values {
+			if err := writer.WriteField(name, value); err != nil {
+				t.Fatalf("want: Writer.WriteField(%q) returns no error; got: %v", name, err)
+			}
+		}
+	}
+	for _, filename := range filenames {
+		file, err := writer.CreateFormFile("files", filename)
+		if err != nil {
+			t.Fatalf("want: Writer.CreateFormFile(%q) returns no error; got: %v", filename, err)
+		}
+		if filename == "" {
+			continue
+		}
+		if _, err := file.Write([]byte("content of " + filename)); err != nil {
+			t.Fatalf("want: Write() of the part %q returns no error; got: %v", filename, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("want: Writer.Close() of the form returns no error; got: %v", err)
+	}
+	return postRequest(newObjectPath, writer.FormDataContentType(), &body)
+}
+
+// newNoteFields returns the fields of a valid public Note, with the changes.
+func newNoteFields(changes map[string]string) url.Values {
+	fields := url.Values{
+		"redirect_url": {"/admin/stream"}, "visibility": {"PUBLIC"}, "content": {"Hello"},
+	}
+	for name, value := range changes {
+		fields.Set(name, value)
+	}
+	return fields
+}
+
+// checkNewObject checks that AdminActionsNew redirected to the page of the one object
+// of the outbox.
+func checkNewObject(t testing.TB, w *httptest.ResponseRecorder, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("want: AdminActionsNew() returns no error; got: %v", err)
+	}
+	var publicID string
+	// A test of a reply also has the replied object localNote.
+	row := database.DB.QueryRowContext(context.Background(),
+		"SELECT public_id FROM outbox WHERE public_id != ?", notePublicID)
+	if err := row.Scan(&publicID); err != nil {
+		t.Fatalf("want: Row.Scan() of the new object returns no error; got: %v", err)
+	}
+	checkRedirect(t, newObjectPath, w, err, baseURL+"/o/"+publicID)
+}
+
+// checkFieldErrors checks that the route returned a *form.ValidationError with a
+// missing field or an invalid field for each entry of want.
+func checkFieldErrors(t testing.TB, route string, err error, want []form.FieldError) {
+	t.Helper()
+	validationErr, ok := errors.AsType[*form.ValidationError](err)
+	if !ok {
+		t.Fatalf("want: %s() returns a *form.ValidationError; got: %v", route, err)
+	}
+	if diff := cmp.Diff(want, validationErr.Errors); diff != "" {
+		t.Errorf("%s() field errors returned diff (-want,+got):\n%s", route, diff)
+	}
+}
+
+// missingField returns the error of a required field that is missing.
+func missingField(name string) form.FieldError {
+	return form.FieldError{
+		Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
+	}
+}
+
+// checkRouteServerError checks that the route returned an *httperror.ServerError with the
+// status and the detail.
+func checkRouteServerError(t testing.TB, route string, err error, status int, detail string) {
+	t.Helper()
+	serverErr, ok := errors.AsType[*httperror.ServerError](err)
+	if !ok {
+		t.Fatalf("want: %s() returns a *httperror.ServerError; got: %v", route, err)
+	}
+	want := &httperror.ServerError{Status: status, Detail: detail}
+	if diff := cmp.Diff(want, serverErr); diff != "" {
+		t.Errorf("%s() error returned diff (-want,+got):\n%s", route, diff)
+	}
+}
+
+// checkInternalErrorText checks that the route returned an error with the text part, which gives a
+// 500: it is not an HTTP error and not a form error.
+func checkInternalErrorText(t testing.TB, route string, err error, part string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), part) {
+		t.Fatalf("want: %s() returns an error with %q; got: %v", route, part, err)
+	}
+	if errors.As(err, new(*httperror.ServerError)) || errors.As(err, new(*form.ValidationError)) {
+		t.Errorf("want: %s() returns an error that gives a 500; got: %#v", route, err)
+	}
+}
+
+// checkSessionCookie checks that w sets one cookie, a signed session with loggedIn.
+func checkSessionCookie(t testing.TB, route string, w *httptest.ResponseRecorder, loggedIn bool) {
+	t.Helper()
+	cookies := w.Header().Values("Set-Cookie")
+	if len(cookies) != 1 {
+		t.Fatalf("want: %s() sets one cookie; got: %q", route, cookies)
+	}
+	value, hasName := strings.CutPrefix(cookies[0], "session=")
+	value, hasAttributes := strings.CutSuffix(value, "; Path=/; SameSite=lax")
+	if !hasName || !hasAttributes {
+		t.Fatalf("want: %s() sets \"session=<token>; Path=/; SameSite=lax\"; got: %q",
+			route, cookies[0])
+	}
+	got, err := config.SessionSerializer.Loads(value, time.Hour)
+	if err != nil {
+		t.Fatalf("want: the cookie of %s() loads with no error; got: %v", route, err)
+	}
+	if diff := cmp.Diff(map[string]any{"is_logged_in": loggedIn}, got); diff != "" {
+		t.Errorf("%s() session returned diff (-want,+got):\n%s", route, diff)
+	}
+}
+
+func TestAdminActionsRefuseABodyThatDoesNotParse(t *testing.T) {
+	tests := []struct {
+		name  string
+		route func(*web.Server, http.ResponseWriter, *http.Request) error
+	}{
+		{"AdminActionsNew", (*web.Server).AdminActionsNew},
+		{"AdminActionsVote", (*web.Server).AdminActionsVote},
+		{"LoginValidation", (*web.Server).LoginValidation},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openWithPassword(t)
+			r := postRequest(newObjectPath, "multipart/form-data; boundary=b", strings.NewReader("x"))
+
+			_, err := serveRoute(t, tt.route, r)
+
+			checkRouteServerError(t, tt.name, err, http.StatusBadRequest,
+				"There was an error parsing the body")
+		})
+	}
+}
+
+// The errors and their order are those of FastAPI 0.78.0.
+func TestAdminActionsNewFormErrors(t *testing.T) {
+	openWithPassword(t)
+	fields := url.Values{"files": {"abc"}, "is_sensitive": {"maybe"}, "content": {"Hello"}}
+
+	_, err := serveRoute(t, (*web.Server).AdminActionsNew, formPost(newObjectPath, fields))
+
+	checkFieldErrors(t, "AdminActionsNew", err, []form.FieldError{
+		{
+			Loc:  []any{"body", "files", 0},
+			Msg:  "Expected UploadFile, received: <class 'str'>",
+			Type: "value_error",
+		},
+		missingField("redirect_url"),
+		{
+			Loc:  []any{"body", "is_sensitive"},
+			Msg:  "value could not be parsed to a boolean",
+			Type: "type_error.bool",
+		},
+		missingField("visibility"),
+	})
+	checkCommitted(t, newObjectsQuery)
+}
+
+func TestAdminActionsNewWithoutContent(t *testing.T) {
+	tests := []struct {
+		name           string
+		contentWarning string
+		wantDetail     string
+	}{
+		{"no content and no warning", "", "Error: object must have a content"},
+		{"a warning and no file", "spoiler", "Error: objec must have a content"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openWithPassword(t)
+			fields := newNoteFields(map[string]string{
+				"content": "", "content_warning": tt.contentWarning,
+			})
+
+			_, err := serveRoute(t, (*web.Server).AdminActionsNew, formPost(newObjectPath, fields))
+
+			checkRouteServerError(t, "AdminActionsNew", err, http.StatusUnprocessableEntity,
+				tt.wantDetail)
+			checkCommitted(t, newObjectsQuery)
+		})
+	}
+}
+
+// With no content and with a file, the content warning becomes the content, and the
+// object is sensitive. An empty upload counts as a file, and it is not saved.
+func TestAdminActionsNewContentWarningBecomesContent(t *testing.T) {
+	tests := []struct {
+		name            string
+		filename        string
+		wantAttachments []string
+	}{
+		{"file", "notes.txt", []string{"notes.txt alt=A note"}},
+		{"empty upload", "", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openWithPassword(t)
+			fields := newNoteFields(map[string]string{
+				"content": "", "content_warning": "spoiler", "alt_notes.txt": "A note",
+			})
+
+			w, err := serveRoute(t, (*web.Server).AdminActionsNew, uploadPost(t, fields, tt.filename))
+
+			checkNewObject(t, w, err)
+			checkCommitted(t, newObjectsQuery,
+				"Note visibility=PUBLIC source=spoiler summary=NULL sensitive=1 name=NULL inReplyTo=NULL")
+			checkCommitted(t, attachmentsQuery, tt.wantAttachments...)
+		})
+	}
+}
+
+// A file without a field "alt_<file name>" has no alternative text.
+func TestAdminActionsNewAttachments(t *testing.T) {
+	openWithPassword(t)
+	fields := newNoteFields(map[string]string{"alt_b.txt": "Second"})
+
+	w, err := serveRoute(t, (*web.Server).AdminActionsNew, uploadPost(t, fields, "a.txt", "b.txt"))
+
+	checkNewObject(t, w, err)
+	checkCommitted(t, attachmentsQuery, "a.txt alt=NULL", "b.txt alt=Second")
+}
+
+func TestAdminActionsNewObject(t *testing.T) {
+	tests := []struct {
+		name    string
+		changes map[string]string
+		want    string
+	}{
+		{
+			name: "note",
+			want: "Note visibility=PUBLIC source=Hello summary=NULL sensitive=0 name=NULL inReplyTo=NULL",
+		},
+		{
+			name:    "sensitive unlisted note",
+			changes: map[string]string{"is_sensitive": "on", "visibility": "UNLISTED"},
+			want:    "Note visibility=UNLISTED source=Hello summary=NULL sensitive=1 name=NULL inReplyTo=NULL",
+		},
+		{
+			name:    "a content warning makes the note sensitive",
+			changes: map[string]string{"content_warning": "spoiler", "is_sensitive": "false"},
+			want:    "Note visibility=PUBLIC source=Hello summary=spoiler sensitive=1 name=NULL inReplyTo=NULL",
+		},
+		{
+			name:    "reply",
+			changes: map[string]string{"in_reply_to": noteURL},
+			want: "Note visibility=PUBLIC source=Hello summary=NULL sensitive=0 name=NULL inReplyTo=" +
+				noteURL,
+		},
+		{
+			name:    "a name makes an article",
+			changes: map[string]string{"name": "Title"},
+			want:    "Article visibility=PUBLIC source=Hello summary=NULL sensitive=0 name=Title inReplyTo=NULL",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := openWithPassword(t)
+			fields := newNoteFields(tt.changes)
+			// The reply needs the object that it replies to.
+			if fields.Has("in_reply_to") {
+				replied := localNote()
+				replied.APContextColumn = new(baseURL + "/contexts/1")
+				replied.ObjectData["context"] = baseURL + "/contexts/1"
+				insertAndCommit(t, s, replied)
+			}
+
+			w, err := serveRoute(t, (*web.Server).AdminActionsNew, formPost(newObjectPath, fields))
+
+			checkNewObject(t, w, err)
+			checkCommitted(t,
+				strings.Replace(newObjectsQuery, "ORDER BY id",
+					"WHERE public_id != '"+notePublicID+"'", 1),
+				tt.want)
+		})
+	}
+}
+
+// A poll type makes a Question, also with a name. The empty answers and a fifth answer
+// are not used. The duration is in minutes.
+func TestAdminActionsNewQuestion(t *testing.T) {
+	openWithPassword(t)
+	fields := newNoteFields(map[string]string{
+		"poll_type": "oneOf", "name": "Title", "poll_duration": "5",
+		"poll_answer_1": "A", "poll_answer_2": "", "poll_answer_3": "C", "poll_answer_5": "E",
+	})
+
+	before := time.Now().Truncate(time.Microsecond)
+	w, err := serveRoute(t, (*web.Server).AdminActionsNew, formPost(newObjectPath, fields))
+	after := time.Now()
+
+	checkNewObject(t, w, err)
+	checkCommitted(t, newObjectsQuery,
+		"Question visibility=PUBLIC source=Hello summary=NULL sensitive=0 name=NULL inReplyTo=NULL")
+	checkCommitted(t,
+		`SELECT json_extract(answer.value, '$.name')
+			FROM outbox, json_each(outbox.ap_object, '$.oneOf') AS answer ORDER BY answer.key`,
+		"A", "C")
+	var endTime string
+	row := database.DB.QueryRowContext(context.Background(),
+		"SELECT json_extract(ap_object, '$.endTime') FROM outbox")
+	if err := row.Scan(&endTime); err != nil {
+		t.Fatalf("want: Row.Scan() of the endTime returns no error; got: %v", err)
+	}
+	got, err := time.Parse(time.RFC3339Nano, endTime)
+	if err != nil {
+		t.Fatalf("want: time.Parse(%q) returns no error; got: %v", endTime, err)
+	}
+	if got.Before(before.Add(5*time.Minute)) || got.After(after.Add(5*time.Minute)) {
+		t.Errorf("want: the endTime of AdminActionsNew() is 5 minutes after the request at %v; got: %v",
+			before, got)
+	}
+}
+
+func TestAdminActionsNewDefects(t *testing.T) {
+	poll := func(duration string) map[string]string {
+		return map[string]string{
+			"poll_type": "oneOf", "poll_answer_1": "A", "poll_answer_2": "B",
+			"poll_duration": duration,
+		}
+	}
+	tests := []struct {
+		name    string
+		changes map[string]string
+		wantErr string
+	}{
+		{"one answer", map[string]string{"poll_type": "oneOf", "poll_answer_1": "A"},
+			"at least 2 answers"},
+		{"no duration", poll(""), "parse the poll_duration"},
+		{"duration is not a number", poll("soon"), "parse the poll_duration"},
+		// The first number of minutes that a time.Duration cannot hold.
+		{"duration too large", poll("153722868"), "too large"},
+		{"unknown visibility", map[string]string{"visibility": "public"}, "unknown name"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openWithPassword(t)
+
+			_, err := serveRoute(t, (*web.Server).AdminActionsNew,
+				formPost(newObjectPath, newNoteFields(tt.changes)))
+
+			checkInternalErrorText(t, "AdminActionsNew", err, tt.wantErr)
+			checkCommitted(t, newObjectsQuery)
+		})
+	}
+}
+
+// openWithPoll is openWithPassword with a poll of a remote actor in the inbox.
+func openWithPoll(t testing.TB) {
+	t.Helper()
+	s := openWithPassword(t)
+	handle := "@alice@remote.example"
+	alice := &app.Actor{
+		APIDColumn: aliceID,
+		ActorObject: app.ActorObject{
+			"id": aliceID, "type": "Person", "inbox": aliceID + "/inbox",
+		},
+		APTypeColumn: "Person",
+		HandleColumn: &handle,
+	}
+	insertAndCommit(t, s, alice)
+	insertAndCommit(t, s, &app.InboxObject{
+		ActorID:             alice.ID,
+		Server:              "remote.example",
+		APActorIDColumn:     aliceID,
+		APTypeColumn:        "Question",
+		APIDColumn:          pollID,
+		APContextColumn:     new(pollID + "/context"),
+		APPublishedAtColumn: time.Date(2024, time.June, 1, 12, 0, 0, 0, time.UTC),
+		ObjectData:          app.ObjectData{"id": pollID, "type": "Question"},
+		VisibilityColumn:    app.VisibilityPublic,
+	})
+}
+
+const (
+	voteNamesQuery   = `SELECT json_extract(ap_object, '$.name') FROM outbox ORDER BY id`
+	votedColumnQuery = `SELECT voted_for_answers FROM inbox`
+	// votedAnswersQuery gives one row for each stored answer.
+	votedAnswersQuery = `SELECT answer.value
+		FROM inbox, json_each(inbox.voted_for_answers) AS answer ORDER BY answer.key`
+)
+
+func TestAdminActionsVote(t *testing.T) {
+	openWithPoll(t)
+	fields := url.Values{
+		"redirect_url": {"/admin/stream"}, "in_reply_to": {pollID}, "name": {"A", "B"},
+	}
+
+	w, err := serveRoute(t, (*web.Server).AdminActionsVote, formPost(votePath, fields))
+
+	checkRedirect(t, votePath, w, err, "/admin/stream")
+	checkCommitted(t, voteNamesQuery, "A", "B")
+	checkCommitted(t, votedAnswersQuery, "A", "B")
+}
+
+// The route gives an empty list, not nil, so the stored value is "[]" and not NULL.
+func TestAdminActionsVoteWithoutAnswers(t *testing.T) {
+	openWithPoll(t)
+	fields := url.Values{"redirect_url": {"/admin/stream"}, "in_reply_to": {pollID}}
+
+	_, err := serveRoute(t, (*web.Server).AdminActionsVote, formPost(votePath, fields))
+
+	checkInternalErrorText(t, "AdminActionsVote", err, "no vote on "+pollID)
+	checkCommitted(t, votedColumnQuery, "[]")
+}
+
+func TestAdminActionsVoteFormErrors(t *testing.T) {
+	openWithPassword(t)
+
+	_, err := serveRoute(t, (*web.Server).AdminActionsVote,
+		formPost(votePath, url.Values{"name": {"A"}}))
+
+	checkFieldErrors(t, "AdminActionsVote", err,
+		[]form.FieldError{missingField("redirect_url"), missingField("in_reply_to")})
+}
+
+func TestLogin(t *testing.T) {
+	t.Run("logged in", func(t *testing.T) {
+		openWithPassword(t)
+		login := func(s *web.Server, w http.ResponseWriter, r *http.Request) error {
+			r.AddCookie(sessionCookie(t, map[string]any{"is_logged_in": true}))
+			return s.Login(w, r)
+		}
+
+		w, err := adminGet(t, login, loginPath)
+
+		checkRedirect(t, loginPath, w, err, baseURL+"/admin/stream")
+	})
+
+	t.Run("logged out", func(t *testing.T) {
+		openWithPassword(t)
+		path := loginPath + "?redirect=/notes"
+
+		page := adminPage(t, (*web.Server).Login, path)
+
+		checkFragments(t, path, page, []string{`name="redirect" value="/notes"`}, nil)
+	})
+}
+
+// The refused page takes the redirect from the query and not from the form.
+func TestLoginValidationWrongPassword(t *testing.T) {
+	openWithPassword(t)
+	fields := url.Values{"password": {"wrong"}, "redirect": {"/from-form"}}
+
+	w, err := serveRoute(t, (*web.Server).LoginValidation,
+		formPost(loginPath+"?redirect=/from-query", fields))
+
+	if err != nil {
+		t.Fatalf("want: LoginValidation() returns no error; got: %v", err)
+	}
+	if w.Code != http.StatusForbidden {
+		t.Errorf("want: LoginValidation() answers the status 403; got: %d", w.Code)
+	}
+	for _, want := range []string{"Invalid password.", `name="redirect" value="/from-query"`} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("want: LoginValidation() gives a page with %q; got: %s", want, w.Body.String())
+		}
+	}
+	if cookies := w.Header().Values("Set-Cookie"); len(cookies) != 0 {
+		t.Errorf("want: LoginValidation() sets no cookie; got: %q", cookies)
+	}
+}
+
+func TestLoginValidationRightPassword(t *testing.T) {
+	tests := []struct {
+		name         string
+		redirect     string
+		wantLocation string
+	}{
+		{"redirect of the form", "/notes", "/notes"},
+		{"default redirect", "", baseURL + "/admin/stream"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openWithPassword(t)
+			fields := url.Values{"password": {testPassword}, "redirect": {tt.redirect}}
+
+			w, err := serveRoute(t, (*web.Server).LoginValidation, formPost(loginPath, fields))
+
+			checkRedirect(t, loginPath, w, err, tt.wantLocation)
+			checkSessionCookie(t, "LoginValidation", w, true)
+		})
+	}
+}
+
+func TestLoginValidationRefusals(t *testing.T) {
+	t.Run("no password", func(t *testing.T) {
+		openWithPassword(t)
+
+		_, err := serveRoute(t, (*web.Server).LoginValidation,
+			formPost(loginPath, url.Values{"redirect": {"/notes"}}))
+
+		checkFieldErrors(t, "LoginValidation", err, []form.FieldError{missingField("password")})
+	})
+
+	t.Run("invalid password hash", func(t *testing.T) {
+		openWithPassword(t)
+		config.Cfg.AdminPassword = "not a hash"
+
+		w, err := serveRoute(t, (*web.Server).LoginValidation,
+			formPost(loginPath, url.Values{"password": {testPassword}}))
+
+		checkInternalErrorText(t, "LoginValidation", err, "verify the password of the login")
+		if cookies := w.Header().Values("Set-Cookie"); len(cookies) != 0 {
+			t.Errorf("want: LoginValidation() sets no cookie; got: %q", cookies)
+		}
+	})
+}
+
+func TestLogout(t *testing.T) {
+	openWithPassword(t)
+
+	w, err := adminGet(t, (*web.Server).Logout, "/admin/logout")
+
+	checkRedirect(t, "/admin/logout", w, err, baseURL+"/")
+	checkSessionCookie(t, "Logout", w, false)
 }
