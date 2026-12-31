@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -1238,40 +1237,46 @@ func (s *Server) AdminProfile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// redirectAfterAction serves an action of the admin that takes one ID. It reads the
+// required form fields field and "redirect_url", in this order. Then it runs action with
+// the value of field, and redirects to "redirect_url" with the status 302.
+//
+// It returns the *httperror.ServerError of a body that does not parse, the
+// *form.ValidationError of a missing field, and the error of action.
+func redirectAfterAction(
+	w http.ResponseWriter, r *http.Request, field string,
+	action func(ctx context.Context, dbSession *database.Session, id string) error,
+) error {
+	fields := form.ParseFields(r)
+	id := fields.Required(field)
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of %s: %w", r.URL.Path, err)
+	}
+	if err := action(r.Context(), database.SessionFromContext(r.Context()), id); err != nil {
+		return fmt.Errorf("run %s for %s: %w", r.URL.Path, id, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
 // AdminActionsForceDelete serves POST /admin/actions/force_delete. It marks an inbox
 // object as deleted and undoes its side effects. It reads the form fields "ap_object_id"
 // and "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError
 // for a missing or empty field. It returns an *httperror.ServerError with the status 400
 // for a body that does not parse. It also returns an error when the inbox does not have
-// the object, and the errors of the database.
+// the object. It returns the errors of app.RevertSideEffectForDeletedObject and of the
+// database.
 func (s *Server) AdminActionsForceDelete(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/force_delete: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
 
 	apObjectToDelete, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
 	if err != nil {
@@ -1291,62 +1296,33 @@ func (s *Server) AdminActionsForceDelete(w http.ResponseWriter, r *http.Request)
 	}
 	apObjectToDelete.IsDeleted = true
 	if err := dbSession.Update(ctx, apObjectToDelete, "is_deleted"); err != nil {
-		return fmt.Errorf("mark %s as deleted: %w", apObjectID, err)
+		return fmt.Errorf("mark %s as deleted by the admin: %w", apObjectID, err)
 	}
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the forced delete of %s: %w", apObjectID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
 // AdminActionsForceDeleteWebmention serves POST /admin/actions/force_delete_webmention.
-// It marks a Webmention as deleted, counts again the object that it mentions, and deletes
-// its notifications. It reads the form fields "webmention_id", an integer, and
+// It marks a Webmention as deleted, and deletes its notifications. It counts again the
+// Webmentions, the likes, the shares or the replies of the object that it mentions. It reads the form fields "webmention_id", an integer, and
 // "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError for
 // a missing or empty field. It returns an *httperror.ServerError with the status 400 for
 // a body that does not parse. It also returns a *form.ValidationError for a webmention_id
 // that is not an integer. It returns an error when there is no such Webmention or it has
-// no outbox object, and the errors of the database.
+// no outbox object. It also returns the errors of handleWebmentionSideEffects, for example
+// for a Webmention without a type, and the errors of the database.
 func (s *Server) AdminActionsForceDeleteWebmention(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var webmentionID int64
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"webmention_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		switch {
-		case values[name] == "":
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		case name == "webmention_id":
-			// TODO(port): pydantic also accepts "1_0" as 10, and strconv refuses it.
-			var err error
-			webmentionID, err = strconv.ParseInt(strings.TrimSpace(values[name]), 10, 64)
-			if err != nil {
-				fieldErrors = append(fieldErrors, form.FieldError{
-					Loc:  []any{"body", name},
-					Msg:  "value is not a valid integer",
-					Type: "type_error.integer",
-				})
-			}
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
+	fields := form.ParseFields(r)
+	webmentionID := fields.RequiredInt("webmention_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/force_delete_webmention: %w", err)
 	}
 
 	webmention, err := app.GetWebmentionByID(ctx, dbSession, webmentionID)
@@ -1388,7 +1364,7 @@ func (s *Server) AdminActionsForceDeleteWebmention(w http.ResponseWriter, r *htt
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the forced delete of the Webmention %d: %w", webmentionID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1398,40 +1374,11 @@ func (s *Server) AdminActionsForceDeleteWebmention(w http.ResponseWriter, r *htt
 // *httperror.ServerError with the status 400 for a body that does not parse. It also
 // returns the errors of app.SendFollow.
 func (s *Server) AdminActionsFollow(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_actor_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apActorID := values["ap_actor_id"]
-
-	slog.InfoContext(ctx, "Following "+apActorID)
-	if err := app.SendFollow(ctx, dbSession, apActorID); err != nil {
-		return fmt.Errorf("send a Follow to %s: %w", apActorID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_actor_id",
+		func(ctx context.Context, dbSession *database.Session, apActorID string) error {
+			slog.InfoContext(ctx, "Following "+apActorID)
+			return app.SendFollow(ctx, dbSession, apActorID)
+		})
 }
 
 // AdminActionsBlock serves POST /admin/actions/block. It blocks an actor. It reads the
@@ -1440,39 +1387,7 @@ func (s *Server) AdminActionsFollow(w http.ResponseWriter, r *http.Request) erro
 // *httperror.ServerError with the status 400 for a body that does not parse. It also
 // returns the errors of app.SendBlock.
 func (s *Server) AdminActionsBlock(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_actor_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apActorID := values["ap_actor_id"]
-
-	if err := app.SendBlock(ctx, dbSession, apActorID); err != nil {
-		return fmt.Errorf("block the actor %s: %w", apActorID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_actor_id", app.SendBlock)
 }
 
 // AdminActionsUnblock serves POST /admin/actions/unblock. It removes the block of an
@@ -1481,40 +1396,11 @@ func (s *Server) AdminActionsBlock(w http.ResponseWriter, r *http.Request) error
 // returns an *httperror.ServerError with the status 400 for a body that does not parse.
 // It also returns the errors of app.SendUnblock.
 func (s *Server) AdminActionsUnblock(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_actor_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apActorID := values["ap_actor_id"]
-
-	slog.InfoContext(ctx, "Unblocking "+apActorID)
-	if err := app.SendUnblock(ctx, dbSession, apActorID); err != nil {
-		return fmt.Errorf("unblock the actor %s: %w", apActorID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_actor_id",
+		func(ctx context.Context, dbSession *database.Session, apActorID string) error {
+			slog.InfoContext(ctx, "Unblocking "+apActorID)
+			return app.SendUnblock(ctx, dbSession, apActorID)
+		})
 }
 
 // AdminActionsHideAnnounces serves POST /admin/actions/hide_announces. It hides the
@@ -1527,30 +1413,12 @@ func (s *Server) AdminActionsHideAnnounces(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apActorID := fields.Required("ap_actor_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/hide_announces: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_actor_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apActorID := values["ap_actor_id"]
 
 	actor, err := app.FetchActor(ctx, dbSession, apActorID, true)
 	if err != nil {
@@ -1563,7 +1431,7 @@ func (s *Server) AdminActionsHideAnnounces(w http.ResponseWriter, r *http.Reques
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the hide of the shares of %s: %w", apActorID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1577,30 +1445,12 @@ func (s *Server) AdminActionsShowAnnounces(w http.ResponseWriter, r *http.Reques
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apActorID := fields.Required("ap_actor_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/show_announces: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_actor_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apActorID := values["ap_actor_id"]
 
 	actor, err := app.FetchActor(ctx, dbSession, apActorID, true)
 	if err != nil {
@@ -1613,7 +1463,7 @@ func (s *Server) AdminActionsShowAnnounces(w http.ResponseWriter, r *http.Reques
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the show of the shares of %s: %w", apActorID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1623,39 +1473,7 @@ func (s *Server) AdminActionsShowAnnounces(w http.ResponseWriter, r *http.Reques
 // field. It returns an *httperror.ServerError with the status 400 for a body that does
 // not parse. It also returns the errors of app.SendDelete.
 func (s *Server) AdminActionsDelete(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
-
-	if err := app.SendDelete(ctx, dbSession, apObjectID); err != nil {
-		return fmt.Errorf("delete the object %s: %w", apObjectID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_object_id", app.SendDelete)
 }
 
 // AdminActionsAcceptIncomingFollow serves POST /admin/actions/accept_incoming_follow. It
@@ -1669,48 +1487,18 @@ func (s *Server) AdminActionsAcceptIncomingFollow(w http.ResponseWriter, r *http
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var notificationID int64
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"notification_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		switch {
-		case values[name] == "":
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		case name == "notification_id":
-			// TODO(port): pydantic also accepts "1_0" as 10, and strconv refuses it.
-			var err error
-			notificationID, err = strconv.ParseInt(strings.TrimSpace(values[name]), 10, 64)
-			if err != nil {
-				fieldErrors = append(fieldErrors, form.FieldError{
-					Loc:  []any{"body", name},
-					Msg:  "value is not a valid integer",
-					Type: "type_error.integer",
-				})
-			}
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
+	fields := form.ParseFields(r)
+	notificationID := fields.RequiredInt("notification_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/accept_incoming_follow: %w", err)
 	}
 
 	if err := app.SendAccept(ctx, dbSession, notificationID); err != nil {
 		return fmt.Errorf("accept the follow request of the notification %d: %w",
 			notificationID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1725,48 +1513,18 @@ func (s *Server) AdminActionsRejectIncomingFollow(w http.ResponseWriter, r *http
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var notificationID int64
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"notification_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		switch {
-		case values[name] == "":
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		case name == "notification_id":
-			// TODO(port): pydantic also accepts "1_0" as 10, and strconv refuses it.
-			var err error
-			notificationID, err = strconv.ParseInt(strings.TrimSpace(values[name]), 10, 64)
-			if err != nil {
-				fieldErrors = append(fieldErrors, form.FieldError{
-					Loc:  []any{"body", name},
-					Msg:  "value is not a valid integer",
-					Type: "type_error.integer",
-				})
-			}
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
+	fields := form.ParseFields(r)
+	notificationID := fields.RequiredInt("notification_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/reject_incoming_follow: %w", err)
 	}
 
 	if err := app.SendReject(ctx, dbSession, notificationID); err != nil {
 		return fmt.Errorf("reject the follow request of the notification %d: %w",
 			notificationID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1776,39 +1534,7 @@ func (s *Server) AdminActionsRejectIncomingFollow(w http.ResponseWriter, r *http
 // *httperror.ServerError with the status 400 for a body that does not parse. It also
 // returns the errors of app.SendLike.
 func (s *Server) AdminActionsLike(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
-
-	if err := app.SendLike(ctx, dbSession, apObjectID); err != nil {
-		return fmt.Errorf("like the object %s: %w", apObjectID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_object_id", app.SendLike)
 }
 
 // AdminActionsUndo serves POST /admin/actions/undo. It undoes a Follow, Like, Announce or
@@ -1817,39 +1543,7 @@ func (s *Server) AdminActionsLike(w http.ResponseWriter, r *http.Request) error 
 // returns an *httperror.ServerError with the status 400 for a body that does not parse.
 // It also returns the errors of app.SendUndo.
 func (s *Server) AdminActionsUndo(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
-
-	if err := app.SendUndo(ctx, dbSession, apObjectID); err != nil {
-		return fmt.Errorf("undo the activity %s: %w", apObjectID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_object_id", app.SendUndo)
 }
 
 // AdminActionsAnnounce serves POST /admin/actions/announce. It shares an object with the
@@ -1858,39 +1552,7 @@ func (s *Server) AdminActionsUndo(w http.ResponseWriter, r *http.Request) error 
 // returns an *httperror.ServerError with the status 400 for a body that does not parse.
 // It also returns the errors of app.SendAnnounce.
 func (s *Server) AdminActionsAnnounce(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	dbSession := database.SessionFromContext(ctx)
-
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
-	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
-
-	if err := app.SendAnnounce(ctx, dbSession, apObjectID); err != nil {
-		return fmt.Errorf("share the object %s: %w", apObjectID, err)
-	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
-	return nil
+	return redirectAfterAction(w, r, "ap_object_id", app.SendAnnounce)
 }
 
 // AdminActionsBookmark serves POST /admin/actions/bookmark. It bookmarks an object. When
@@ -1903,30 +1565,12 @@ func (s *Server) AdminActionsBookmark(w http.ResponseWriter, r *http.Request) er
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/bookmark: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
 
 	inboxObject, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
 	if err != nil {
@@ -1950,7 +1594,7 @@ func (s *Server) AdminActionsBookmark(w http.ResponseWriter, r *http.Request) er
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the bookmark of %s: %w", apObjectID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -1964,30 +1608,12 @@ func (s *Server) AdminActionsUnbookmark(w http.ResponseWriter, r *http.Request) 
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/unbookmark: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
 
 	inboxObject, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
 	if err != nil {
@@ -2004,7 +1630,7 @@ func (s *Server) AdminActionsUnbookmark(w http.ResponseWriter, r *http.Request) 
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the unbookmark of %s: %w", apObjectID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -2018,30 +1644,12 @@ func (s *Server) AdminActionsPin(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/pin: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
 
 	outboxObject, err := app.GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
 	if err != nil {
@@ -2058,7 +1666,7 @@ func (s *Server) AdminActionsPin(w http.ResponseWriter, r *http.Request) error {
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the pin of %s: %w", apObjectID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
@@ -2072,30 +1680,12 @@ func (s *Server) AdminActionsUnpin(w http.ResponseWriter, r *http.Request) error
 	ctx := r.Context()
 	dbSession := database.SessionFromContext(ctx)
 
-	parseErr := r.ParseMultipartForm(form.MaxMemory)
-	if parseErr != nil && !errors.Is(parseErr, http.ErrNotMultipart) {
-		return &httperror.ServerError{
-			Status: http.StatusBadRequest,
-			Detail: "There was an error parsing the body",
-		}
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/unpin: %w", err)
 	}
-	values := map[string]string{}
-	var fieldErrors []form.FieldError
-	for _, name := range []string{"ap_object_id", "redirect_url"} {
-		// A repeated field gives its last value, as in Starlette.
-		if all := r.PostForm[name]; len(all) > 0 {
-			values[name] = all[len(all)-1]
-		}
-		if values[name] == "" {
-			fieldErrors = append(fieldErrors, form.FieldError{
-				Loc: []any{"body", name}, Msg: "field required", Type: "value_error.missing",
-			})
-		}
-	}
-	if len(fieldErrors) > 0 {
-		return &form.ValidationError{Errors: fieldErrors}
-	}
-	apObjectID := values["ap_object_id"]
 
 	outboxObject, err := app.GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
 	if err != nil {
@@ -2112,8 +1702,8 @@ func (s *Server) AdminActionsUnpin(w http.ResponseWriter, r *http.Request) error
 	if err := dbSession.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the unpin of %s: %w", apObjectID, err)
 	}
-	response.Redirect(w, values["redirect_url"], http.StatusFound)
+	response.Redirect(w, redirectURL, http.StatusFound)
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=0
