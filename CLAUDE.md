@@ -69,3 +69,10 @@ Python original until parity (`docs/adr/0009-translate-one-to-one-before-refacto
    ledger and its conventions are defined in
    `docs/adr/0001-record-architecture-decisions.md`. Translation rules belong in
    `migration/RULEBOOK.md`, which may cite ADRs.
+8. **Fill the cost log only with `migration/scripts/session_cost.py`.** At each gate,
+   append the line `name<TAB>time<TAB>0<TAB>0<TAB>0<TAB>models` to
+   `migration/cost-log.tsv`, with the time of the gate in UTC. Then run
+   `python3 -I migration/scripts/session_cost.py ~/.claude/projects/<project>/<session-id> migration/cost-log.tsv`
+   and copy the minutes, the tokens and the subagents of that line from the output. The
+   window of a gate starts at the gate before it. Do not write a script of your own for
+   the cost (deviation D6 in the rulebook).

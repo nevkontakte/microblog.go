@@ -79,6 +79,6 @@ points:
 - **Done:** 10,575 of 16,471 lines of the original (64%). This batch adds 361 lines.
 - **Next (batch 24):** the admin pages: the eight `admin_*.html` files and
   `notifications.html` (about 420 lines), after your review of this stack.
-- **Cost:** about $20 in 16 active minutes, with 16 subagents: $9.21 on Opus and $11.19 on
-  Sonnet (line `3-batch23` of `migration/cost-log.tsv`). I calculated it from the token
-  counts of the transcripts, with the list prices and the price of a one-hour cache write.
+- **Cost:** about $25 in 40 active minutes, with 16 subagents: $16.64 on Opus and $8.59 on
+  Sonnet (line `3-batch23` of `migration/cost-log.tsv`). I calculated it with
+  `migration/scripts/session_cost.py`.

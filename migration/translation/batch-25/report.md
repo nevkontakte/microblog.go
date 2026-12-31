@@ -91,5 +91,4 @@ after batch 24, with the new rule "Responses" (ADR 0084).
 - **Cost:** about $72 in 150 active minutes, with 25 subagents: $54.80 on Opus and $17.15
   on Sonnet (line `3-batch25` of `migration/cost-log.tsv`). The cost includes the reviews
   of this stack up to 2026-12-31 20:30 UTC, and the work on #182 and #183 that the reviews
-  asked for. I calculated it from the token counts of the transcripts, with the list
-  prices and the price of a one-hour cache write.
+  asked for. I calculated it with `migration/scripts/session_cost.py`.
