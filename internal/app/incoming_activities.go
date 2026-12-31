@@ -48,8 +48,9 @@ func incomingActivityDest(a *IncomingActivity) []any {
 // the APID is the hash of the JSON-LD document. Such an object without "@context" is
 // dropped: the function then returns nil and no error.
 //
-// It returns an error in these cases: rawObject has an "id" but no usable "type", the "id"
-// is not usable, or the hash fails. It also returns the errors of the database.
+// It returns an error when rawObject has an "id" but no "type" or an empty list of types.
+// It also returns an error when the "id" is not usable or the hash fails, and the errors
+// of the database.
 func NewAPIncomingActivity(
 	ctx context.Context, dbSession *database.Session, httpsigInfo HTTPSigInfo,
 	rawObject RawObject,
@@ -59,11 +60,17 @@ func NewAPIncomingActivity(
 	if hasID {
 		// BUG(port): an object with an "id" and no "type", or an empty list of types,
 		// makes the original fail with a 500.
-		apType, err := ObjectData(rawObject).APType()
-		if err != nil {
-			return nil, fmt.Errorf("read the type of the received object: %w", err)
+		rawType, ok := rawObject["type"]
+		if !ok {
+			return nil, fmt.Errorf("no type in the received object %v", rawObject)
 		}
-		isActor = slices.Contains(ActorTypes, apType)
+		types := AsList(rawType)
+		if len(types) == 0 {
+			return nil, fmt.Errorf("empty type list in the received object %v", rawObject)
+		}
+		// A first type that is not a string is not an actor, as in the original.
+		apType, isString := types[0].(string)
+		isActor = isString && slices.Contains(ActorTypes, apType)
 	}
 
 	var apID string
@@ -114,25 +121,25 @@ func incomingExpBackoff(tries int64) time.Time {
 	return datetime.Now().Add(backoff)
 }
 
-// setIncomingNextTry plans the next try of the received activity outgoingActivity, at
+// setIncomingNextTry plans the next try of the received activity incomingActivity, at
 // nextTry, or with incomingExpBackoff when nextTry is nil. When the tries reach
 // incomingMaxRetries, it sets IsErrored and no next try. It does not write to the
 // database. It panics when the activity has no tries.
-func setIncomingNextTry(outgoingActivity *IncomingActivity, nextTry *time.Time) {
-	if outgoingActivity.Tries == 0 {
+func setIncomingNextTry(incomingActivity *IncomingActivity, nextTry *time.Time) {
+	if incomingActivity.Tries == 0 {
 		panic("Should never happen")
 	}
 
-	if outgoingActivity.Tries >= incomingMaxRetries {
-		outgoingActivity.IsErrored = true
-		outgoingActivity.NextTry = nil
+	if incomingActivity.Tries >= incomingMaxRetries {
+		incomingActivity.IsErrored = true
+		incomingActivity.NextTry = nil
 		return
 	}
 	if nextTry == nil {
-		backoff := incomingExpBackoff(outgoingActivity.Tries)
+		backoff := incomingExpBackoff(incomingActivity.Tries)
 		nextTry = &backoff
 	}
-	outgoingActivity.NextTry = nextTry
+	incomingActivity.NextTry = nextTry
 }
 
 // FetchNextIncomingActivity returns the next received activity to process. Of the due
@@ -199,6 +206,8 @@ func ProcessNextIncomingActivity(
 
 	// The columns that the result of the save changes.
 	var changed []string
+	// BUG(port): a row without an object or a sender keeps its next try. So the worker
+	// takes it again after each pause, and the later rows wait.
 	if len(nextActivity.APObject) > 0 && nextActivity.SentByAPActorID != nil &&
 		*nextActivity.SentByAPActorID != "" {
 		saveCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
@@ -206,8 +215,9 @@ func ProcessNextIncomingActivity(
 
 		// The try block of the original. It is a function literal because recover needs
 		// a deferred call that covers the save only. The begin_nested of the original has
-		// no Go form: SaveToInbox commits on success, and each except block rolls back
-		// the whole transaction.
+		// no Go form, because each except block rolls back the whole transaction. On
+		// success, SaveToInbox commits, or the commit at the end does it for a dropped
+		// activity.
 		var panicStack []byte
 		err := func() (err error) {
 			defer func() {
@@ -228,24 +238,13 @@ func ProcessNextIncomingActivity(
 		// A cancellation goes back unchanged (rulebook §2, "Cancellation").
 		case err != nil && ctx.Err() != nil:
 			return err
-		case err != nil && errors.Is(saveCtx.Err(), context.DeadlineExceeded):
-			slog.ErrorContext(ctx, "Activity took too long to process")
-			dbSession.Rollback(ctx)
-			refreshErr := dbSession.QueryRow(ctx, incomingActivityDest(nextActivity),
-				selectIncomingActivity+"WHERE incoming_activity.id = ?", nextActivity.ID)
-			if refreshErr != nil {
-				return fmt.Errorf("refresh the incoming activity %d after the time limit: %w",
-					nextActivity.ID, refreshErr)
-			}
-			errorText := err.Error()
-			if panicStack != nil {
-				errorText += "\n" + string(panicStack)
-			}
-			nextActivity.Error = &errorText
-			setIncomingNextTry(nextActivity, nil)
-			changed = []string{"error", "is_errored", "next_try"}
 		case err != nil:
-			slog.ErrorContext(ctx, "Failed", "err", err)
+			// The two except blocks of the original differ only in the log line.
+			if errors.Is(saveCtx.Err(), context.DeadlineExceeded) {
+				slog.ErrorContext(ctx, "Activity took too long to process")
+			} else {
+				slog.ErrorContext(ctx, "Failed", "err", err)
+			}
 			dbSession.Rollback(ctx)
 			refreshErr := dbSession.QueryRow(ctx, incomingActivityDest(nextActivity),
 				selectIncomingActivity+"WHERE incoming_activity.id = ?", nextActivity.ID)
@@ -306,8 +305,8 @@ func (w *IncomingActivityWorker) GetNextMessage(
 	return nextActivity, nil
 }
 
-// LoopIncomingActivities runs an IncomingActivityWorker until ctx is done or the worker
-// fails. It returns the errors of workers.RunForever.
+// LoopIncomingActivities runs an IncomingActivityWorker until the caller cancels ctx or
+// the worker fails. It returns the errors of workers.RunForever.
 func LoopIncomingActivities(ctx context.Context) error {
 	if err := workers.RunForever[IncomingActivity](ctx, &IncomingActivityWorker{}); err != nil {
 		return fmt.Errorf("run the worker of the incoming activities: %w", err)
