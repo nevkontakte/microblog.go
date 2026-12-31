@@ -51,7 +51,7 @@ type Server struct {
 // otherwise. t.Cleanup closes the server and turns config.Debug off. Tests that use New
 // must not run in parallel.
 //
-// TODO(port): config.Debug is global state (STYLE.md 2.4). After parity, give CheckURL
+// TODO(post-parity): config.Debug is global state (STYLE.md 2.4). Give CheckURL
 // the setting as an argument, so that the tests can run in parallel.
 func New(t testing.TB, routes map[string]Response) *Server {
 	t.Helper()

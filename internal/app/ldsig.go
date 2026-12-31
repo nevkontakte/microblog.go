@@ -28,7 +28,7 @@ import (
 // fetches them from the web (ADR 0071). A test can set a loader that does not use the
 // network.
 //
-// TODO(port): global state from the original (set_document_loader), for a change after parity.
+// TODO(post-parity): global state from the original (set_document_loader).
 var documentLoader ld.DocumentLoader = networkLoader{}
 
 // networkLoader is the port of _loader and of PyLD's requests_document_loader.
@@ -37,7 +37,7 @@ var documentLoader ld.DocumentLoader = networkLoader{}
 // port. That loader also reads a local file for a URL that is not http or https, sends a
 // different Accept header and refuses each status other than 200.
 //
-// TODO(port): after parity, fall back to a durable cache or to embedded copies of the
+// TODO(post-parity): fall back to a durable cache or to embedded copies of the
 // contexts when the source of a context is down.
 type networkLoader struct{}
 
@@ -245,4 +245,4 @@ func GenerateSignature(doc RawObject, k *key.Key) error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0

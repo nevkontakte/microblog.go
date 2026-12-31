@@ -284,7 +284,7 @@ func WebmentionReplyFromWebmention(webmention *Webmention) (*WebmentionReply, er
 		return nil, fmt.Errorf("read the microformats of webmention id=%d for a reply: they are NULL",
 			webmention.ID)
 	}
-	// TODO(port): after parity, give Webmention a typed form of its microformats, so that
+	// TODO(post-parity): give Webmention a typed form of its microformats, so that
 	// each caller does not parse the untyped maps again.
 	var items []any
 	if value, present := webmention.SourceMicroformats["items"]; present {
@@ -385,4 +385,4 @@ func WebmentionReplyFromWebmention(webmention *Webmention) (*WebmentionReply, er
 	return nil, nil
 }
 
-// PORT STATUS: confidence=high todos=1
+// PORT STATUS: confidence=high todos=0

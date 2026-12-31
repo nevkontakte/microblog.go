@@ -20,7 +20,7 @@ import (
 // Worker processes the messages of one queue. T is the row struct of the queue.
 // RunForever gives the same session to each method.
 //
-// TODO(port): after parity, refactor the Worker interface. For example, a worker can keep
+// TODO(post-parity): refactor the Worker interface. For example, a worker can keep
 // its session, in place of a session argument on each method.
 type Worker[T any] interface {
 	// ProcessMessage processes one message of the queue. An error stops the worker.
@@ -41,7 +41,7 @@ func (BaseWorker) Startup(ctx context.Context, session *database.Session) error 
 	return nil
 }
 
-// TODO(port): after parity, refactor mainLoop and RunForever when the uses of the workers
+// TODO(post-parity): refactor mainLoop and RunForever when the uses of the workers
 // are clear. They are functions and not methods, because a Go interface has no method
 // bodies.
 
@@ -150,4 +150,4 @@ func RunForever[T any](ctx context.Context, w Worker[T]) error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0

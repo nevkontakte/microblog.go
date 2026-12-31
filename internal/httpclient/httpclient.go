@@ -55,7 +55,7 @@ type Client struct {
 // the variables when NewClient makes it, as httpx does. httpx also reads ALL_PROXY, and
 // httpproxy.FromEnvironment does not. No test of the port sets it (ADR 0038).
 //
-// TODO(port): take an options struct after parity, so that a call names each value in place
+// TODO(post-parity): take an options struct, so that a call names each value in place
 // of two booleans in a row.
 func NewClient(timeout time.Duration, retries int, followRedirects bool, useEnvProxy bool) *Client {
 	dialer := &net.Dialer{Timeout: timeout}
@@ -366,7 +366,7 @@ func (r *Response) IsSuccess() bool {
 // RaiseForStatus is `Response.raise_for_status`. It returns a ClientError when the status is
 // not 2xx.
 //
-// TODO(port): rename to ErrorForStatus after parity. Go does not raise.
+// TODO(post-parity): rename to ErrorForStatus. Go does not raise.
 func (r *Response) RaiseForStatus() error {
 	if !r.IsSuccess() {
 		return &ClientError{Response: r}
@@ -397,7 +397,7 @@ func (r *Response) Links() []Link {
 	// Parsing each header alone differs on bad input: an empty header adds a link with an
 	// empty key here.
 	//
-	// TODO(port): after parity, parse the header as RFC 8288 says, one header at a time.
+	// TODO(post-parity): parse the header as RFC 8288 says, one header at a time.
 	// httpx also splits a link at ", <" in a quoted value.
 	header := strings.Trim(strings.Join(r.Header.Values("Link"), ", "), ` '"`)
 	if header == "" {
@@ -522,4 +522,4 @@ func IsHTTPError(err error) bool {
 	return errors.As(err, new(*ClientError)) || errors.As(err, new(*url.Error))
 }
 
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=0

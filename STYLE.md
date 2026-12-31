@@ -62,7 +62,7 @@ code, for example "template" for a copy of a database.
 **2.3. Put a function in the file where it belongs logically.**
 
 **2.4. Do not add global state.** Pass a dependency as an argument. Global state that the
-port keeps from the original gets a `TODO(port):` comment, for a change after parity.
+port keeps from the original gets a `TODO(post-parity):` comment (rulebook §3).
 
 **2.5. Write a query inline where only one call uses it.** Then the reader sees the SQL at
 the call, and does not look for it. When several calls use one query, declare the query in

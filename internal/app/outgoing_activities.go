@@ -35,13 +35,13 @@ const maxRetries = 16
 
 // ldSigCache holds the payloads that have an LD signature, by their "id".
 //
-// TODO(port): global state from the original (_LD_SIG_CACHE), for a change after parity.
+// TODO(post-parity): global state from the original (_LD_SIG_CACHE).
 var ldSigCache = ttlcache.New[string, RawObject](5, 5*time.Minute, time.Now)
 
 // outgoingKey is the key of the local actor that makes the LD signatures (k in the
 // original). InitOutgoingActivities sets it.
 //
-// TODO(port): global state from the original (k), for a change after parity.
+// TODO(post-parity): global state from the original (k).
 var outgoingKey *key.Key
 
 // InitOutgoingActivities loads the key of the local actor from config.KeyPath. Call it
@@ -545,4 +545,4 @@ func LoopOutgoingActivities(ctx context.Context) error {
 	return nil
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=0

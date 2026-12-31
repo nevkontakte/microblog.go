@@ -26,7 +26,8 @@ This file states rules. The ADRs in `docs/adr/` give the reasons. The gap invent
 - **A row:** one line of the gap inventory. It describes one site.
 - **The owner:** the person who approves amendments, ADRs and pull requests.
 - **The judge:** the program in `internal/judge`. It compares the port with the original.
-- **A marker:** one of the comments `TODO(port):`, `PERF(port):` and `BUG(port):` (§3).
+- **A marker:** one of the comments `TODO(port):`, `TODO(post-parity):`, `PERF(port):` and
+  `BUG(port):` (§3).
 - **The handler wrapper:** the function in `internal/web` that runs a handler and writes
   the error that the handler returns (§2, "HTTP").
 - **The recover layer:** the outermost HTTP middleware. It recovers a panic and writes a
@@ -868,8 +869,20 @@ The port needs no `unsafe`. Dynamic data is the only escape hatch.
   ActivityPub) → return an error, also when the original accepts the value. It needs no
   marker. When the spec allows a type that the original does not handle, apply the BUG
   rule.
-- Each deferred decision has a marker: `TODO(port):`, `PERF(port):` or `BUG(port):`. Write
-  the marker exactly so, because later steps search for it.
+- Each deferred decision has one of these markers. Write the marker exactly so, because
+  later steps search for it.
+  - `TODO(port):` work that the port must do before parity. Examples are an open question
+    of the UNKNOWN rule and a difference from the original that no ADR approves. Other
+    examples are a declaration without its body, and a test that waits for a function that
+    is not translated. The `todos` count of the `PORT STATUS` line counts only this marker
+    (§6).
+  - `TODO(post-parity):` a change after parity, such as a refactor, a new type or the
+    removal of global state. The code is correct for parity without the change. When the
+    change needs more than the comment can hold, the comment points to a note in
+    `migration/post-parity/`.
+  - `BUG(port):` a defect of the original that the port keeps (the BUG rule, §2).
+  - `PERF(port):` a slow translation, with the fast version (§0).
+- Do not write "after parity" in a `TODO(port):`. Such a change gets `TODO(post-parity):`.
 
 ## 4. Files, order and names
 

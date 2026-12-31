@@ -54,7 +54,7 @@ import (
 //
 // It returns an error when the output of the module does not encode as JSON.
 //
-// TODO(port): after parity, remove this layer and use the output of the module, which
+// TODO(post-parity): remove this layer and use the output of the module, which
 // follows the current spec, as the owner asked in the review of #127. The readers of the
 // output (webmentions, facepile, lookup) must then accept it, and the rows of
 // webmention.source_microformats that have the mf2py form need a one-time conversion, or
@@ -275,4 +275,4 @@ func attrOK(n *html.Node, name string) (string, bool) {
 	return "", false
 }
 
-// PORT STATUS: confidence=medium todos=2
+// PORT STATUS: confidence=medium todos=1

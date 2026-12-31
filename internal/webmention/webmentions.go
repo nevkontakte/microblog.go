@@ -61,7 +61,7 @@ func findEndpoint(ctx context.Context, url string) (string, bool, error) {
 	// html5lib parses the content of <noscript> as elements, so scripting is off. Parsing a
 	// string cannot fail.
 	//
-	// TODO(port): after parity, list all the uses of HTML parsing in the app, and make a
+	// TODO(post-parity): list all the uses of HTML parsing in the app, and make a
 	// helper package that expresses them more clearly.
 	doc, _ := html.ParseWithOptions(strings.NewReader(resp.Text()), html.ParseOptionEnableScripting(false))
 	// Descendants walks the tree in document order, as bs4's find_all does.
@@ -104,7 +104,7 @@ func attr(n *html.Node, key string) (string, bool) {
 // redirect, as the original does. The original also fails tests 15 and 22, which the port
 // passes (ADR 0048).
 //
-// TODO(port): after parity, resolve the endpoint against the URL after the redirects, to
+// TODO(post-parity): resolve the endpoint against the URL after the redirects, to
 // pass test 23. First consider the security of that URL: CheckURL checks only the URL that
 // the caller gives, not the targets of the redirects.
 func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error) {
@@ -119,7 +119,7 @@ func DiscoverWebmentionEndpoint(ctx context.Context, url string) (string, error)
 	if !ok {
 		return "", nil
 	}
-	// TODO(port): after parity, consider checking the safety of each URL in
+	// TODO(post-parity): consider checking the safety of each URL in
 	// httpclient.Client by default. Or add an UntrustedURL type that wraps a URL, so that
 	// code that expects a trusted URL cannot take it by accident.
 	if err := urlcheck.CheckURL(ctx, wurl); err != nil {
@@ -246,4 +246,4 @@ func FromMicroformats(items []map[string]any, url string) (*Webmention, error) {
 	return nil, nil
 }
 
-// PORT STATUS: confidence=medium todos=3
+// PORT STATUS: confidence=medium todos=0

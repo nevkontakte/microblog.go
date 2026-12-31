@@ -35,7 +35,7 @@ import (
 
 // UploadDir is the directory of the uploaded files. InitUploads sets it.
 //
-// TODO(port): global state from the original (UPLOAD_DIR), for a change after parity.
+// TODO(post-parity): global state from the original (UPLOAD_DIR).
 var UploadDir string
 
 // InitUploads calculates the values that app/uploads.py calculates at import time. Call
@@ -160,15 +160,15 @@ func SaveUpload(ctx context.Context, dbSession *database.Session, f *multipart.F
 		case "tiff":
 			err = tiff.Encode(&encoded, encodedImage, nil)
 		default:
-			// TODO(port): Pillow reads and writes more formats (for example ICO). After
-			// parity, check which formats the uploads of a live instance have. Then accept
+			// TODO(post-parity): Pillow reads and writes more formats (for example ICO).
+			// Check which formats the uploads of a live instance have. Then accept
 			// them, convert other formats to a chosen set, or store the file as it is.
 			err = fmt.Errorf("no encoder for the format %q", format)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("encode the image %q: %w", f.Filename, err)
 		}
-		// TODO(port): after parity, write each file of SaveUpload with a stricter mode,
+		// TODO(post-parity): write each file of SaveUpload with a stricter mode,
 		// such as 0o644. The original makes its files with 0o666 less the umask, as the
 		// port does.
 		if err := os.WriteFile(destFilename, encoded.Bytes(), 0o666); err != nil {
@@ -266,4 +266,4 @@ func UploadToAttachment(upload *Upload, filename string, altText string) RawObje
 	return attachment
 }
 
-// PORT STATUS: confidence=medium todos=4
+// PORT STATUS: confidence=medium todos=1

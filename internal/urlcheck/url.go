@@ -71,7 +71,7 @@ type addrKey struct {
 // The caches that @functools.lru_cache makes for _getaddrinfo and check_url, with the same
 // sizes.
 //
-// TODO(port): after parity, give the caches to the caller instead of keeping them global.
+// TODO(post-parity): give the caches to the caller instead of keeping them global.
 var (
 	addrCache = lru.New[addrKey, netip.Addr](256)
 	urlCache  = lru.New[string, struct{}](512)
@@ -234,4 +234,4 @@ func IsHostnameBlocked(hostname string) bool {
 	}
 }
 
-// PORT STATUS: confidence=medium todos=1
+// PORT STATUS: confidence=medium todos=0
