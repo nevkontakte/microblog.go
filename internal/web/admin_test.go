@@ -2060,3 +2060,538 @@ func TestAdminProfileBadCursor(t *testing.T) {
 
 	checkInternalError(t, "AdminProfile", err)
 }
+
+// Tests of the actions, from AdminActionsForceDelete to AdminActionsUnpin.
+
+const (
+	testDomainAliceID    = "https://remote.test/users/alice"
+	testDomainAliceInbox = testDomainAliceID + "/inbox"
+	testDomainNoteID     = "https://remote.test/notes/1"
+	followActivityID     = "https://remote.test/activities/follow"
+	likeActivityID       = "https://remote.test/activities/like"
+	actionRedirectURL    = "/admin/inbox"
+)
+
+// The queries give one text for each row, so that a test compares whole rows.
+const (
+	actionOutboxQuery = `SELECT ap_type || ' deleted=' || is_deleted || ' pinned=' || is_pinned ||
+		' object=' || ifnull(activity_object_ap_id, 'NULL') FROM outbox ORDER BY id`
+	deliveriesQuery = `SELECT o.ap_type || ' -> ' || d.recipient FROM outgoing_activity d
+		JOIN outbox o ON o.id = d.outbox_object_id ORDER BY d.id`
+	inboxStateQuery = `SELECT ap_id || ' deleted=' || is_deleted || ' bookmarked=' || is_bookmarked ||
+		' liked=' || ifnull((SELECT ap_type FROM outbox
+			WHERE outbox.ap_id = inbox.liked_via_outbox_object_ap_id), 'NULL') ||
+		' announced=' || ifnull((SELECT ap_type FROM outbox
+			WHERE outbox.ap_id = inbox.announced_via_outbox_object_ap_id), 'NULL')
+		FROM inbox ORDER BY id`
+	actorFlagsQuery = `SELECT 'blocked=' || is_blocked || ' hidden=' ||
+		are_announces_hidden_from_stream FROM actor`
+	notificationStateQuery = `SELECT notification_type || ' accepted=' ||
+		ifnull(is_accepted, 'NULL') || ' rejected=' || ifnull(is_rejected, 'NULL')
+		FROM notifications ORDER BY id`
+	followerQuery   = `SELECT ap_actor_id FROM follower`
+	likesCountQuery = `SELECT 'likes=' || likes_count FROM outbox WHERE ap_type = 'Note'`
+)
+
+// postAction calls action with a POST of body, inside the session middleware.
+func postAction(action routeFunc, contentType, body string) (*httptest.ResponseRecorder, error) {
+	var err error
+	handler := database.SessionMiddleware(http.HandlerFunc(
+		func(w http.ResponseWriter, r *http.Request) {
+			err = action(&web.Server{}, w, r)
+		}))
+	r := httptest.NewRequest(http.MethodPost, baseURL+"/admin/actions", strings.NewReader(body))
+	r.Header.Set("Content-Type", contentType)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w, err
+}
+
+// checkActionRedirect calls action with the field name set to value and with a redirect_url,
+// and checks that it redirects there.
+func checkActionRedirect(t testing.TB, action routeFunc, name, value string) {
+	t.Helper()
+	fields := url.Values{name: {value}, "redirect_url": {actionRedirectURL}}
+	w, err := postAction(action, urlEncodedCT, fields.Encode())
+	checkRedirect(t, name+"="+value, w, err, actionRedirectURL)
+}
+
+// openWithAlice sets up an instance with an empty database that has one actor, the remote actor
+// alice. The row of alice is new, so no action fetches alice again.
+func openWithAlice(t testing.TB) (*database.Session, *app.Actor) {
+	t.Helper()
+	_, s := adminInstance(t, nil)
+	handle := "@alice@remote.test"
+	alice := &app.Actor{
+		APIDColumn: testDomainAliceID,
+		ActorObject: app.ActorObject{
+			"id": testDomainAliceID, "type": "Person", "preferredUsername": "alice", "inbox": testDomainAliceInbox,
+		},
+		APTypeColumn: "Person",
+		HandleColumn: &handle,
+	}
+	insertAndCommit(t, s, alice)
+	return s, alice
+}
+
+// sentInboxObject returns a new public inbox row of object, which actor sent.
+func sentInboxObject(actor *app.Actor, apType, apID string, object app.ObjectData) *app.InboxObject {
+	object["id"], object["type"], object["actor"] = apID, apType, actor.APIDColumn
+	row := &app.InboxObject{
+		ActorID:             actor.ID,
+		Server:              "remote.test",
+		APActorIDColumn:     actor.APIDColumn,
+		APTypeColumn:        apType,
+		APIDColumn:          apID,
+		APPublishedAtColumn: actor.CreatedAt,
+		ObjectData:          object,
+		VisibilityColumn:    app.VisibilityPublic,
+	}
+	if objectID, ok := object["object"].(string); ok {
+		row.ActivityObjectAPIDColumn = &objectID
+	}
+	return row
+}
+
+// aliceNote returns a new inbox row of the note testDomainNoteID of actor.
+func aliceNote(actor *app.Actor) *app.InboxObject {
+	return sentInboxObject(actor, "Note", testDomainNoteID, app.ObjectData{
+		"attributedTo": actor.APIDColumn, "to": []any{app.ASPublic},
+	})
+}
+
+// localActivity returns a new outbox row of an activity of the local actor about
+// objectID.
+func localActivity(apType, objectID string) *app.OutboxObject {
+	const publicID = "fedcba9876543210fedcba9876543210"
+	apID := baseURL + "/o/" + publicID
+	return &app.OutboxObject{
+		PublicID:     publicID,
+		APTypeColumn: apType,
+		APIDColumn:   apID,
+		ObjectData: app.ObjectData{
+			"id": apID, "type": apType, "actor": baseURL, "object": objectID,
+		},
+		ActivityObjectAPIDColumn: &objectID,
+		VisibilityColumn:         app.VisibilityPublic,
+	}
+}
+
+func TestAdminActionsRefuseABadForm(t *testing.T) {
+	tests := []struct {
+		name   string
+		action routeFunc
+		// field is the field of the action that comes before redirect_url.
+		field   string
+		integer bool
+	}{
+		{"force_delete", (*web.Server).AdminActionsForceDelete, "ap_object_id", false},
+		{"force_delete_webmention", (*web.Server).AdminActionsForceDeleteWebmention,
+			"webmention_id", true},
+		{"follow", (*web.Server).AdminActionsFollow, "ap_actor_id", false},
+		{"block", (*web.Server).AdminActionsBlock, "ap_actor_id", false},
+		{"unblock", (*web.Server).AdminActionsUnblock, "ap_actor_id", false},
+		{"hide_announces", (*web.Server).AdminActionsHideAnnounces, "ap_actor_id", false},
+		{"show_announces", (*web.Server).AdminActionsShowAnnounces, "ap_actor_id", false},
+		{"delete", (*web.Server).AdminActionsDelete, "ap_object_id", false},
+		{"accept_incoming_follow", (*web.Server).AdminActionsAcceptIncomingFollow,
+			"notification_id", true},
+		{"reject_incoming_follow", (*web.Server).AdminActionsRejectIncomingFollow,
+			"notification_id", true},
+		{"like", (*web.Server).AdminActionsLike, "ap_object_id", false},
+		{"undo", (*web.Server).AdminActionsUndo, "ap_object_id", false},
+		{"announce", (*web.Server).AdminActionsAnnounce, "ap_object_id", false},
+		{"bookmark", (*web.Server).AdminActionsBookmark, "ap_object_id", false},
+		{"unbookmark", (*web.Server).AdminActionsUnbookmark, "ap_object_id", false},
+		{"pin", (*web.Server).AdminActionsPin, "ap_object_id", false},
+		{"unpin", (*web.Server).AdminActionsUnpin, "ap_object_id", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			openInstance(t, nil)
+
+			_, err := postAction(tt.action, "multipart/form-data; boundary=x", "not a part")
+
+			serverErr, ok := errors.AsType[*httperror.ServerError](err)
+			if !ok {
+				t.Fatalf("want: %s of a bad body returns a *httperror.ServerError; got: %v",
+					tt.name, err)
+			}
+			wantServerErr := &httperror.ServerError{
+				Status: http.StatusBadRequest, Detail: "There was an error parsing the body",
+			}
+			if diff := cmp.Diff(wantServerErr, serverErr); diff != "" {
+				t.Errorf("%s of a bad body returned diff (-want,+got):\n%s", tt.name, diff)
+			}
+
+			_, err = postAction(tt.action, urlEncodedCT, "")
+
+			validationErr, ok := errors.AsType[*form.ValidationError](err)
+			if !ok {
+				t.Fatalf("want: %s of an empty form returns a *form.ValidationError; got: %v",
+					tt.name, err)
+			}
+			want := []form.FieldError{
+				{Loc: []any{"body", tt.field}, Msg: "field required", Type: "value_error.missing"},
+				{
+					Loc: []any{"body", "redirect_url"}, Msg: "field required",
+					Type: "value_error.missing",
+				},
+			}
+			if diff := cmp.Diff(want, validationErr.Errors); diff != "" {
+				t.Errorf("%s of an empty form returned diff (-want,+got):\n%s", tt.name, diff)
+			}
+
+			if !tt.integer {
+				return
+			}
+			fields := url.Values{tt.field: {"one"}, "redirect_url": {actionRedirectURL}}
+			_, err = postAction(tt.action, urlEncodedCT, fields.Encode())
+
+			if validationErr, ok = errors.AsType[*form.ValidationError](err); !ok {
+				t.Fatalf("want: %s of a text ID returns a *form.ValidationError; got: %v",
+					tt.name, err)
+			}
+			want = []form.FieldError{{
+				Loc: []any{"body", tt.field}, Msg: "value is not a valid integer",
+				Type: "type_error.integer",
+			}}
+			if diff := cmp.Diff(want, validationErr.Errors); diff != "" {
+				t.Errorf("%s of a text ID returned diff (-want,+got):\n%s", tt.name, diff)
+			}
+		})
+	}
+}
+
+// The original raises an exception for these requests, which gives a 500. So the error is
+// not one that the handler wrapper answers.
+func TestAdminActionsFailOnAMissingRow(t *testing.T) {
+	tests := []struct {
+		name   string
+		action routeFunc
+		field  string
+		value  string
+		want   string
+	}{
+		{"force_delete", (*web.Server).AdminActionsForceDelete, "ap_object_id", testDomainNoteID,
+			"Cannot find " + testDomainNoteID},
+		{"force_delete_webmention", (*web.Server).AdminActionsForceDeleteWebmention,
+			"webmention_id", "7", "Cannot find 7"},
+		{"Webmention without its object", (*web.Server).AdminActionsForceDeleteWebmention,
+			"webmention_id", "1", "Missing related outbox object for 1"},
+		{"unbookmark", (*web.Server).AdminActionsUnbookmark, "ap_object_id", testDomainNoteID,
+			"Should never happen: unbookmark " + testDomainNoteID},
+		{"pin", (*web.Server).AdminActionsPin, "ap_object_id", noteURL,
+			"Should never happen: pin " + noteURL},
+		{"unpin", (*web.Server).AdminActionsUnpin, "ap_object_id", noteURL,
+			"Should never happen: unpin " + noteURL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := openInstance(t, nil)
+			// The object with the ID 99 does not exist.
+			insertAndCommit(t, s, storedMention("https://other.example/post", noteURL, 99))
+
+			fields := url.Values{tt.field: {tt.value}, "redirect_url": {actionRedirectURL}}
+			_, err := postAction(tt.action, urlEncodedCT, fields.Encode())
+
+			if err == nil || err.Error() != tt.want {
+				t.Errorf("want: %s of %s returns the error %q; got: %v",
+					tt.name, tt.value, tt.want, err)
+			}
+			checkCommitted(t, `SELECT is_deleted FROM webmention`, "0")
+		})
+	}
+}
+
+func TestAdminActionsForceDelete(t *testing.T) {
+	s, alice := openWithAlice(t)
+	note := localNote()
+	note.LikesCount = 1
+	insertAndCommit(t, s, note)
+	like := sentInboxObject(alice, "Like", likeActivityID, app.ObjectData{"object": noteURL})
+	like.RelatesToOutboxObjectID = &note.ID
+	insertAndCommit(t, s, like)
+	likeType := app.NotificationTypeLike
+	insertAndCommit(t, s, &app.Notification{NotificationType: &likeType, InboxObjectID: &like.ID})
+
+	checkActionRedirect(t, (*web.Server).AdminActionsForceDelete, "ap_object_id", likeActivityID)
+
+	checkCommitted(t, inboxStateQuery,
+		likeActivityID+" deleted=1 bookmarked=0 liked=NULL announced=NULL")
+	checkCommitted(t, likesCountQuery, "likes=0")
+	checkCommitted(t, notificationStateQuery)
+}
+
+func TestAdminActionsForceDeleteWebmention(t *testing.T) {
+	s, _ := openWithAlice(t)
+	note := localNote()
+	note.LikesCount = 1
+	insertAndCommit(t, s, note)
+	mention := storedMention("https://other.example/post", noteURL, note.ID)
+	likeType := app.WebmentionTypeLike
+	mention.WebmentionType = &likeType
+	insertAndCommit(t, s, mention)
+	newType := app.NotificationTypeNewWebmention
+	insertAndCommit(t, s, &app.Notification{NotificationType: &newType, WebmentionID: &mention.ID})
+	// The notification of another subject stays.
+	followType := app.NotificationTypeNewFollower
+	insertAndCommit(t, s, &app.Notification{NotificationType: &followType})
+
+	checkActionRedirect(t, (*web.Server).AdminActionsForceDeleteWebmention, "webmention_id", "1")
+
+	checkCommitted(t, `SELECT is_deleted FROM webmention`, "1")
+	checkCommitted(t, likesCountQuery, "likes=0")
+	checkCommitted(t, notificationStateQuery, "NEW_FOLLOWER accepted=NULL rejected=NULL")
+}
+
+func TestAdminActionsFollow(t *testing.T) {
+	openWithAlice(t)
+
+	checkActionRedirect(t, (*web.Server).AdminActionsFollow, "ap_actor_id", testDomainAliceID)
+
+	checkCommitted(t, actionOutboxQuery, "Follow deleted=0 pinned=0 object="+testDomainAliceID)
+	checkCommitted(t, deliveriesQuery, "Follow -> "+testDomainAliceInbox)
+}
+
+func TestAdminActionsBlock(t *testing.T) {
+	openWithAlice(t)
+
+	checkActionRedirect(t, (*web.Server).AdminActionsBlock, "ap_actor_id", testDomainAliceID)
+
+	checkCommitted(t, actorFlagsQuery, "blocked=1 hidden=0")
+	checkCommitted(t, actionOutboxQuery, "Block deleted=0 pinned=0 object="+testDomainAliceID)
+	checkCommitted(t, deliveriesQuery, "Block -> "+testDomainAliceInbox)
+	checkCommitted(t, notificationStateQuery, "BLOCK accepted=NULL rejected=NULL")
+}
+
+func TestAdminActionsUnblock(t *testing.T) {
+	s, alice := openWithAlice(t)
+	alice.IsBlocked = true
+	if err := s.Update(context.Background(), alice, "is_blocked"); err != nil {
+		t.Fatalf("want: Session.Update() of the blocked actor returns no error; got: %v", err)
+	}
+	insertAndCommit(t, s, localActivity("Block", testDomainAliceID))
+
+	checkActionRedirect(t, (*web.Server).AdminActionsUnblock, "ap_actor_id", testDomainAliceID)
+
+	checkCommitted(t, actorFlagsQuery, "blocked=0 hidden=0")
+	checkCommitted(t, `SELECT ap_type || ' deleted=' || is_deleted FROM outbox ORDER BY id`,
+		"Block deleted=1", "Undo deleted=0")
+	checkCommitted(t, deliveriesQuery, "Undo -> "+testDomainAliceInbox)
+	checkCommitted(t, notificationStateQuery, "UNBLOCK accepted=NULL rejected=NULL")
+}
+
+func TestAdminActionsHideAndShowAnnounces(t *testing.T) {
+	tests := []struct {
+		name   string
+		action routeFunc
+		hidden bool
+		want   string
+	}{
+		{"hide", (*web.Server).AdminActionsHideAnnounces, false, "blocked=0 hidden=1"},
+		{"show", (*web.Server).AdminActionsShowAnnounces, true, "blocked=0 hidden=0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openWithAlice(t)
+			alice.AreAnnouncesHiddenFromStream = tt.hidden
+			err := s.Update(context.Background(), alice, "are_announces_hidden_from_stream")
+			if err != nil {
+				t.Fatalf("want: Session.Update() of the actor returns no error; got: %v", err)
+			}
+			if err := s.Commit(context.Background()); err != nil {
+				t.Fatalf("want: Session.Commit() of the actor returns no error; got: %v", err)
+			}
+
+			checkActionRedirect(t, tt.action, "ap_actor_id", testDomainAliceID)
+
+			checkCommitted(t, actorFlagsQuery, tt.want)
+		})
+	}
+}
+
+func TestAdminActionsDelete(t *testing.T) {
+	s, _ := openWithAlice(t)
+	note := localNote()
+	note.ObjectData["to"] = []any{testDomainAliceID}
+	insertAndCommit(t, s, note)
+
+	checkActionRedirect(t, (*web.Server).AdminActionsDelete, "ap_object_id", noteURL)
+
+	checkCommitted(t, `SELECT ap_type || ' deleted=' || is_deleted FROM outbox ORDER BY id`,
+		"Note deleted=1", "Delete deleted=0")
+	checkCommitted(t, deliveriesQuery, "Delete -> "+testDomainAliceInbox)
+}
+
+func TestAdminActionsAnswerIncomingFollow(t *testing.T) {
+	tests := []struct {
+		name          string
+		action        routeFunc
+		reply         string
+		followers     []string
+		notifications []string
+	}{
+		{
+			"accept", (*web.Server).AdminActionsAcceptIncomingFollow, "Accept",
+			[]string{testDomainAliceID},
+			[]string{
+				"PENDING_INCOMING_FOLLOWER accepted=1 rejected=NULL",
+				"NEW_FOLLOWER accepted=NULL rejected=NULL",
+			},
+		},
+		{
+			"reject", (*web.Server).AdminActionsRejectIncomingFollow, "Reject",
+			nil,
+			[]string{
+				"PENDING_INCOMING_FOLLOWER accepted=NULL rejected=1",
+				"REJECTED_FOLLOWER accepted=NULL rejected=NULL",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openWithAlice(t)
+			follow := sentInboxObject(alice, "Follow", followActivityID, app.ObjectData{"object": baseURL})
+			insertAndCommit(t, s, follow)
+			pendingType := app.NotificationTypePendingIncomingFollower
+			insertAndCommit(t, s, &app.Notification{
+				NotificationType: &pendingType, ActorID: &alice.ID, InboxObjectID: &follow.ID,
+			})
+
+			checkActionRedirect(t, tt.action, "notification_id", "1")
+
+			checkCommitted(t, actionOutboxQuery, tt.reply+" deleted=0 pinned=0 object="+followActivityID)
+			checkCommitted(t, deliveriesQuery, tt.reply+" -> "+testDomainAliceInbox)
+			checkCommitted(t, followerQuery, tt.followers...)
+			checkCommitted(t, notificationStateQuery, tt.notifications...)
+		})
+	}
+}
+
+func TestAdminActionsLikeAndAnnounce(t *testing.T) {
+	tests := []struct {
+		name      string
+		action    routeFunc
+		apType    string
+		wantInbox string
+	}{
+		{
+			"like", (*web.Server).AdminActionsLike, "Like",
+			testDomainNoteID + " deleted=0 bookmarked=0 liked=Like announced=NULL",
+		},
+		{
+			"announce", (*web.Server).AdminActionsAnnounce, "Announce",
+			testDomainNoteID + " deleted=0 bookmarked=0 liked=NULL announced=Announce",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openWithAlice(t)
+			insertAndCommit(t, s, aliceNote(alice))
+
+			checkActionRedirect(t, tt.action, "ap_object_id", testDomainNoteID)
+
+			checkCommitted(t, inboxStateQuery, tt.wantInbox)
+			checkCommitted(t, actionOutboxQuery, tt.apType+" deleted=0 pinned=0 object="+testDomainNoteID)
+			checkCommitted(t, deliveriesQuery, tt.apType+" -> "+testDomainAliceInbox)
+		})
+	}
+}
+
+func TestAdminActionsUndo(t *testing.T) {
+	s, alice := openWithAlice(t)
+	like := localActivity("Like", testDomainNoteID)
+	insertAndCommit(t, s, like)
+	note := aliceNote(alice)
+	note.LikedViaOutboxObjectAPID = &like.APIDColumn
+	insertAndCommit(t, s, note)
+
+	checkActionRedirect(t, (*web.Server).AdminActionsUndo, "ap_object_id", like.APIDColumn)
+
+	checkCommitted(t, inboxStateQuery,
+		testDomainNoteID+" deleted=0 bookmarked=0 liked=NULL announced=NULL")
+	checkCommitted(t, `SELECT ap_type || ' deleted=' || is_deleted FROM outbox ORDER BY id`,
+		"Like deleted=1", "Undo deleted=0")
+	checkCommitted(t, deliveriesQuery, "Undo -> "+testDomainAliceInbox)
+}
+
+func TestAdminActionsBookmarkAndUnbookmark(t *testing.T) {
+	tests := []struct {
+		name       string
+		action     routeFunc
+		bookmarked bool
+		want       string
+	}{
+		{
+			"bookmark", (*web.Server).AdminActionsBookmark, false,
+			testDomainNoteID + " deleted=0 bookmarked=1 liked=NULL announced=NULL",
+		},
+		{
+			"unbookmark", (*web.Server).AdminActionsUnbookmark, true,
+			testDomainNoteID + " deleted=0 bookmarked=0 liked=NULL announced=NULL",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, alice := openWithAlice(t)
+			note := aliceNote(alice)
+			note.IsBookmarked = tt.bookmarked
+			insertAndCommit(t, s, note)
+
+			checkActionRedirect(t, tt.action, "ap_object_id", testDomainNoteID)
+
+			checkCommitted(t, inboxStateQuery, tt.want)
+		})
+	}
+}
+
+func TestAdminActionsBookmarkFetchesAnUnknownObject(t *testing.T) {
+	const notePath = "/notes/2"
+	noteBody, err := json.Marshal(map[string]any{
+		"id":           "http://" + testserver.Placeholder + notePath,
+		"type":         "Note",
+		"attributedTo": testDomainAliceID,
+		"context":      "https://remote.test/contexts/2",
+		"content":      "<p>Hello</p>",
+		"published":    "2024-06-01T12:00:00Z",
+		"to":           []any{app.ASPublic},
+	})
+	if err != nil {
+		t.Fatalf("want: json.Marshal() of the note returns no error; got: %v", err)
+	}
+	openWithAlice(t)
+	server := testserver.New(t, map[string]testserver.Response{notePath: {Body: string(noteBody)}})
+
+	checkActionRedirect(t, (*web.Server).AdminActionsBookmark, "ap_object_id", server.URL(notePath))
+
+	if diff := cmp.Diff([]string{notePath}, server.Requests()); diff != "" {
+		t.Errorf("AdminActionsBookmark() sent requests with diff (-want,+got):\n%s", diff)
+	}
+	checkCommitted(t, inboxStateQuery,
+		server.URL(notePath)+" deleted=0 bookmarked=1 liked=NULL announced=NULL")
+}
+
+func TestAdminActionsPinAndUnpin(t *testing.T) {
+	tests := []struct {
+		name   string
+		action routeFunc
+		pinned bool
+		want   string
+	}{
+		{"pin", (*web.Server).AdminActionsPin, false, "1"},
+		{"unpin", (*web.Server).AdminActionsUnpin, true, "0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, s := openInstance(t, nil)
+			note := localNote()
+			note.IsPinned = tt.pinned
+			insertAndCommit(t, s, note)
+
+			checkActionRedirect(t, tt.action, "ap_object_id", noteURL)
+
+			checkCommitted(t, `SELECT is_pinned FROM outbox`, tt.want)
+		})
+	}
+}

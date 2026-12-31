@@ -1237,4 +1237,473 @@ func (s *Server) AdminProfile(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// redirectAfterAction serves an action of the admin that takes one ID. It reads the
+// required form fields field and "redirect_url", in this order. Then it runs action with
+// the value of field, and redirects to "redirect_url" with the status 302.
+//
+// It returns the *httperror.ServerError of a body that does not parse, the
+// *form.ValidationError of a missing field, and the error of action.
+func redirectAfterAction(
+	w http.ResponseWriter, r *http.Request, field string,
+	action func(ctx context.Context, dbSession *database.Session, id string) error,
+) error {
+	fields := form.ParseFields(r)
+	id := fields.Required(field)
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of %s: %w", r.URL.Path, err)
+	}
+	if err := action(r.Context(), database.SessionFromContext(r.Context()), id); err != nil {
+		return fmt.Errorf("run %s for %s: %w", r.URL.Path, id, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsForceDelete serves POST /admin/actions/force_delete. It marks an inbox
+// object as deleted and undoes its side effects. It reads the form fields "ap_object_id"
+// and "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError
+// for a missing or empty field. It returns an *httperror.ServerError with the status 400
+// for a body that does not parse. It also returns an error when the inbox does not have
+// the object. It returns the errors of app.RevertSideEffectForDeletedObject and of the
+// database.
+func (s *Server) AdminActionsForceDelete(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/force_delete: %w", err)
+	}
+
+	apObjectToDelete, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("get the object %s to delete: %w", apObjectID, err)
+	}
+	if apObjectToDelete == nil {
+		// BUG(port): an unknown ap_object_id gives a 500.
+		return fmt.Errorf("Cannot find %s", apObjectID)
+	}
+
+	slog.InfoContext(ctx, fmt.Sprintf("Deleting %s/%s",
+		apObjectToDelete.APTypeColumn, apObjectToDelete.APIDColumn))
+	if err := app.RevertSideEffectForDeletedObject(
+		ctx, dbSession, nil, apObjectToDelete, nil,
+	); err != nil {
+		return fmt.Errorf("revert the side effects of %s: %w", apObjectID, err)
+	}
+	apObjectToDelete.IsDeleted = true
+	if err := dbSession.Update(ctx, apObjectToDelete, "is_deleted"); err != nil {
+		return fmt.Errorf("mark %s as deleted by the admin: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the forced delete of %s: %w", apObjectID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsForceDeleteWebmention serves POST /admin/actions/force_delete_webmention.
+// It marks a Webmention as deleted, and deletes its notifications. It counts again the
+// Webmentions, the likes, the shares or the replies of the object that it mentions. It reads the form fields "webmention_id", an integer, and
+// "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError for
+// a missing or empty field. It returns an *httperror.ServerError with the status 400 for
+// a body that does not parse. It also returns a *form.ValidationError for a webmention_id
+// that is not an integer. It returns an error when there is no such Webmention or it has
+// no outbox object. It also returns the errors of handleWebmentionSideEffects, for example
+// for a Webmention without a type, and the errors of the database.
+func (s *Server) AdminActionsForceDeleteWebmention(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	webmentionID := fields.RequiredInt("webmention_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/force_delete_webmention: %w", err)
+	}
+
+	webmention, err := app.GetWebmentionByID(ctx, dbSession, webmentionID)
+	if err != nil {
+		return fmt.Errorf("get the Webmention %d to delete: %w", webmentionID, err)
+	}
+	if webmention == nil {
+		// BUG(port): an unknown webmention_id gives a 500.
+		return fmt.Errorf("Cannot find %d", webmentionID)
+	}
+	if webmention.OutboxObject == nil {
+		return fmt.Errorf("Missing related outbox object for %d", webmentionID)
+	}
+
+	// TODO: move this
+	slog.InfoContext(ctx, fmt.Sprintf("Deleting %d", webmentionID))
+	webmention.IsDeleted = true
+	if err := dbSession.Update(ctx, webmention, "is_deleted"); err != nil {
+		return fmt.Errorf("mark the Webmention %d as deleted: %w", webmentionID, err)
+	}
+
+	if err := handleWebmentionSideEffects(
+		ctx, dbSession, webmention, webmention.OutboxObject,
+	); err != nil {
+		return fmt.Errorf("revert the side effects of the Webmention %d: %w", webmentionID, err)
+	}
+	// Delete related notifications
+	notifDeletionResult, err := dbSession.Exec(ctx,
+		"DELETE FROM notifications WHERE notifications.webmention_id = ?", webmention.ID)
+	if err != nil {
+		return fmt.Errorf("delete the notifications of the Webmention %d: %w", webmentionID, err)
+	}
+	deletedCount, err := notifDeletionResult.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("count the deleted notifications of the Webmention %d: %w",
+			webmentionID, err)
+	}
+	slog.InfoContext(ctx, fmt.Sprintf("Deleted %d notifications", deletedCount))
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the forced delete of the Webmention %d: %w", webmentionID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsFollow serves POST /admin/actions/follow. It sends a Follow to an actor. It
+// reads the form fields "ap_actor_id" and "redirect_url", then redirects to redirect_url.
+// It returns a *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns the errors of app.SendFollow.
+func (s *Server) AdminActionsFollow(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_actor_id",
+		func(ctx context.Context, dbSession *database.Session, apActorID string) error {
+			slog.InfoContext(ctx, "Following "+apActorID)
+			return app.SendFollow(ctx, dbSession, apActorID)
+		})
+}
+
+// AdminActionsBlock serves POST /admin/actions/block. It blocks an actor. It reads the
+// form fields "ap_actor_id" and "redirect_url", then redirects to redirect_url. It
+// returns a *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns the errors of app.SendBlock.
+func (s *Server) AdminActionsBlock(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_actor_id", app.SendBlock)
+}
+
+// AdminActionsUnblock serves POST /admin/actions/unblock. It removes the block of an
+// actor. It reads the form fields "ap_actor_id" and "redirect_url", then redirects to
+// redirect_url. It returns a *form.ValidationError for a missing or empty field. It
+// returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It also returns the errors of app.SendUnblock.
+func (s *Server) AdminActionsUnblock(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_actor_id",
+		func(ctx context.Context, dbSession *database.Session, apActorID string) error {
+			slog.InfoContext(ctx, "Unblocking "+apActorID)
+			return app.SendUnblock(ctx, dbSession, apActorID)
+		})
+}
+
+// AdminActionsHideAnnounces serves POST /admin/actions/hide_announces. It hides the
+// shares of an actor from the stream. It reads the form fields "ap_actor_id" and
+// "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError for
+// a missing or empty field. It returns an *httperror.ServerError with the status 400 for
+// a body that does not parse. It also returns the errors of app.FetchActor and of the
+// database.
+func (s *Server) AdminActionsHideAnnounces(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apActorID := fields.Required("ap_actor_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/hide_announces: %w", err)
+	}
+
+	actor, err := app.FetchActor(ctx, dbSession, apActorID, true)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s to hide its shares: %w", apActorID, err)
+	}
+	actor.AreAnnouncesHiddenFromStream = true
+	if err := dbSession.Update(ctx, actor, "are_announces_hidden_from_stream"); err != nil {
+		return fmt.Errorf("hide the shares of %s: %w", apActorID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the hide of the shares of %s: %w", apActorID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsShowAnnounces serves POST /admin/actions/show_announces. It shows the
+// shares of an actor in the stream again. It reads the form fields "ap_actor_id" and
+// "redirect_url", then redirects to redirect_url. It returns a *form.ValidationError for
+// a missing or empty field. It returns an *httperror.ServerError with the status 400 for
+// a body that does not parse. It also returns the errors of app.FetchActor and of the
+// database.
+func (s *Server) AdminActionsShowAnnounces(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apActorID := fields.Required("ap_actor_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/show_announces: %w", err)
+	}
+
+	actor, err := app.FetchActor(ctx, dbSession, apActorID, true)
+	if err != nil {
+		return fmt.Errorf("fetch the actor %s to show its shares: %w", apActorID, err)
+	}
+	actor.AreAnnouncesHiddenFromStream = false
+	if err := dbSession.Update(ctx, actor, "are_announces_hidden_from_stream"); err != nil {
+		return fmt.Errorf("show the shares of %s: %w", apActorID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the show of the shares of %s: %w", apActorID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsDelete serves POST /admin/actions/delete. It deletes a local object and
+// sends a Delete. It reads the form fields "ap_object_id" and "redirect_url", then
+// redirects to redirect_url. It returns a *form.ValidationError for a missing or empty
+// field. It returns an *httperror.ServerError with the status 400 for a body that does
+// not parse. It also returns the errors of app.SendDelete.
+func (s *Server) AdminActionsDelete(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_object_id", app.SendDelete)
+}
+
+// AdminActionsAcceptIncomingFollow serves POST /admin/actions/accept_incoming_follow. It
+// accepts the follow request of a notification. It reads the form fields
+// "notification_id", an integer, and "redirect_url", then redirects to redirect_url. It
+// returns a *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns a *form.ValidationError for a notification_id that is not an integer. It also
+// returns the errors of app.SendAccept.
+func (s *Server) AdminActionsAcceptIncomingFollow(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	notificationID := fields.RequiredInt("notification_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/accept_incoming_follow: %w", err)
+	}
+
+	if err := app.SendAccept(ctx, dbSession, notificationID); err != nil {
+		return fmt.Errorf("accept the follow request of the notification %d: %w",
+			notificationID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsRejectIncomingFollow serves POST /admin/actions/reject_incoming_follow. It
+// rejects the follow request of a notification. It reads the form fields
+// "notification_id", an integer, and "redirect_url", then redirects to redirect_url. It
+// returns a *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns a *form.ValidationError for a notification_id that is not an integer. It also
+// returns the errors of app.SendReject.
+func (s *Server) AdminActionsRejectIncomingFollow(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	notificationID := fields.RequiredInt("notification_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/reject_incoming_follow: %w", err)
+	}
+
+	if err := app.SendReject(ctx, dbSession, notificationID); err != nil {
+		return fmt.Errorf("reject the follow request of the notification %d: %w",
+			notificationID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsLike serves POST /admin/actions/like. It likes an object. It reads the form
+// fields "ap_object_id" and "redirect_url", then redirects to redirect_url. It returns a
+// *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns the errors of app.SendLike.
+func (s *Server) AdminActionsLike(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_object_id", app.SendLike)
+}
+
+// AdminActionsUndo serves POST /admin/actions/undo. It undoes a Follow, Like, Announce or
+// Block. It reads the form fields "ap_object_id" and "redirect_url", then redirects to
+// redirect_url. It returns a *form.ValidationError for a missing or empty field. It
+// returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It also returns the errors of app.SendUndo.
+func (s *Server) AdminActionsUndo(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_object_id", app.SendUndo)
+}
+
+// AdminActionsAnnounce serves POST /admin/actions/announce. It shares an object with the
+// followers. It reads the form fields "ap_object_id" and "redirect_url", then redirects
+// to redirect_url. It returns a *form.ValidationError for a missing or empty field. It
+// returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It also returns the errors of app.SendAnnounce.
+func (s *Server) AdminActionsAnnounce(w http.ResponseWriter, r *http.Request) error {
+	return redirectAfterAction(w, r, "ap_object_id", app.SendAnnounce)
+}
+
+// AdminActionsBookmark serves POST /admin/actions/bookmark. It bookmarks an object. When
+// the inbox does not have the object, it first fetches and saves it. It reads the form
+// fields "ap_object_id" and "redirect_url", then redirects to redirect_url. It returns a
+// *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns the errors of the fetch, of the save and of the database.
+func (s *Server) AdminActionsBookmark(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/bookmark: %w", err)
+	}
+
+	inboxObject, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("get the object %s to bookmark: %w", apObjectID, err)
+	}
+	if inboxObject == nil {
+		slog.InfoContext(ctx, "Saving unknwown object "+apObjectID)
+		rawObject, err := app.Fetch(ctx, apObjectID, nil, false)
+		if err != nil {
+			return fmt.Errorf("fetch the object %s to bookmark: %w", apObjectID, err)
+		}
+		inboxObject, err = app.SaveObjectToInbox(ctx, dbSession, rawObject)
+		if err != nil {
+			return fmt.Errorf("save the object %s to bookmark: %w", apObjectID, err)
+		}
+	}
+	inboxObject.IsBookmarked = true
+	if err := dbSession.Update(ctx, inboxObject, "is_bookmarked"); err != nil {
+		return fmt.Errorf("bookmark %s: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the bookmark of %s: %w", apObjectID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsUnbookmark serves POST /admin/actions/unbookmark. It removes the bookmark
+// of an inbox object. It reads the form fields "ap_object_id" and "redirect_url", then
+// redirects to redirect_url. It returns a *form.ValidationError for a missing or empty
+// field. It returns an *httperror.ServerError with the status 400 for a body that does
+// not parse. It also returns an error when the inbox does not have the object, and the
+// errors of the database.
+func (s *Server) AdminActionsUnbookmark(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/unbookmark: %w", err)
+	}
+
+	inboxObject, err := app.GetInboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("get the object %s to unbookmark: %w", apObjectID, err)
+	}
+	if inboxObject == nil {
+		// BUG(port): an unknown ap_object_id gives a 500.
+		return fmt.Errorf("Should never happen: unbookmark %s", apObjectID)
+	}
+	inboxObject.IsBookmarked = false
+	if err := dbSession.Update(ctx, inboxObject, "is_bookmarked"); err != nil {
+		return fmt.Errorf("unbookmark %s: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the unbookmark of %s: %w", apObjectID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsPin serves POST /admin/actions/pin. It pins a local object. It reads the
+// form fields "ap_object_id" and "redirect_url", then redirects to redirect_url. It
+// returns a *form.ValidationError for a missing or empty field. It returns an
+// *httperror.ServerError with the status 400 for a body that does not parse. It also
+// returns an error when the outbox does not have the object, and the errors of the
+// database.
+func (s *Server) AdminActionsPin(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/pin: %w", err)
+	}
+
+	outboxObject, err := app.GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("get the object %s to pin: %w", apObjectID, err)
+	}
+	if outboxObject == nil {
+		// BUG(port): an unknown ap_object_id gives a 500.
+		return fmt.Errorf("Should never happen: pin %s", apObjectID)
+	}
+	outboxObject.IsPinned = true
+	if err := dbSession.Update(ctx, outboxObject, "is_pinned"); err != nil {
+		return fmt.Errorf("pin %s: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the pin of %s: %w", apObjectID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
+// AdminActionsUnpin serves POST /admin/actions/unpin. It removes the pin of a local
+// object. It reads the form fields "ap_object_id" and "redirect_url", then redirects to
+// redirect_url. It returns a *form.ValidationError for a missing or empty field. It
+// returns an *httperror.ServerError with the status 400 for a body that does not parse.
+// It also returns an error when the outbox does not have the object, and the errors of
+// the database.
+func (s *Server) AdminActionsUnpin(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	dbSession := database.SessionFromContext(ctx)
+
+	fields := form.ParseFields(r)
+	apObjectID := fields.Required("ap_object_id")
+	redirectURL := fields.Required("redirect_url")
+	if err := fields.Err(); err != nil {
+		return fmt.Errorf("read the form of /admin/actions/unpin: %w", err)
+	}
+
+	outboxObject, err := app.GetOutboxObjectByAPID(ctx, dbSession, apObjectID)
+	if err != nil {
+		return fmt.Errorf("get the object %s to unpin: %w", apObjectID, err)
+	}
+	if outboxObject == nil {
+		// BUG(port): an unknown ap_object_id gives a 500.
+		return fmt.Errorf("Should never happen: unpin %s", apObjectID)
+	}
+	outboxObject.IsPinned = false
+	if err := dbSession.Update(ctx, outboxObject, "is_pinned"); err != nil {
+		return fmt.Errorf("unpin %s: %w", apObjectID, err)
+	}
+	if err := dbSession.Commit(ctx); err != nil {
+		return fmt.Errorf("commit the unpin of %s: %w", apObjectID, err)
+	}
+	response.Redirect(w, redirectURL, http.StatusFound)
+	return nil
+}
+
 // PORT STATUS: confidence=medium todos=0
