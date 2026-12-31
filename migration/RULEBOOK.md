@@ -661,6 +661,11 @@ when no route matches. It checks in this order:
   - `ETag`: the md5 of the file's mtime and size, without quotes, as Starlette makes it.
 - A matching `If-None-Match` or `If-Modified-Since` gives 304. The port ignores `Range`.
 
+**Responses** ([0084](../docs/adr/0084-port-the-redirect-and-the-cookie-of-starlette.md)).
+`RedirectResponse(url, status_code=n)` becomes `response.Redirect(w, url, n)`, and
+`resp.set_cookie(key, value)` becomes `response.SetCookie(w, key, value)`. Do not use
+`http.Redirect` or `http.SetCookie`. They write other headers and another body.
+
 **URLs of routes**
 ([0081](../docs/adr/0081-keep-the-route-table-in-a-package-of-its-own.md)).
 `request.url_for(name, **params)` becomes `route.URL(r, route.Name, params...)`, and

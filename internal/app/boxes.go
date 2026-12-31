@@ -1642,8 +1642,8 @@ func computeRecipients(
 		}
 
 		// Is it a known actor?
-		knownActor, err := oneActorOrNil(dbSession.Query(ctx,
-			selectActor+"WHERE actor.ap_id = ?", r))
+		knownActor, err := OneActorOrNil(dbSession.Query(ctx,
+			SelectActor+"WHERE actor.ap_id = ?", r))
 		if err != nil {
 			return nil, fmt.Errorf("look up the recipient %s: %w", r, err)
 		}
@@ -1871,8 +1871,8 @@ func GetNotificationByID(
 	}
 	// PERF(port): load the inbox object and its actor in the query of the notification, as
 	// the joinedload of the original does.
-	inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-		selectInboxObject+"WHERE inbox.id = ?", notification.InboxObjectID))
+	inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+		SelectInboxObject+"WHERE inbox.id = ?", notification.InboxObjectID))
 	if err != nil {
 		return nil, fmt.Errorf("load the object of the notification %d: %w", notificationID, err)
 	}
@@ -1880,8 +1880,8 @@ func GetNotificationByID(
 		return notification, nil
 	}
 	notification.InboxObject = inboxObjects[0]
-	notification.InboxObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.id = ?", notification.InboxObject.ActorID))
+	notification.InboxObject.ActorRelation, err = OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.id = ?", notification.InboxObject.ActorID))
 	if err != nil {
 		return nil, fmt.Errorf("load the actor of the notification %d: %w", notificationID, err)
 	}
@@ -1894,8 +1894,8 @@ func GetNotificationByID(
 func GetInboxObjectByAPID(
 	ctx context.Context, dbSession *database.Session, apID string,
 ) (*InboxObject, error) {
-	inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-		selectInboxObject+"WHERE inbox.ap_id = ?", apID))
+	inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+		SelectInboxObject+"WHERE inbox.ap_id = ?", apID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the inbox object %s: %w", apID, err)
 	}
@@ -1904,7 +1904,7 @@ func GetInboxObjectByAPID(
 	}
 	inboxObject := inboxObjects[0]
 
-	if err := loadInboxObjectRelations(ctx, dbSession, inboxObject); err != nil {
+	if err := LoadInboxObjectRelations(ctx, dbSession, inboxObject); err != nil {
 		return nil, fmt.Errorf("load the relations of the inbox object %s: %w", apID, err)
 	}
 	return inboxObject, nil
@@ -1917,8 +1917,8 @@ func GetInboxObjectByAPID(
 func GetInboxDeleteForActivityObjectAPID(
 	ctx context.Context, dbSession *database.Session, activityObjectAPID string,
 ) (*InboxObject, error) {
-	inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-		selectInboxObject+"WHERE inbox.ap_type = ? AND inbox.activity_object_ap_id = ?",
+	inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+		SelectInboxObject+"WHERE inbox.ap_type = ? AND inbox.activity_object_ap_id = ?",
 		"Delete", activityObjectAPID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the Delete of %s: %w", activityObjectAPID, err)
@@ -1932,7 +1932,7 @@ func GetInboxDeleteForActivityObjectAPID(
 	}
 	deleteObject := inboxObjects[0]
 
-	if err := loadInboxObjectRelations(ctx, dbSession, deleteObject); err != nil {
+	if err := LoadInboxObjectRelations(ctx, dbSession, deleteObject); err != nil {
 		return nil, fmt.Errorf("load the relations of the Delete of %s: %w", activityObjectAPID, err)
 	}
 	return deleteObject, nil
@@ -1945,8 +1945,8 @@ func GetInboxDeleteForActivityObjectAPID(
 func GetOutboxObjectByAPID(
 	ctx context.Context, dbSession *database.Session, apID string,
 ) (*OutboxObject, error) {
-	outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
-		selectOutboxObject+"WHERE outbox.ap_id = ?", apID))
+	outboxObjects, err := ScanOutboxObjects(dbSession.Query(ctx,
+		SelectOutboxObject+"WHERE outbox.ap_id = ?", apID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the outbox object %s: %w", apID, err)
 	}
@@ -1954,35 +1954,35 @@ func GetOutboxObjectByAPID(
 		return nil, nil
 	}
 	outboxObject := outboxObjects[0]
-	if err := loadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
+	if err := LoadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
 		return nil, fmt.Errorf("load the attachments of %s: %w", apID, err)
 	}
 	// PERF(port): load the related objects in the query of the outbox object, as the
 	// joinedload of the original does.
 	if outboxObject.RelatesToInboxObjectID != nil {
-		related, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.id = ?", outboxObject.RelatesToInboxObjectID))
+		related, err := ScanInboxObjects(dbSession.Query(ctx,
+			SelectInboxObject+"WHERE inbox.id = ?", outboxObject.RelatesToInboxObjectID))
 		if err != nil {
 			return nil, fmt.Errorf("load the related inbox object of %s: %w", apID, err)
 		}
 		if len(related) > 0 {
 			outboxObject.RelatesToInboxObject = related[0]
-			related[0].ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-				selectActor+"WHERE actor.id = ?", related[0].ActorID))
+			related[0].ActorRelation, err = OneActorOrNil(dbSession.Query(ctx,
+				SelectActor+"WHERE actor.id = ?", related[0].ActorID))
 			if err != nil {
 				return nil, fmt.Errorf("load the actor of the related object of %s: %w", apID, err)
 			}
 		}
 	}
 	if outboxObject.RelatesToOutboxObjectID != nil {
-		related, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+"WHERE outbox.id = ?", outboxObject.RelatesToOutboxObjectID))
+		related, err := ScanOutboxObjects(dbSession.Query(ctx,
+			SelectOutboxObject+"WHERE outbox.id = ?", outboxObject.RelatesToOutboxObjectID))
 		if err != nil {
 			return nil, fmt.Errorf("load the related outbox object of %s: %w", apID, err)
 		}
 		if len(related) > 0 {
 			outboxObject.RelatesToOutboxObject = related[0]
-			if err := loadOutboxObjectAttachments(ctx, dbSession, related[0]); err != nil {
+			if err := LoadOutboxObjectAttachments(ctx, dbSession, related[0]); err != nil {
 				return nil, fmt.Errorf("load the attachments of the related object of %s: %w",
 					apID, err)
 			}
@@ -1999,8 +1999,8 @@ func GetOutboxObjectByAPID(
 func GetOutboxObjectBySlugAndShortID(
 	ctx context.Context, dbSession *database.Session, slug string, shortID string,
 ) (*OutboxObject, error) {
-	outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
-		selectOutboxObject+`WHERE outbox.public_id LIKE ? AND outbox.slug = ?
+	outboxObjects, err := ScanOutboxObjects(dbSession.Query(ctx,
+		SelectOutboxObject+`WHERE outbox.public_id LIKE ? AND outbox.slug = ?
 			AND outbox.is_deleted IS 0`,
 		shortID+"%", slug))
 	if err != nil {
@@ -2014,7 +2014,7 @@ func GetOutboxObjectBySlugAndShortID(
 		return nil, fmt.Errorf("more than one outbox object matches %s/%s", shortID, slug)
 	}
 	outboxObject := outboxObjects[0]
-	if err := loadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
+	if err := LoadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
 		return nil, fmt.Errorf("load the attachments of %s/%s: %w", shortID, slug, err)
 	}
 	return outboxObject, nil
@@ -2068,8 +2068,8 @@ func GetWebmentionByID(
 	}
 	// PERF(port): load the outbox object in the query of the Webmention, as the joinedload
 	// of the original does.
-	outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
-		selectOutboxObject+"WHERE outbox.id = ?", webmentionRow.OutboxObjectID))
+	outboxObjects, err := ScanOutboxObjects(dbSession.Query(ctx,
+		SelectOutboxObject+"WHERE outbox.id = ?", webmentionRow.OutboxObjectID))
 	if err != nil {
 		return nil, fmt.Errorf("load the object of the Webmention %d: %w", webmentionID, err)
 	}
@@ -2218,8 +2218,8 @@ func handleDeleteActivity(
 			return fmt.Errorf("delete the actor %s: %w", objectToDelete.APID(), err)
 		}
 
-		inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+"WHERE inbox.actor_id = ? AND inbox.is_deleted IS 0",
+		inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+			SelectInboxObject+"WHERE inbox.actor_id = ? AND inbox.is_deleted IS 0",
 			objectToDelete.ID))
 		if err != nil {
 			return fmt.Errorf("query the objects of %s: %w", objectToDelete.APID(), err)
@@ -4553,8 +4553,8 @@ func GetRepliesTree(
 		// PERF(port): one more query for each object loads its actor or its attachments.
 		// The fast version joins them in the two queries of the conversation, as the
 		// original does.
-		inboxObjects, err := scanInboxObjects(dbSession.Query(ctx,
-			selectInboxObject+`WHERE inbox.conversation = ?
+		inboxObjects, err := ScanInboxObjects(dbSession.Query(ctx,
+			SelectInboxObject+`WHERE inbox.conversation = ?
 				AND inbox.ap_type IN ('Note', 'Page', 'Article', 'Question')
 				AND inbox.is_deleted IS 0
 				AND inbox.visibility IN (SELECT value FROM json_each(?))`,
@@ -4563,8 +4563,8 @@ func GetRepliesTree(
 			return nil, fmt.Errorf("load the inbox objects of the conversation %s: %w", *conversation, err)
 		}
 		for _, inboxObject := range inboxObjects {
-			inboxObject.ActorRelation, err = oneActorOrNil(dbSession.Query(ctx,
-				selectActor+"WHERE actor.id = ?", inboxObject.ActorID))
+			inboxObject.ActorRelation, err = OneActorOrNil(dbSession.Query(ctx,
+				SelectActor+"WHERE actor.id = ?", inboxObject.ActorID))
 			if err != nil {
 				return nil, fmt.Errorf("load the actor of the inbox object %s of the replies tree: %w",
 					inboxObject.APIDColumn, err)
@@ -4572,8 +4572,8 @@ func GetRepliesTree(
 			treeNodes = append(treeNodes, inboxObject)
 		}
 
-		outboxObjects, err := scanOutboxObjects(dbSession.Query(ctx,
-			selectOutboxObject+`WHERE outbox.conversation = ? AND outbox.is_deleted IS 0
+		outboxObjects, err := ScanOutboxObjects(dbSession.Query(ctx,
+			SelectOutboxObject+`WHERE outbox.conversation = ? AND outbox.is_deleted IS 0
 				AND outbox.ap_type IN ('Note', 'Page', 'Article', 'Question')
 				AND outbox.visibility IN (SELECT value FROM json_each(?))`,
 			*conversation, allowedVisibility))
@@ -4581,7 +4581,7 @@ func GetRepliesTree(
 			return nil, fmt.Errorf("load the outbox objects of the conversation %s: %w", *conversation, err)
 		}
 		for _, outboxObject := range outboxObjects {
-			if err := loadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
+			if err := LoadOutboxObjectAttachments(ctx, dbSession, outboxObject); err != nil {
 				return nil, fmt.Errorf("load the attachments of the outbox object %s: %w", outboxObject.APIDColumn, err)
 			}
 			treeNodes = append(treeNodes, outboxObject)

@@ -339,8 +339,8 @@ func prefetchMentionedActors(
 func prefetchActor(
 	ctx context.Context, dbSession *database.Session, mention string,
 ) (*Actor, error) {
-	actor, err := oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.handle = ? AND actor.is_deleted IS 0", mention))
+	actor, err := OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.handle = ? AND actor.is_deleted IS 0", mention))
 	if err != nil {
 		return nil, fmt.Errorf("look up the actor with the handle %s: %w", mention, err)
 	}

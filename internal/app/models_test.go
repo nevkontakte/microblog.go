@@ -796,24 +796,24 @@ func TestOneActorOrNil(t *testing.T) {
 				saved = append(saved, actor)
 			}
 
-			got, err := oneActorOrNil(s.Query(context.Background(),
-				selectActor+"WHERE actor.handle = ?", remoteActorHandle))
+			got, err := OneActorOrNil(s.Query(context.Background(),
+				SelectActor+"WHERE actor.handle = ?", remoteActorHandle))
 
 			if tt.wantErr {
 				if err == nil {
-					t.Errorf("want: oneActorOrNil() returns an error; got: nil")
+					t.Errorf("want: OneActorOrNil() returns an error; got: nil")
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("want: oneActorOrNil() returns no error; got: %v", err)
+				t.Fatalf("want: OneActorOrNil() returns no error; got: %v", err)
 			}
 			var want *Actor
 			if tt.wantFirst {
 				want = saved[0]
 			}
 			if diff := cmp.Diff(want, got); diff != "" {
-				t.Errorf("oneActorOrNil() returned diff (-want,+got):\n%s", diff)
+				t.Errorf("OneActorOrNil() returned diff (-want,+got):\n%s", diff)
 			}
 		})
 	}

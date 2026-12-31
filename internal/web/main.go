@@ -5,13 +5,20 @@
 // app/micropub.py and app/webmentions.py.
 package web
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/nevkontakte/microblog.go/internal/templates"
+)
 
 // Server serves the routes. Each FastAPI route of the original is a method of Server with
 // the type handlerFunc (rulebook §2, "HTTP").
 //
-// TODO(port): declaration. The port of app/main.py adds the fields.
-type Server struct{}
+// TODO(port): declaration. The port of app/main.py adds the other fields (ADR 0083).
+type Server struct {
+	// Templates is the template set of the pages.
+	Templates *templates.Templates
+}
 
 // handlerFunc is the type of a route method. It writes the response and returns nil, or it
 // writes nothing and returns an error. The handler wrapper writes an

@@ -563,8 +563,8 @@ func SaveActor(
 	if err := dbSession.Insert(ctx, actor); err != nil {
 		return nil, fmt.Errorf("insert the actor %s: %w", apID, err)
 	}
-	savedActor, err := oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.id = ?", actor.ID))
+	savedActor, err := OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.id = ?", actor.ID))
 	if err != nil {
 		return nil, fmt.Errorf("refresh the actor %s: %w", apID, err)
 	}
@@ -589,8 +589,8 @@ func FetchActor(
 		return nil, errors.New("local actor should not be fetched")
 	}
 
-	existingActor, err := oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.ap_id = ?", actorID))
+	existingActor, err := OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.ap_id = ?", actorID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the actor %s: %w", actorID, err)
 	}
@@ -632,8 +632,8 @@ func FetchActor(
 	// TODO(port): after parity, refuse an ID on another host than actorID. Now a server
 	// can send the document of an actor of another server, and replace its saved key and
 	// inbox (as Mastodon's CVE-2024-23832).
-	existingActorByURL, err := oneActorOrNil(dbSession.Query(ctx,
-		selectActor+"WHERE actor.ap_id = ?", apID))
+	existingActorByURL, err := OneActorOrNil(dbSession.Query(ctx,
+		SelectActor+"WHERE actor.ap_id = ?", apID))
 	if err != nil {
 		return nil, fmt.Errorf("look up the fetched actor %s: %w", apID, err)
 	}
